@@ -99,7 +99,7 @@ dev = [
 ]
 lint = [
     "mypy~=2.4.1",
-    "pylint~=4.1.4",
+    "pylint~=4.1.5",
     "pylint-pydantic~=0.4.1",
 ]
 # Writes _version.py from the git tag, see [tool.setuptools_scm]
