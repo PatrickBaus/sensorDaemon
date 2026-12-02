@@ -188,3 +188,40 @@ async def test_main_returns_the_exit_code(monkeypatch):
 
     monkeypatch.setattr(Kraken, "run", AsyncMock(side_effect=asyncio.CancelledError))
     assert await kraken_ethernet.main() == 0
+
+
+def test_the_status_of_a_node_without_an_id():
+    """Without a node id, there is no status to publish, because the status topic contains the node id."""
+    assert Kraken.load_node_status(None) is None
+
+
+def test_the_status_of_a_node_defaults_to_its_hostname(environment):
+    """Without a name, the node is named after its hostname. The address is detected when connecting to the broker."""
+    for name in ("NODE_NAME", "NODE_HOSTNAME", "NODE_ADDRESS", "NODE_STATUS_INTERVAL"):
+        environment.delenv(name, raising=False)
+    environment.setattr(kraken_ethernet.socket, "gethostname", lambda: "lab1-pi")
+    node_id = UUID("12345678-1234-5678-1234-567812345678")
+
+    status = Kraken.load_node_status(node_id)
+
+    assert status.info.model_dump() == {
+        "node_id": node_id,
+        "name": "lab1-pi",
+        "hostname": "lab1-pi",
+        "address": None,
+        "version": kraken_ethernet.__version__,
+    }
+
+
+def test_the_status_of_a_node_is_configured_by_the_environment(environment):
+    """The name, hostname and address can be configured, e.g. because a container does not know them."""
+    environment.setenv("NODE_NAME", "Lab 1")
+    environment.setenv("NODE_HOSTNAME", "lab1-pi")
+    environment.setenv("NODE_ADDRESS", "")  # empty means detect it
+    environment.setenv("NODE_STATUS_INTERVAL", "30")
+
+    status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
+
+    assert (status.info.name, status.info.hostname, status.info.address) == ("Lab 1", "lab1-pi", None)
+    environment.setenv("NODE_ADDRESS", "10.0.0.5")
+    assert Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678")).info.address == "10.0.0.5"

@@ -20,6 +20,7 @@ import managers
 from data_types import DataEvent
 from database.models import HostBaseModel
 from errors import UnknownDriverError
+from node_status import NodeInfo, NodeStatus
 
 
 class FakeMqttClient:
@@ -722,3 +723,95 @@ async def test_host_manager_streams_the_data_of_the_hosts(monkeypatch):
         await data.aclose()
         managers.event_bus.unregister("db_autodiscovery_sensors/get")
         managers.event_bus.unregister("db_autodiscovery_sensors/get_config")
+
+
+class TestMqttStatusWorker:
+    """The status of the node is published using its own connection with a last will."""
+
+    @staticmethod
+    def node_status():
+        """The status of a node, that publishes every 10 ms."""
+        info = NodeInfo(
+            node_id=UUID("a4777632-3de5-4682-a0a7-3f86d879c74d"),
+            name="Lab 1",
+            hostname="lab1-pi",
+            address=None,
+            version="5.1.0",
+        )
+        return NodeStatus(info, interval=0.01)
+
+    @pytest.mark.asyncio
+    async def test_the_status_is_published_after_reconnecting(self, broker_params, monkeypatch, caplog):
+        """Connection errors are logged, then the worker reconnects and publishes the status with a last will."""
+        working_connection = FakeMqttClient()
+        attempts = iter(
+            [
+                aiomqtt.MqttCodeError(ReasonCode(PacketTypes.CONNACK, identifier=134)),  # bad credentials
+                RuntimeError("bug"),
+                working_connection,
+            ]
+        )
+        connections = []
+
+        def connect(**kwargs):
+            connections.append(kwargs)
+            attempt = next(attempts)
+            if isinstance(attempt, Exception):
+                raise attempt
+            return attempt
+
+        monkeypatch.setattr(managers.aiomqtt, "Client", connect)
+        monkeypatch.setattr(managers, "local_address", AsyncMock(return_value="192.168.1.23"))
+        manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
+
+        with caplog.at_level("INFO"):
+            task = asyncio.create_task(manager.status_worker(self.node_status(), reconnect_interval=0))
+            for _ in range(100):
+                if working_connection.publish.await_count:
+                    break
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert "Invalid username or password" in caplog.text
+        assert "Error while publishing the node status to MQTT broker" in caplog.text
+        assert "Publishing the status of node 'Lab 1'" in caplog.text
+        assert connections[-1]["identifier"].endswith("_status")
+        will = connections[-1]["will"]
+        assert will.topic == "kraken/a4777632-3de5-4682-a0a7-3f86d879c74d/status" and will.retain
+        topic, payload = (
+            working_connection.publish.await_args_list[0].args[0],
+            working_connection.publish.await_args_list[0].kwargs["payload"],
+        )
+        assert topic == "kraken/a4777632-3de5-4682-a0a7-3f86d879c74d/status"
+        assert '"address": "192.168.1.23"' in payload and '"online": true' in payload
+        # The node said goodbye
+        assert '"online": false' in working_connection.publish.await_args_list[-1].kwargs["payload"]
+
+    @pytest.mark.asyncio
+    async def test_the_manager_publishes_the_status_of_the_node(self, broker_params, monkeypatch):
+        """The status worker is started by the manager, if the node has a status."""
+        client = FakeMqttClient()
+        monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: client)
+        monkeypatch.setattr(managers, "local_address", AsyncMock(return_value=None))
+        manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1, node_status=self.node_status())
+
+        task = asyncio.create_task(manager.run())
+        for _ in range(100):
+            if client.publish.await_count:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert client.publish.await_args_list[0].args[0] == "kraken/a4777632-3de5-4682-a0a7-3f86d879c74d/status"
+
+    @pytest.mark.asyncio
+    async def test_status_worker_without_brokers_ends(self):
+        """Without any broker, there is nothing to connect to."""
+        manager = managers.MqttManager(
+            None, managers.MQTTParams.model_construct(hosts=[], username=None, password=None)
+        )
+        await asyncio.wait_for(manager.status_worker(self.node_status()), timeout=1)
