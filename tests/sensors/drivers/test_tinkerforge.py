@@ -22,6 +22,7 @@ from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallb
 from tinkerforge_async.ip_connection_helper import pack_payload
 
 from async_event_bus import TopicNotRegisteredError, event_bus
+from sensor_registry import sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
@@ -138,10 +139,20 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
         on_connect=[{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}],
     )
 
-    async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
+    host_uuid = uuid4()
+    async with streamcontext(TinkerforgeSensor(device, host=host_uuid).stream_data()) as data:
         connection.callback(device, CallbackID.TEMPERATURE, "h", 2315)  # 23.15 °C
         event = await asyncio.wait_for(anext(data), timeout=3)
         assert (event.sender, event.sid, event.topic, event.unit) == (sensor_uuid, 0, "sensors/temperature", "K")
+        # The bricklet is registered as a connected sensor
+        (entry,) = [entry for entry in sensor_registry.sensors if entry.uid == 12345]
+        assert (entry.driver, entry.host, entry.uuid, entry.configured, entry.enabled) == (
+            "tinkerforge",
+            host_uuid,
+            sensor_uuid,
+            True,
+            True,
+        )
         assert event.value == Decimal("296.30")
         assert connection.names_of_requests()[:2] == [
             "SET_HEATER_CONFIGURATION",  # on_connect
@@ -160,6 +171,7 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
         connection.callback(device, CallbackID.TEMPERATURE, "h", 2400)
         event = await asyncio.wait_for(reading, timeout=3)
         assert (event.sender, event.value) == (new_uuid, Decimal("297.15"))
+        assert entry.uuid == new_uuid
 
         # The bricklet is disconnected
         reading = asyncio.ensure_future(anext(data))
@@ -170,6 +182,7 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
 
     with pytest.raises(TopicNotRegisteredError):
         await event_bus.call("nodes/tinkerforge/12345/status")
+    assert entry not in sensor_registry.sensors
 
 
 @pytest.mark.asyncio

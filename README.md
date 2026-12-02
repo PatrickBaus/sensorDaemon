@@ -85,6 +85,15 @@ the CPU time used by Kraken since the last status update in percent of one CPU. 
 of Kraken, `memory_total` and `memory_available` are the memory of the machine, all in bytes. Values that are not
 available on the platform are `null`. Inside a container, the load average and the memory are those of the host.
 
+### Sensors
+The number of sensors the node is connected to is published to `nodes/<NODE_ID>/sensors`:
+```json
+{"connected": 12, "disabled": 1, "unconfigured": 2}
+```
+`connected` counts the sensors, that stream data, `disabled` the sensors, whose configuration is disabled, and
+`unconfigured` the sensors found without a valid configuration, e.g. a Tinkerforge bricklet that is not in the
+database.
+
 ### Logs
 The last 5 errors and the last 5 warnings of a node are published as retained JSON lists to
 `nodes/<NODE_ID>/logs/errors` and `nodes/<NODE_ID>/logs/warnings`, the oldest entry first:

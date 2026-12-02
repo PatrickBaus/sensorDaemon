@@ -12,6 +12,7 @@ from aiostream import pipe, streamcontext
 
 from async_event_bus import event_bus
 from errors import SensorNotReady
+from sensor_registry import sensor_registry
 from sensors.drivers.labnode import LabnodeSensor
 from sensors.transports.labnode import LabnodeTransport
 
@@ -112,16 +113,21 @@ async def test_a_labnode_without_config_waits_for_one(labnode_database):
     """
     del labnode_database  # The database has no config for the LabNode
     device = FakeLabnode()
-    sensor = LabnodeSensor(device)
+    host_uuid = uuid4()
+    sensor = LabnodeSensor(device, host=host_uuid)
     await sensor.enumerate()
 
     async with streamcontext(sensor.stream_data()) as data:
         reading = asyncio.ensure_future(anext(data))
         await asyncio.sleep(0.05)
         assert not reading.done()  # no config, no data
+        # The LabNode is registered as a sensor without a config
+        (entry,) = [entry for entry in sensor_registry.sensors if entry.uuid == device.uuid]
+        assert (entry.driver, entry.host, entry.configured) == ("labnode", host_uuid, False)
 
         event_bus.publish(f"nodes/by_uuid/{device.uuid}/add", labnode_config(device.uuid))
         assert (await asyncio.wait_for(reading, timeout=3)).value == Decimal(1)
+        assert entry.configured and entry.enabled
 
         event_bus.publish(f"nodes/by_uuid/{device.uuid}/update", labnode_config(device.uuid, enabled=False))
         event_bus.publish(f"nodes/by_uuid/{device.uuid}/update", None)  # removed
@@ -133,6 +139,8 @@ async def test_a_labnode_without_config_waits_for_one(labnode_database):
 
         event_bus.publish(f"nodes/by_uuid/{device.uuid}/update", labnode_config(device.uuid))
         assert (await asyncio.wait_for(reading, timeout=3)).sender == device.uuid
+
+    assert entry not in sensor_registry.sensors
 
 
 def test_a_config_with_an_unknown_on_connect_function_is_rejected(caplog):
