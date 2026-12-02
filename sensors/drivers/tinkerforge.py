@@ -26,6 +26,7 @@ from async_event_bus import event_bus
 from data_types import DataEvent
 from errors import ConfigurationError
 from helper_functions import call_safely, context, create_device_function
+from sensor_registry import SensorEntry, sensor_registry
 from sensors.drivers.shared import DeviceStatus
 
 # The errors a device function raises for an invalid configuration: a wrong number or type of arguments (TypeError), a
@@ -67,19 +68,23 @@ class TinkerforgeSensor:
         """
         return self.__device
 
-    def __init__(self, device: Device) -> None:
+    def __init__(self, device: Device, host: UUID | None = None) -> None:
         self.__device = device
         self._logger = logging.getLogger(__name__)
         self.__topic = f"nodes/tinkerforge/{device.uid}"
+        # The sensor is registered as connected while it is enumerated by its host
+        self.__entry = SensorEntry(driver="tinkerforge", host=host, uid=device.uid)
 
     async def __aenter__(self) -> Self:
         event_bus.register(self.__topic + "/status", self.__get_sensor_status)
+        sensor_registry.add(self.__entry)
         return self
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
         event_bus.unregister(self.__topic + "/status")
+        sensor_registry.remove(self.__entry)
 
     async def __get_sensor_status(self) -> DeviceStatus:
         """
@@ -158,6 +163,7 @@ class TinkerforgeSensor:
                             )
                         )
                         | pipe.map(self._create_config)
+                        | pipe.action(self.__entry.configure)
                         | pipe.switchmap(
                             lambda config: (
                                 stream.empty()

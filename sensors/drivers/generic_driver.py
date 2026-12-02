@@ -16,6 +16,7 @@ from async_event_bus import event_bus
 from data_types import DataEvent
 from errors import ConfigurationError
 from helper_functions import catch, create_device_function, finally_action, retry, timeout_with_reason
+from sensor_registry import SensorEntry, tracked
 
 
 @pipable_operator
@@ -265,6 +266,13 @@ class GenericDriverMixin:
         Stream of DataEvent
             The asynchronous stream.
         """
+        # The sensor is registered as connected while its data is streamed
+        entry = SensorEntry(
+            driver=initial_config.get("driver", type(self).__name__),
+            host=initial_config.get("host"),
+            uuid=self.__uuid,
+            label=initial_config.get("label"),
+        )
         data_stream = (
             stream.chain(
                 stream.just(initial_config), stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{self.__uuid}/update"))
@@ -277,12 +285,14 @@ class GenericDriverMixin:
                 )
             )
             | pipe.map(self._parse_config)
+            | pipe.action(entry.configure)
             | pipe.action(self._log_config_progress)
             | pipe.switchmap(
                 lambda config: (
                     stream.empty() if config is None or not config["enabled"] else (self._configure_and_stream(config))
                 )
             )
+            | tracked.pipe(entry)
         )
 
         return data_stream

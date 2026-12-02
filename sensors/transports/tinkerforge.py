@@ -9,6 +9,7 @@ import asyncio
 import logging
 from functools import partial
 from typing import Any, cast
+from uuid import UUID
 
 from aiostream import Stream, pipe, stream
 from tinkerforge_async import IPConnectionAsync
@@ -66,11 +67,29 @@ class TinkerforgeTransport(IPConnectionAsync):
         """
         return self.__label
 
-    def __init__(
-        self, hostname: str, port: int, reconnect_interval: float | None, label: str, *_args: Any, **_kwargs: Any
+    @property
+    def uuid(self) -> UUID | None:
+        """
+        Returns
+        -------
+        UUID or None
+            The unique identifier of the transport as used by the database
+        """
+        return self.__uuid
+
+    def __init__(  # pylint: disable=too-many-arguments  # The parameters are coming from a (relational) database
+        self,
+        hostname: str,
+        port: int,
+        reconnect_interval: float | None,
+        label: str,
+        *_args: Any,
+        uuid: UUID | None = None,
+        **_kwargs: Any,
     ) -> None:
         super().__init__(hostname, port)
         self.__label = label
+        self.__uuid = uuid
         self.__reconnect_interval = 1 if reconnect_interval is None else reconnect_interval
 
     @staticmethod
@@ -89,7 +108,9 @@ class TinkerforgeTransport(IPConnectionAsync):
 
     @staticmethod
     def route_enumeration(
-        device_queues: dict[int, asyncio.Queue[Device]], enumeration: tuple[EnumerationType, Device]
+        device_queues: dict[int, asyncio.Queue[Device]],
+        enumeration: tuple[EnumerationType, Device],
+        host: UUID | None = None,
     ) -> Stream[Any] | None:
         """
         Route an enumeration to the sensor of the device. There is only one sensor per uid. The first enumeration of a
@@ -103,6 +124,8 @@ class TinkerforgeTransport(IPConnectionAsync):
             The queues of the devices already known on this connection, indexed by their uid
         enumeration: tuple of EnumerationType and Device
             The enumeration received from the host
+        host: UUID or None
+            The id of the transport, that the device is connected to
 
         Returns
         -------
@@ -131,7 +154,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         # unlike flatmap(), which would run the old and the new sensor in parallel. Two sensors of the same uid would
         # then try to register the same event bus topics.
         return stream.iterate(IterableQueue(queue)) | pipe.switchmap(
-            lambda new_device: TinkerforgeSensor(new_device).stream_data()
+            lambda new_device: TinkerforgeSensor(new_device, host=host).stream_data()
         )
 
     @staticmethod
@@ -148,7 +171,7 @@ class TinkerforgeTransport(IPConnectionAsync):
                 # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
                 # that keeps the device queues of this connection between the enumerations. They are discarded when
                 # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
-                | pipe.map(partial(transport.route_enumeration, {}))
+                | pipe.map(partial(transport.route_enumeration, {}, host=transport.uuid))
                 | pipe.filter(lambda sensor_stream: sensor_stream is not None),
             )
             | pipe.flatten(),

@@ -16,6 +16,7 @@ from async_gpib import GpibError
 from async_event_bus import event_bus
 from data_types import DataEvent
 from errors import UnknownDriverError
+from sensor_registry import sensor_registry
 from sensors.drivers.hp3478a_driver import Hp3478ADriver
 from sensors.factories.sensor_factory import sensor_factory
 from sensors.transports.ethernet import EthernetTransport
@@ -112,7 +113,13 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
         transport = EthernetTransport(
             uuid=host_uuid, hostname="127.0.0.1", port=instrument.port, reconnect_interval=0, label="Test host"
         )
-        events = await asyncio.wait_for(transport.stream_data()[:2] | pipe.list(), timeout=5)
+        registered = []
+        events = await asyncio.wait_for(
+            transport.stream_data()[:2]
+            | pipe.action(lambda _: registered.extend(sensor_registry.sensors))
+            | pipe.list(),
+            timeout=5,
+        )
         port = instrument.port
 
     assert all(isinstance(event, DataEvent) for event in events)
@@ -120,6 +127,16 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
         (sensor_uuid, 0, "sensors/test", Decimal("1.5"), "V")
     ] * 2
     assert instrument.commands[:3] == ["*IDN?", "MEAS?", "MEAS?"]
+    # The sensor was registered as connected while its data was streamed
+    sensor = registered[0]
+    assert (sensor.driver, sensor.host, sensor.uuid, sensor.label) == (
+        "generic_scpi2",
+        host_uuid,
+        sensor_uuid,
+        "Test sensor",
+    )
+    assert sensor.configured and sensor.enabled
+    assert sensor not in sensor_registry.sensors
     assert (transport.name, transport.label, transport.uri) == ("Ethernet host", "Test host", f"127.0.0.1:{port}")
     assert EthernetTransport.driver() == "generic_ethernet2"
 
