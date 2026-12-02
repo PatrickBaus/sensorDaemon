@@ -235,6 +235,8 @@ class TestMqttManager:
         assert payload["value"] == 21.5
         assert payload["unit"] == "degC"
         assert isinstance(payload["timestamp"], float)
+        statistics = mqtt_manager._MqttManager__statistics
+        assert (statistics.received, statistics.queued) == (1, 1)
 
     @pytest.mark.asyncio
     async def test_producer_drops_malformed_event(self, mqtt_manager, monkeypatch, caplog):
@@ -258,6 +260,8 @@ class TestMqttManager:
 
         assert queue.empty()
         assert "Malformed data received" in caplog.text
+        statistics = mqtt_manager._MqttManager__statistics
+        assert (statistics.received, statistics.dropped, statistics.queued) == (1, 1, 0)
 
     @pytest.mark.asyncio
     async def test_consumer_publishes_json_payload(self, mqtt_manager, monkeypatch):
@@ -290,6 +294,7 @@ class TestMqttManager:
         )
         assert fake_client.kwargs["hostname"] == "broker.example"
         assert fake_client.kwargs["port"] == 1883
+        assert mqtt_manager._MqttManager__statistics.published == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -339,6 +344,7 @@ class TestMqttManager:
 
         fake_client.publish.assert_not_awaited()
         assert "Error while serializing DataEvent" in caplog.text
+        assert mqtt_manager._MqttManager__statistics.dropped == 1
 
     @pytest.mark.asyncio
     async def test_consumer_handles_connection_refused(self, mqtt_manager, monkeypatch, caplog):

@@ -105,6 +105,16 @@ The number of sensors the node is connected to is published to `nodes/<NODE_ID>/
 `unconfigured` the sensors found without a valid configuration, e.g. a Tinkerforge bricklet that is not in the
 database.
 
+### Datagrams
+Statistics of the data sent to the broker are published to `nodes/<NODE_ID>/datagrams`:
+```json
+{"rate": 12.5, "received": 104523, "published": 104520, "dropped": 0, "queued": 3}
+```
+`rate` is the number of datagrams published per second since the last status update. `received` counts the
+datagrams received from the sensors, `published` those sent to the broker and `dropped` those that could not be sent,
+e.g. because they could not be serialized, all since the start of the node. `queued` is the number of datagrams
+waiting to be sent. It grows while the broker is unreachable.
+
 ### Logs
 The last 5 errors and the last 5 warnings of a node are published as retained JSON lists to
 `nodes/<NODE_ID>/logs/errors` and `nodes/<NODE_ID>/logs/warnings`, the oldest entry first:
