@@ -264,3 +264,16 @@ async def test_the_logs_of_a_node_are_published_while_it_runs(environment):
 
     assert len(attached) == 1
     assert attached[0] not in logging.getLogger().handlers
+
+
+def test_the_details_of_a_node(environment):
+    """The load of the node is always published. Other details can be added. The interval is configurable."""
+    environment.setenv("NODE_STATUS_INTERVAL", "30")
+
+    async def provider():
+        return {}
+
+    status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"), details={"extra": provider})
+
+    assert set(status._NodeStatus__details) == {"load", "extra"}  # pylint: disable=protected-access
+    assert status._NodeStatus__interval == 30  # pylint: disable=protected-access

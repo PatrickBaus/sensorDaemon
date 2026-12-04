@@ -52,11 +52,12 @@ to show a human-readable name instead of the node id and to see, which nodes are
 it shuts down. If the node loses its connection to the broker, the broker publishes `false` as the last will of the
 node.
 
-| Variable        | Default                       | Description                                                                        |
-|-----------------|-------------------------------|------------------------------------------------------------------------------------|
-| `NODE_NAME`     | the hostname                  | A human-readable name of the node                                                  |
-| `NODE_HOSTNAME` | the hostname of the container | The hostname of the machine running the node                                       |
-| `NODE_ADDRESS`  | detected                      | The IP address of the node                                                         |
+| Variable               | Default                       | Description                                                                        |
+|------------------------|-------------------------------|------------------------------------------------------------------------------------|
+| `NODE_NAME`            | the hostname                  | A human-readable name of the node                                                  |
+| `NODE_HOSTNAME`        | the hostname of the container | The hostname of the machine running the node                                       |
+| `NODE_ADDRESS`         | detected                      | The IP address of the node                                                         |
+| `NODE_STATUS_INTERVAL` | `10`                          | The time in seconds between two updates of the details of the node                 |
 
 If `NODE_ADDRESS` is not set, the address of `NODE_HOSTNAME` is published, if that is set. Otherwise, the local address
 used to reach the broker is published. Loopback addresses are skipped.
@@ -71,6 +72,28 @@ services:
     environment:
       - NODE_HOSTNAME=lab1-pi
 ```
+
+### Details
+Details, that change while the node is running, are published periodically to their own topics `nodes/<NODE_ID>/<name>`.
+They are updated every `NODE_STATUS_INTERVAL` seconds (default `10`). They are not retained, because they are of no
+interest while the node is down. A client receives them within one interval after subscribing.
+
+### Load
+The load of the node is published to `nodes/<NODE_ID>/load`:
+```json
+{
+  "average": [0.52, 0.31, 0.2],
+  "cpus": 4,
+  "process_cpu": 3.5,
+  "process_memory": 52428800,
+  "memory_total": 3977527296,
+  "memory_available": 3111387136
+}
+```
+`average` is the system load average over the last 1, 5 and 15 minutes and `cpus` the number of CPUs. `process_cpu` is
+the CPU time used by Kraken since the last status update in percent of one CPU. `process_memory` is the resident memory
+of Kraken, `memory_total` and `memory_available` are the memory of the machine, all in bytes. Values that are not
+available on the platform are `null`. Inside a container, the load average and the memory are those of the host.
 
 ### Logs
 The last 5 errors and the last 5 warnings of a node are published as retained JSON lists to
