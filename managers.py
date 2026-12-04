@@ -23,6 +23,7 @@ from async_event_bus import TopicNotRegisteredError, event_bus
 from data_types import DataEvent
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
+from datagram_statistics import DatagramStatistics
 from errors import UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
 from node_status import NodeStatus
@@ -132,6 +133,7 @@ class MqttManager:
         broker_params: MQTTParams,
         number_of_workers: int = 5,
         node_status: NodeStatus | None = None,
+        statistics: DatagramStatistics | None = None,
     ) -> None:
         # The MQTT client id must be unique per broker. Otherwise, the broker disconnects the existing client when
         # another client connects with the same id. Without a node id, use a random id for this instance.
@@ -140,6 +142,7 @@ class MqttManager:
         self.__broker = broker_params
         self.__number_of_workers = number_of_workers
         self.__node_status = node_status
+        self.__statistics = statistics if statistics is not None else DatagramStatistics()
 
     async def producer(self, output_queue: asyncio.Queue[tuple[str, dict[str, str | float | int]]]) -> None:
         """
@@ -153,6 +156,7 @@ class MqttManager:
         """
         event: DataEvent
         async for event in event_bus.subscribe("wamp/publish"):
+            self.__statistics.received += 1
             try:
                 # Events are DataEvents
                 topic = event.topic
@@ -165,6 +169,7 @@ class MqttManager:
                 }
             except Exception:  # pylint: disable=broad-except
                 self.__logger.exception("Malformed data received. Dropping data: %s", event)
+                self.__statistics.dropped += 1
             else:
                 output_queue.put_nowait((topic, payload))
 
@@ -347,9 +352,11 @@ class MqttManager:
                                 event,
                                 exc,
                             )
+                            self.__statistics.dropped += 1
                         else:
                             # self.__logger.info("Going to publish: %s to %s", payload, topic)
                             await mqtt_client.publish(topic, payload=encoded_payload, qos=2)
+                            self.__statistics.published += 1
 
                         # The event was either dropped or published
                         event = None  # Get a new event to publish

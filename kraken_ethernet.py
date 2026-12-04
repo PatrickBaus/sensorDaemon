@@ -36,6 +36,7 @@ from uuid import UUID
 from decouple import UndefinedValueError, config
 
 from _version import __version__
+from datagram_statistics import DatagramStatistics
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler
@@ -141,7 +142,7 @@ class Kraken:
         message_handlers: Iterable of MessageHandler
             Functions that are called with every message received by the status connection
         details: Mapping of str and DetailProvider
-            Additional details published periodically to ``nodes/<node_id>/<name>``, e.g. the statistics of the data
+            Additional details published periodically to ``nodes/<node_id>/<name>``, e.g. the datagram statistics
 
         Returns
         -------
@@ -176,7 +177,9 @@ class Kraken:
             interval=config("NODE_STATUS_INTERVAL", default=10, cast=float),
         )
 
-    def _create_node_status(self, node_id: UUID | None) -> tuple[NodeStatus | None, NodeLogHandler | None]:
+    def _create_node_status(
+        self, node_id: UUID | None, statistics: DatagramStatistics
+    ) -> tuple[NodeStatus | None, NodeLogHandler | None]:
         """
         Create the status of this node and the log handler, that publishes its last warnings and errors along with it.
 
@@ -184,6 +187,8 @@ class Kraken:
         ----------
         node_id: UUID or None
             The id of this node
+        statistics: DatagramStatistics
+            The statistics of the datagrams sent by this node
 
         Returns
         -------
@@ -195,7 +200,10 @@ class Kraken:
             return None, None
         log_handler = NodeLogHandler(node_id)
         node_status = self.load_node_status(
-            node_id, publishers=(log_handler.publish,), message_handlers=(log_handler.handle_message,)
+            node_id,
+            publishers=(log_handler.publish,),
+            message_handlers=(log_handler.handle_message,),
+            details={"statistics/datagrams": statistics.status},
         )
         assert node_status is not None
         self.__logger.info(
@@ -237,8 +245,11 @@ class Kraken:
         else:
             self.__logger.warning("This is the node with id: %s.", node_id, extra=NOT_PUBLISHED)
 
-        node_status, log_handler = self._create_node_status(node_id)
-        mqtt_manager = MqttManager(node_id=node_id, broker_params=mqtt_params, node_status=node_status)
+        statistics = DatagramStatistics()
+        node_status, log_handler = self._create_node_status(node_id, statistics)
+        mqtt_manager = MqttManager(
+            node_id=node_id, broker_params=mqtt_params, node_status=node_status, statistics=statistics
+        )
         database_manager = DatabaseManager(**database_params)
         host_manager = HostManager(node_id=node_id)
 

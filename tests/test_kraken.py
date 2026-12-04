@@ -11,6 +11,7 @@ import pytest
 from decouple import UndefinedValueError
 
 import kraken_ethernet
+from datagram_statistics import DatagramStatistics
 from kraken_ethernet import Kraken, load_secret, parse_log_level
 from node_logs import NodeLogHandler
 
@@ -279,3 +280,17 @@ def test_the_details_of_a_node(environment):
     details = status._NodeStatus__details  # pylint: disable=protected-access
     assert set(details) == {"statistics/load", "sensors", "extra"}
     assert status._NodeStatus__interval == 30  # pylint: disable=protected-access
+
+
+@pytest.mark.usefixtures("environment")
+def test_the_statistics_of_the_datagrams_are_published():
+    """The statistics of the datagrams are published to their own topic along with the other details."""
+    statistics = DatagramStatistics()
+    status, log_handler = Kraken()._create_node_status(  # pylint: disable=protected-access
+        UUID("12345678-1234-5678-1234-567812345678"), statistics
+    )
+
+    assert log_handler is not None
+    details = status._NodeStatus__details  # pylint: disable=protected-access
+    assert set(details) == {"statistics/load", "sensors", "statistics/datagrams"}
+    assert details["statistics/datagrams"].__self__ is statistics
