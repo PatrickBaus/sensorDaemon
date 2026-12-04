@@ -16,6 +16,7 @@ from async_event_bus import event_bus
 from data_types import DataEvent
 from errors import ConfigurationError, SensorNotReady
 from helper_functions import call_safely, create_device_function
+from sensor_registry import SensorEntry, tracked
 
 
 class LabnodeSensor:
@@ -31,14 +32,17 @@ class LabnodeSensor:
         """
         return "labnode"
 
-    def __init__(self, device: Labnode) -> None:
+    def __init__(self, device: Labnode, host: UUID | None = None) -> None:
         self._device = device
         self.__uuid: UUID | None = None
         self._logger = logging.getLogger(__name__)
+        # The sensor is registered as connected while its data is streamed
+        self.__entry = SensorEntry(driver="labnode", host=host)
 
     async def enumerate(self) -> None:
         """Query the device for its UUID. This function must be called before streaming data."""
         self.__uuid = await self._device.get_uuid()
+        self.__entry.uuid = self.__uuid
 
     def stream_data(self) -> Stream[DataEvent]:
         """
@@ -72,11 +76,13 @@ class LabnodeSensor:
                 )
             )
             | pipe.map(self._create_config)
+            | pipe.action(self.__entry.configure)
             | pipe.switchmap(
                 lambda config: (
                     stream.empty() if config is None or not config["enabled"] else (self._configure_and_stream(config))
                 )
             )
+            | tracked.pipe(self.__entry)
         )
 
         return data_stream

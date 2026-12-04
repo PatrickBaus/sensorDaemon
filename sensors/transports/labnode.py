@@ -73,7 +73,7 @@ class LabnodeTransport(GenericEthernetTransport, LabnodeIPConnection):
                     "Connected to APQ LabNode at %s (%s).", transport.uri, transport.label
                 )
             )
-            | pipe.map(LabnodeSensor)
+            | pipe.map(lambda device: LabnodeSensor(device, host=transport.uuid))
             | pipe.action(async_(lambda sensor: sensor.enumerate()))
             | pipe.switchmap(lambda sensor: sensor.stream_data())
         )

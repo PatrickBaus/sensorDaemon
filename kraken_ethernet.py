@@ -40,6 +40,7 @@ from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler
 from node_status import DetailProvider, MessageHandler, NodeInfo, NodeStatus, Publisher, running_in_container
+from sensor_registry import sensor_registry
 
 
 def load_secret(name: str, *args, **kwargs) -> str:
@@ -171,7 +172,7 @@ class Kraken:
             info,
             publishers=publishers,
             message_handlers=message_handlers,
-            details={"load": LoadMonitor(), **(details or {})},
+            details={"load": LoadMonitor(), "sensors": sensor_registry.status, **(details or {})},
             interval=config("NODE_STATUS_INTERVAL", default=10, cast=float),
         )
 
