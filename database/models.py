@@ -73,7 +73,8 @@ class HostBaseModel(BaseModel):
 class BaseDocument(Document):  # pylint: disable=too-many-ancestors
     """The base model used by all database entries. It makes sure that the id is a universally/globally unique id"""
 
-    id: UUID = Field(default_factory=uuid4)
+    # UUIDs instead of Beanie's default ObjectId; Beanie supports overriding the id type
+    id: UUID = Field(default_factory=uuid4)  # type: ignore[assignment]
 
 
 class TimeStampedDocument(BaseDocument):  # pylint: disable=too-many-ancestors
