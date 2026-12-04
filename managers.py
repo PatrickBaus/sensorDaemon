@@ -26,6 +26,7 @@ from databases import DatabaseParams, MongoDb
 from errors import UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
 from node_status import NodeStatus, local_address
+from sensor_registry import HostEntry, tracked_host
 from sensors.transports.transport_factory import transport_factory
 
 EVENT_BUS_DATA = "sensor_data/all"
@@ -562,14 +563,19 @@ class HostManager:  # pylint: disable=too-few-public-methods
         Stream
             The data stream of the transport
         """
-        return _transport_data(transport) | retry.pipe(
-            Exception,
-            restart_interval,
-            action=lambda exc: logging.getLogger(__name__).error(
-                "Unexpected error while streaming data from %s. Restarting the transport.",
-                getattr(transport, "label", transport),
-                exc_info=exc,
-            ),
+        return (
+            _transport_data(transport)
+            | retry.pipe(
+                Exception,
+                restart_interval,
+                action=lambda exc: logging.getLogger(__name__).error(
+                    "Unexpected error while streaming data from %s. Restarting the transport.",
+                    getattr(transport, "label", transport),
+                    exc_info=exc,
+                ),
+            )
+            # The host is served by this node until its config changes
+            | tracked_host.pipe(HostEntry.from_transport(transport))
         )
 
     @staticmethod
