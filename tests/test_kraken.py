@@ -12,6 +12,7 @@ from decouple import UndefinedValueError
 
 import kraken_ethernet
 from kraken_ethernet import Kraken, load_secret, parse_log_level
+from node_logs import NodeLogHandler
 
 
 @pytest.fixture(name="environment")
@@ -247,3 +248,19 @@ def test_the_status_of_a_node_is_configured_by_the_environment(environment):
     assert status.info.resolve_hostname  # the address of a configured hostname is published
     environment.setenv("NODE_ADDRESS", "10.0.0.5")
     assert Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678")).info.address == "10.0.0.5"
+
+
+@pytest.mark.asyncio
+async def test_the_logs_of_a_node_are_published_while_it_runs(environment):
+    """The log handler is attached to the root logger while Kraken runs."""
+    environment.setenv("NODE_ID", "12345678-1234-5678-1234-567812345678")
+    attached = []
+
+    async def check_handler():
+        attached.extend(handler for handler in logging.getLogger().handlers if isinstance(handler, NodeLogHandler))
+
+    fake_managers(environment, check_handler)
+    assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    assert len(attached) == 1
+    assert attached[0] not in logging.getLogger().handlers
