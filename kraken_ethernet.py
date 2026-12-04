@@ -172,7 +172,7 @@ class Kraken:
             info,
             publishers=publishers,
             message_handlers=message_handlers,
-            details={"load": LoadMonitor(), "sensors": sensor_registry.status, **(details or {})},
+            details={"statistics/load": LoadMonitor(), "sensors": sensor_registry.status, **(details or {})},
             interval=config("NODE_STATUS_INTERVAL", default=10, cast=float),
         )
 

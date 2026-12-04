@@ -1,6 +1,6 @@
 """
 The load of the machine this Kraken node is running on and the resources used by Kraken itself. It is published
-periodically to ``nodes/<node_id>/load`` as::
+periodically to ``nodes/<node_id>/statistics/load`` as::
 
     {
         "average": [0.52, 0.31, 0.2],

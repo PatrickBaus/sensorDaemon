@@ -276,5 +276,6 @@ def test_the_details_of_a_node(environment):
 
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"), details={"extra": provider})
 
-    assert set(status._NodeStatus__details) == {"load", "sensors", "extra"}  # pylint: disable=protected-access
+    details = status._NodeStatus__details  # pylint: disable=protected-access
+    assert set(details) == {"statistics/load", "sensors", "extra"}
     assert status._NodeStatus__interval == 30  # pylint: disable=protected-access

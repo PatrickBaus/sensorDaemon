@@ -15,7 +15,8 @@ and ``false`` when it shuts down. If the node loses its connection to the broker
 last will of the node.
 
 Details, that change while the node is running, like its load, are published periodically by detail providers to their
-own topic ``nodes/<node_id>/<name>``. They are not retained, because they are of no interest while the node is down.
+own topic ``nodes/<node_id>/<name>``. The name may contain slashes, e.g. ``statistics/load``. They are not retained,
+because they are of no interest while the node is down.
 """
 
 from __future__ import annotations

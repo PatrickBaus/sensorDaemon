@@ -75,11 +75,12 @@ services:
 
 ### Details
 Details, that change while the node is running, are published periodically to their own topics `nodes/<NODE_ID>/<name>`.
+Statistics, like the load, are published below `nodes/<NODE_ID>/statistics/`.
 They are updated every `NODE_STATUS_INTERVAL` seconds (default `10`). They are not retained, because they are of no
 interest while the node is down. A client receives them within one interval after subscribing.
 
 ### Load
-The load of the node is published to `nodes/<NODE_ID>/load`:
+The load of the node is published to `nodes/<NODE_ID>/statistics/load`:
 ```json
 {
   "average": [0.52, 0.31, 0.2],
