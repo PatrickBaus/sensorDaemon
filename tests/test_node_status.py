@@ -10,7 +10,14 @@ import pytest
 import simplejson as json
 
 import node_status
-from node_status import NodeInfo, NodeStatus, local_address
+from node_status import (
+    NodeInfo,
+    NodeStatus,
+    is_local_address,
+    local_address,
+    resolve_address,
+    running_in_container,
+)
 
 NODE_ID = UUID("a4777632-3de5-4682-a0a7-3f86d879c74d")
 INFO_TOPIC = f"nodes/{NODE_ID}/info"
@@ -64,6 +71,81 @@ async def test_the_local_address_of_an_unknown_host(monkeypatch):
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(loop, "getaddrinfo", AsyncMock(side_effect=socket.gaierror(-2, "Name or service not known")))
     assert await local_address("broker.invalid", 1883) is None
+
+
+def address_info(*addresses):
+    """The result of getaddrinfo() for some addresses"""
+    return [
+        (socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))
+        for address in addresses
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "addresses, expected",
+    [
+        (("127.0.1.1", "2001:db8::5", "192.168.1.23"), "192.168.1.23"),  # IPv4 is preferred, loopback is skipped
+        (("::1", "2001:db8::5"), "2001:db8::5"),
+        (("127.0.1.1",), None),
+    ],
+)
+async def test_resolving_the_address_of_a_hostname(monkeypatch, addresses, expected):
+    """The address of a hostname is looked up. Debian maps the own hostname to 127.0.1.1, which is skipped."""
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", AsyncMock(return_value=address_info(*addresses)))
+    assert await resolve_address("lab1-pi") == expected
+
+
+@pytest.mark.asyncio
+async def test_resolving_an_unknown_hostname(monkeypatch):
+    """An unknown hostname has no address."""
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", AsyncMock(side_effect=socket.gaierror(-2, "Name or service not known")))
+    assert await resolve_address("lab1-pi") is None
+
+
+@pytest.mark.parametrize("address, expected", [("127.0.0.1", True), ("192.0.2.1", False), ("2001:db8::1", False)])
+def test_local_addresses(address, expected):
+    """Only the addresses of this machine can be bound to."""
+    assert is_local_address(address) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "configuration, resolved, expected",
+    [
+        ({"address": "10.0.0.5", "resolve_hostname": True}, ("192.168.1.23", False), "10.0.0.5"),
+        ({"resolve_hostname": True}, ("192.168.1.23", False), "192.168.1.23"),
+        ({"resolve_hostname": True, "in_container": True}, ("192.168.1.23", False), "192.168.1.23"),
+        ({"resolve_hostname": True, "in_container": True}, ("172.17.0.2", True), None),  # the address of the container
+        ({"resolve_hostname": True, "in_container": True}, (None, False), None),
+        ({"resolve_hostname": True}, (None, False), "192.168.1.50"),  # detected
+        ({}, ("192.168.1.23", False), "192.168.1.50"),  # the hostname was not configured
+        ({"in_container": True}, ("192.168.1.23", False), None),
+    ],
+)
+async def test_the_address_of_a_node(info, monkeypatch, configuration, resolved, expected):
+    """
+    The configured address is used first, then the address of the configured hostname, then the address used to reach
+    the broker. The addresses of a container are never used.
+    """
+    address, local = resolved  # the address of the hostname and whether it belongs to this machine
+    monkeypatch.setattr(node_status, "resolve_address", AsyncMock(return_value=address))
+    monkeypatch.setattr(node_status, "is_local_address", lambda _: local)
+    monkeypatch.setattr(node_status, "local_address", AsyncMock(return_value="192.168.1.50"))
+    status = NodeStatus(info.model_copy(update=configuration))
+    assert await status.address("broker.example", 1883) == expected
+
+
+@pytest.mark.parametrize(
+    "markers, expected",
+    [(set(), False), ({"/.dockerenv"}, True), ({"/run/.containerenv"}, True)],
+)
+def test_running_in_a_container(monkeypatch, markers, expected):
+    """Docker and Podman leave a file in the root of the container."""
+    monkeypatch.setattr(node_status.os.path, "exists", lambda path: path in markers)
+    assert running_in_container() is expected
 
 
 def test_the_info_and_the_last_will_of_a_node(info, monkeypatch):

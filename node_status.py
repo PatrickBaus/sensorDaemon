@@ -6,14 +6,20 @@ The status is split into two topics. ``nodes/<node_id>/info`` describes the node
 
     {"name": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
 
-``started`` is the Unix timestamp of the start of the node. ``nodes/<node_id>/online`` is either ``true`` or ``false``.
-The node publishes ``true`` when it connects to the broker and ``false`` when it shuts down. If the node loses its
-connection to the broker, the broker publishes ``false`` as the last will of the node.
+``started`` is the Unix timestamp of the start of the node. ``address`` is the configured address, the address of the
+configured hostname or the local address used to reach the broker, in this order. It is null, if the address is
+unknown, because the address of a container is of no use to clients.
+
+``nodes/<node_id>/online`` is either ``true`` or ``false``. The node publishes ``true`` when it connects to the broker
+and ``false`` when it shuts down. If the node loses its connection to the broker, the broker publishes ``false`` as the
+last will of the node.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import os
 import socket
 import time
 from contextlib import suppress
@@ -31,6 +37,8 @@ OFFLINE = "false"
 STATUS_QOS = 1
 # The time in seconds to wait for the broker to acknowledge the offline status during a shutdown
 OFFLINE_TIMEOUT = 2.0
+# Files created by the container runtimes, Docker and Podman respectively
+CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
 
 
 class NodeInfo(BaseModel):
@@ -46,9 +54,14 @@ class NodeInfo(BaseModel):
     hostname: str
         The hostname of the machine the node is running on
     address: str or None
-        The IP address of the node. If None, the local address used to connect to the MQTT broker is published.
+        The IP address of the node. If None, it is looked up, see `NodeStatus.address()`.
     version: str
         The version of Kraken
+    resolve_hostname: bool, default=False
+        Use the address of the hostname, if no address is given. This is set, if the hostname was configured.
+    in_container: bool, default=False
+        True if the node runs inside a container. The addresses of the container are of no use to clients, so they are
+        never published.
     """
 
     node_id: UUID
@@ -56,6 +69,18 @@ class NodeInfo(BaseModel):
     hostname: str
     address: str | None
     version: str
+    resolve_hostname: bool = False
+    in_container: bool = False
+
+
+def running_in_container() -> bool:
+    """
+    Returns
+    -------
+    bool
+        True if Kraken is running inside a Docker or Podman container
+    """
+    return any(os.path.exists(marker) for marker in CONTAINER_MARKERS)
 
 
 async def local_address(hostname: str, port: int) -> str | None:
@@ -83,6 +108,57 @@ async def local_address(hostname: str, port: int) -> str | None:
             return str(sock.getsockname()[0])
     except OSError:
         return None
+
+
+async def resolve_address(hostname: str) -> str | None:
+    """
+    Look up the IP address of a host. IPv4 addresses are preferred. Loopback addresses are skipped, because many
+    distributions map the own hostname to 127.0.1.1.
+
+    Parameters
+    ----------
+    hostname: str
+        The hostname to look up
+
+    Returns
+    -------
+    str or None
+        The IP address or None if the hostname cannot be resolved to an address other than a loopback address.
+    """
+    try:
+        addresses = await asyncio.get_running_loop().getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    candidates = [
+        (family, str(socket_address[0]))
+        for family, _, _, _, socket_address in addresses
+        if not ipaddress.ip_address(socket_address[0]).is_loopback
+    ]
+    candidates.sort(key=lambda candidate: candidate[0] != socket.AF_INET)  # IPv4 first, the order is kept otherwise
+    return candidates[0][1] if candidates else None
+
+
+def is_local_address(address: str) -> bool:
+    """
+    Test whether an address belongs to this machine (or container). Only a local address can be bound to.
+
+    Parameters
+    ----------
+    address: str
+        The IP address
+
+    Returns
+    -------
+    bool
+        True if the address belongs to a local network interface
+    """
+    family = socket.AF_INET6 if ipaddress.ip_address(address).version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.bind((address, 0))
+    except OSError:
+        return False
+    return True
 
 
 class NodeStatus:
@@ -128,6 +204,34 @@ class NodeStatus:
             The MQTT topic, that tells whether this node is online
         """
         return ONLINE_TOPIC.format(node_id=self.__info.node_id)
+
+    async def address(self, broker_hostname: str, broker_port: int) -> str | None:
+        """
+        The IP address of this node: the configured address, else the address of the configured hostname, else the
+        local address used to reach the broker. Inside a container, the addresses of the container are not used.
+
+        Parameters
+        ----------
+        broker_hostname: str
+            The hostname of the MQTT broker
+        broker_port: int
+            The port of the MQTT broker
+
+        Returns
+        -------
+        str or None
+            The IP address or None if it is unknown
+        """
+        if self.__info.address is not None:
+            return self.__info.address
+        if self.__info.resolve_hostname:
+            address = await resolve_address(self.__info.hostname)
+            # Docker adds the hostname of the service to /etc/hosts with the address of the container.
+            if address is not None and not (self.__info.in_container and is_local_address(address)):
+                return address
+        if self.__info.in_container:
+            return None
+        return await local_address(broker_hostname, broker_port)
 
     def info_payload(self, address: str | None) -> str:
         """

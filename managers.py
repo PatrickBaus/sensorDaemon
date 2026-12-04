@@ -25,7 +25,7 @@ from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from errors import UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
-from node_status import NodeStatus, local_address
+from node_status import NodeStatus
 from sensors.transports.transport_factory import transport_factory
 
 EVENT_BUS_DATA = "sensor_data/all"
@@ -385,7 +385,7 @@ class MqttManager:
             await asyncio.sleep(self._calculate_timeout(previous_reconnect_attempt, reconnect_interval))
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             # The last will is sent when connecting, so the address must be known before.
-            address = await local_address(*host)
+            address = await node_status.address(*host)
             try:
                 async with aiomqtt.Client(
                     identifier=f"Labkraken-{self.__client_id}_status",

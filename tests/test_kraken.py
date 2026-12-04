@@ -22,6 +22,7 @@ def environment_fixture(monkeypatch):
         monkeypatch.delenv(f"{name}_FILE", raising=False)
     monkeypatch.setenv("MQTT_HOST", "broker.example")
     monkeypatch.setenv("SENSORS_DATABASE_HOST", "mongodb://db.example")
+    monkeypatch.setattr(kraken_ethernet, "running_in_container", lambda: False)
     return monkeypatch
 
 
@@ -210,7 +211,28 @@ def test_the_status_of_a_node_defaults_to_its_hostname(environment):
         "hostname": "lab1-pi",
         "address": None,
         "version": kraken_ethernet.__version__,
+        "resolve_hostname": False,
+        "in_container": False,
     }
+
+
+def test_the_address_is_not_detected_in_a_container(environment, caplog):
+    """Inside a container, the detected address would be that of the container. It must be configured instead."""
+    environment.delenv("NODE_ADDRESS", raising=False)
+    environment.setattr(kraken_ethernet, "running_in_container", lambda: True)
+    node_id = UUID("12345678-1234-5678-1234-567812345678")
+
+    with caplog.at_level("WARNING"):
+        info = Kraken.load_node_status(node_id).info
+    assert (info.address, info.resolve_hostname, info.in_container) == (None, False, True)
+    assert "Set 'NODE_HOSTNAME' or 'NODE_ADDRESS'" in caplog.text
+
+    for name, value in (("NODE_HOSTNAME", "lab1-pi"), ("NODE_ADDRESS", "192.168.1.23")):
+        caplog.clear()
+        environment.setenv(name, value)
+        with caplog.at_level("WARNING"):
+            Kraken.load_node_status(node_id)
+        assert "NODE_ADDRESS" not in caplog.text
 
 
 def test_the_status_of_a_node_is_configured_by_the_environment(environment):
@@ -222,5 +244,6 @@ def test_the_status_of_a_node_is_configured_by_the_environment(environment):
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
 
     assert (status.info.name, status.info.hostname, status.info.address) == ("Lab 1", "lab1-pi", None)
+    assert status.info.resolve_hostname  # the address of a configured hostname is published
     environment.setenv("NODE_ADDRESS", "10.0.0.5")
     assert Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678")).info.address == "10.0.0.5"

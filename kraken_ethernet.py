@@ -36,7 +36,7 @@ from decouple import UndefinedValueError, config
 
 from _version import __version__
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
-from node_status import NodeInfo, NodeStatus
+from node_status import NodeInfo, NodeStatus, running_in_container
 
 
 def load_secret(name: str, *args, **kwargs) -> str:
@@ -135,13 +135,23 @@ class Kraken:
         """
         if node_id is None:
             return None
-        hostname = config("NODE_HOSTNAME", default=None, cast=lambda value: value or None) or socket.gethostname()
+        configured_hostname = config("NODE_HOSTNAME", default=None, cast=lambda value: value or None)
+        hostname = configured_hostname or socket.gethostname()
+        address = config("NODE_ADDRESS", default=None, cast=lambda value: value or None)
+        in_container = running_in_container()
+        if in_container and address is None and configured_hostname is None:
+            logging.getLogger(__name__).warning(
+                "Kraken is running in a container, so its IP address cannot be detected. "
+                "Set 'NODE_HOSTNAME' or 'NODE_ADDRESS' to publish it."
+            )
         info = NodeInfo(
             node_id=node_id,
             name=config("NODE_NAME", default=None, cast=lambda value: value or None) or hostname,
             hostname=hostname,
-            address=config("NODE_ADDRESS", default=None, cast=lambda value: value or None),
+            address=address,
             version=__version__,
+            resolve_hostname=configured_hostname is not None,
+            in_container=in_container,
         )
         return NodeStatus(info)
 

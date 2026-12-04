@@ -17,6 +17,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 from pydantic import ValidationError
 
 import managers
+import node_status as node_status_module
 from data_types import DataEvent
 from database.models import HostBaseModel
 from errors import UnknownDriverError
@@ -739,7 +740,7 @@ class TestMqttStatusWorker:
     """The status of the node is published using its own connection with a last will."""
 
     @staticmethod
-    def node_status():
+    def node_status(in_container=False):
         """The status of a node."""
         info = NodeInfo(
             node_id=UUID("a4777632-3de5-4682-a0a7-3f86d879c74d"),
@@ -747,6 +748,7 @@ class TestMqttStatusWorker:
             hostname="lab1-pi",
             address=None,
             version="5.1.0",
+            in_container=in_container,
         )
         return NodeStatus(info)
 
@@ -772,7 +774,7 @@ class TestMqttStatusWorker:
             return attempt
 
         monkeypatch.setattr(managers.aiomqtt, "Client", connect)
-        monkeypatch.setattr(managers, "local_address", AsyncMock(return_value="192.168.1.23"))
+        monkeypatch.setattr(node_status_module, "local_address", AsyncMock(return_value="192.168.1.23"))
         manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
 
         with caplog.at_level("INFO"):
@@ -805,11 +807,16 @@ class TestMqttStatusWorker:
 
     @pytest.mark.asyncio
     async def test_the_manager_publishes_the_status_of_the_node(self, broker_params, monkeypatch):
-        """The status worker is started by the manager, if the node has a status."""
+        """
+        The status worker is started by the manager, if the node has a status. Inside a container, the address is not
+        detected.
+        """
         client = FakeMqttClient()
         monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: client)
-        monkeypatch.setattr(managers, "local_address", AsyncMock(return_value=None))
-        manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1, node_status=self.node_status())
+        detect = AsyncMock(return_value="172.17.0.2")
+        monkeypatch.setattr(node_status_module, "local_address", detect)
+        node_status = self.node_status(in_container=True)
+        manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1, node_status=node_status)
 
         task = asyncio.create_task(manager.run())
         for _ in range(100):
@@ -821,6 +828,8 @@ class TestMqttStatusWorker:
             await task
 
         assert client.publish.await_args_list[0].args[0] == "nodes/a4777632-3de5-4682-a0a7-3f86d879c74d/info"
+        assert '"address": null' in client.publish.await_args_list[0].kwargs["payload"]
+        detect.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_status_worker_without_brokers_ends(self):

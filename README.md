@@ -56,11 +56,21 @@ node.
 |-----------------|-------------------------------|------------------------------------------------------------------------------------|
 | `NODE_NAME`     | the hostname                  | A human-readable name of the node                                                  |
 | `NODE_HOSTNAME` | the hostname of the container | The hostname of the machine running the node                                       |
-| `NODE_ADDRESS`  | detected                      | The IP address of the node. By default, the local address used to reach the broker |
+| `NODE_ADDRESS`  | detected                      | The IP address of the node                                                         |
 
-Inside a Docker container with a bridged network, the hostname is the id of the container and the detected address is
-the address of the container. Either run the container with `network_mode: host`, or set `NODE_HOSTNAME` (or the
-`hostname` of the service) and `NODE_ADDRESS`.
+If `NODE_ADDRESS` is not set, the address of `NODE_HOSTNAME` is published, if that is set. Otherwise, the local address
+used to reach the broker is published. Loopback addresses are skipped.
+
+Inside a container, the hostname is the id of the container and the local address is the address of the container,
+which is of no use to clients. Set `NODE_HOSTNAME` to the name of the machine. Its address is then looked up and
+published. If the name cannot be resolved inside the container, set `NODE_ADDRESS` as well. Without either, the address
+is published as `null`, because the address of the container is never published:
+```yaml
+services:
+  kraken:
+    environment:
+      - NODE_HOSTNAME=lab1-pi
+```
 
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.
