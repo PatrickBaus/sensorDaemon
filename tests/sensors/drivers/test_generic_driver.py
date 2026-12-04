@@ -321,6 +321,15 @@ class TestGenericDriverMixin:
 
         subscribe.assert_called_once_with("nodes/by_uuid/abc-123/update")
 
+    def test_the_sensor_is_announced_with_the_id_of_its_config(self):
+        """While it has a config, the sensor is announced with the id of its config. Without a presence, it is not."""
+        driver = DriverUnderTest(uuid="abc-123")
+        presence = Mock()
+        driver._announce(presence, {"enabled": True})  # pylint: disable=protected-access
+        driver._announce(presence, None)  # pylint: disable=protected-access
+        driver._announce(None, {"enabled": True})  # pylint: disable=protected-access
+        assert presence.update.call_args_list == [call("abc-123"), call(None)]
+
 
 class TestConfigureAndStreamBehavior:
     """Test TestConfigureAndStreamBehavior behavior."""

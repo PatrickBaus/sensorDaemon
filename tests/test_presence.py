@@ -140,12 +140,10 @@ def test_the_topics_and_payloads(broker_params):
     }
 
 
-def test_a_node_without_an_id(broker_params):
-    """A node without an id publishes its devices with the zero uuid, but connects with a random client id."""
-    manager = managers.PresenceManager(node_status(UUID(int=0)), broker_params)
-    assert manager.device_topic(HOST, dev(1)) == f"nodes/{UUID(int=0)}/hosts/{HOST}/devices/{dev(1)}"
-    assert manager._PresenceManager__client_id.startswith("no-node-id-")
-    assert managers.mqtt_client_id(NODE_ID) == str(NODE_ID)
+def test_the_client_id(broker_params):
+    """The presence manager connects with the node id as client id."""
+    manager = managers.PresenceManager(node_status(), broker_params)
+    assert manager._PresenceManager__client_id == str(NODE_ID)
 
 
 def test_the_registry(broker_params, caplog):

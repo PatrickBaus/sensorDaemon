@@ -506,7 +506,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, node_status: NodeStatus, broker_params: MQTTParams, reconnect_interval: float = 5) -> None:
         node_id = node_status.info.node_id
-        self.__client_id = mqtt_client_id(None if node_id == UUID(int=0) else node_id)
+        self.__client_id = mqtt_client_id(node_id)
         self.__node_status = node_status
         self.__broker = broker_params
         self.__reconnect_interval = reconnect_interval

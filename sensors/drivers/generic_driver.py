@@ -14,6 +14,7 @@ from aiostream import Stream, pipable_operator, pipe, stream, streamcontext
 
 from async_event_bus import event_bus
 from data_types import DataEvent
+from device_presence import DevicePresence
 from errors import ConfigurationError
 from helper_functions import catch, create_device_function, finally_action, retry, timeout_with_reason
 from sensor_registry import SensorEntry, tracked
@@ -253,13 +254,15 @@ class GenericDriverMixin:
             else:
                 logging.getLogger(__name__).info("Disabling device: %s.", self)
 
-    def stream_data(self, initial_config: dict[str, Any]) -> Stream[DataEvent]:
+    def stream_data(self, initial_config: dict[str, Any], presence: DevicePresence | None = None) -> Stream[DataEvent]:
         """
         Stream the data from the sensor.
         Parameters
         ----------
         initial_config: dict
             A dictionary containing the initial sensor configuration.
+        presence: DevicePresence or None
+            Announces the sensor as found by its host, while its data is streamed and it has a config
 
         Returns
         -------
@@ -284,6 +287,7 @@ class GenericDriverMixin:
                     else logging.getLogger(__name__).info("Removed configuration for: %s.", self)
                 )
             )
+            | pipe.action(lambda config: self._announce(presence, config))
             | pipe.map(self._parse_config)
             | pipe.action(entry.configure)
             | pipe.action(self._log_config_progress)
@@ -293,6 +297,21 @@ class GenericDriverMixin:
                 )
             )
             | tracked.pipe(entry)
+            | finally_action.pipe(lambda: self._announce(presence, None))
         )
 
         return data_stream
+
+    def _announce(self, presence: DevicePresence | None, config: dict[str, Any] | None) -> None:
+        """
+        Announce the sensor as found by its host with the id of its config, or as gone, if it has no config.
+
+        Parameters
+        ----------
+        presence: DevicePresence or None
+            The presence of the sensor. None, if it is not announced.
+        config: dict or None
+            The config of the sensor. None, if it has none (anymore).
+        """
+        if presence is not None:
+            presence.update(None if config is None else self.__uuid)

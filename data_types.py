@@ -81,7 +81,7 @@ class DeviceFoundEvent:
     host_label: str  # The label of the host
     driver: str  # The driver of the transport, e.g. tinkerforge2
     device_uuid: UUID  # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id.
-    uid: int  # The uid of the device, e.g. the serial number of a LabNode. It is informational only.
+    uid: int | None  # The uid of the device, e.g. the serial number of a LabNode, if it has one. Informational only.
     device_type: str  # A human-readable name of the type of device
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
 
