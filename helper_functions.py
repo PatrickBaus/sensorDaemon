@@ -4,6 +4,7 @@ A collection of helper functions used in Kraken.
 
 import asyncio
 import inspect
+from contextlib import AsyncExitStack
 from functools import partial
 from typing import (
     Any,
@@ -267,9 +268,12 @@ async def context(
     context_manager: AsyncContextManager,
     on_enter: Callable[[], Any] | None = None,
     on_exit: Callable[[Exception | None], Any] | None = None,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> AsyncGenerator[Any, None]:
     """
     Iterate a stream within a context. The on_enter and on_exit callbacks can be used to log the status of the stream.
+    If the context cannot be entered, e.g. because a connection cannot be established, neither on_enter nor on_exit
+    are called, but on_error is called with the exception, which is then re-raised.
     Parameters
     ----------
     source: AsyncIterable
@@ -278,14 +282,23 @@ async def context(
     on_enter: Callable
         A function to be called once the context has been entered
     on_exit: Callable[int]
-        A function to be called once the context is left. The parameter is the exit_code. 0 is OK, 1 is an error.
+        A function to be called once the context is left. The parameter is the exception that ended the stream or
+        None if there was no error.
+    on_error: Callable[[Exception], Any]
+        A function to be called if entering the context fails. The parameter is the exception raised.
 
     Yields
     -------
     Any
         The results from the data stream
     """
-    async with context_manager:
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(context_manager)
+        except Exception as exc:
+            if on_error is not None:
+                on_error(exc)
+            raise
         async with streamcontext(source) as streamer:
             exit_code = None
             try:

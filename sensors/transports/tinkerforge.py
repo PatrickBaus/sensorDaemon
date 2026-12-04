@@ -163,6 +163,13 @@ class TinkerforgeTransport(IPConnectionAsync):
                 transport.label,
                 describe_exit(exit_code),
             ),
+            on_error=lambda exc: logging.getLogger(__name__).warning(
+                "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",
+                transport.uri,
+                transport.label,
+                transport.reconnect_interval,
+                describe_exit(exc),
+            ),
         )
         return sensor_stream
 

@@ -258,6 +258,42 @@ class TestContext:
         assert isinstance(exited.call_args.args[0], RuntimeError)
         assert context_manager.exited
 
+    @pytest.mark.asyncio
+    async def test_context_reports_a_failure_to_enter_to_the_error_callback(self):
+        """Report a failed connection, which never calls the enter or exit callbacks, to the error callback."""
+        error = ConnectionRefusedError("Connection refused")
+        context_manager = AsyncContext(enter_error=error)
+        entered = Mock()
+        exited = Mock()
+        failed = Mock()
+
+        async def source():
+            yield 1
+
+        with pytest.raises(ConnectionRefusedError):
+            async with helper_functions.streamcontext(
+                helper_functions.context(source(), context_manager, entered, exited, failed)
+            ) as streamer:
+                async for _ in streamer:
+                    pass
+
+        entered.assert_not_called()
+        exited.assert_not_called()
+        failed.assert_called_once_with(error)
+
+    @pytest.mark.asyncio
+    async def test_context_raises_a_failure_to_enter_without_an_error_callback(self):
+        """Raise the error of a failed connection if there is no error callback."""
+        context_manager = AsyncContext(enter_error=ConnectionRefusedError("Connection refused"))
+
+        async def source():
+            yield 1
+
+        with pytest.raises(ConnectionRefusedError, match="Connection refused"):
+            async with helper_functions.streamcontext(helper_functions.context(source(), context_manager)) as streamer:
+                async for _ in streamer:
+                    pass
+
 
 class TestWithContext:
     """Tests for the context-yielding operator."""
