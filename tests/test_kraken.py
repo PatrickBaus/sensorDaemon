@@ -108,6 +108,7 @@ def fake_managers(monkeypatch, host_manager_behaviour):
         behaviour = staticmethod(host_manager_behaviour)
 
     monkeypatch.setattr(kraken_ethernet, "MqttManager", FakeManager)
+    monkeypatch.setattr(kraken_ethernet, "PresenceManager", FakeManager)
     monkeypatch.setattr(kraken_ethernet, "DatabaseManager", FakeManager)
     monkeypatch.setattr(kraken_ethernet, "HostManager", FakeHostManager)
 

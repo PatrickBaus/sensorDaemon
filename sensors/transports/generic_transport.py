@@ -10,6 +10,7 @@ from uuid import UUID
 from aiostream import pipe, stream
 
 from async_event_bus import event_bus
+from device_presence import DevicePresence
 from errors import UnknownDriverError
 from helper_functions import call_safely, context, describe_exit
 from sensors.factories.sensor_factory import sensor_factory
@@ -111,6 +112,28 @@ class GenericTransport:
             logging.getLogger(__name__).exception("Error while creating device '%s'", config["driver"])
         return None, None
 
+    @staticmethod
+    def _presence(transport: Any, config: dict[str, Any]) -> DevicePresence:
+        """
+        Parameters
+        ----------
+        transport: GenericTransport
+            The connected transport
+        config: dict
+            The config of the sensor
+
+        Returns
+        -------
+        DevicePresence
+            Announces the sensor as found by this host
+        """
+        return DevicePresence(
+            host_uuid=transport.uuid,
+            host_label=transport.label,
+            driver=transport.driver(),
+            device_type=config["driver"],
+        )
+
     def _stream_data(self, transport):
         config_stream = (
             stream.chain(
@@ -123,7 +146,11 @@ class GenericTransport:
                 stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{transport.uuid}/add")),
             )
             | pipe.map(lambda config: self._create_device(transport, config))
-            | pipe.starmap(lambda config, device: stream.empty() if device is None else device.stream_data(config))
+            | pipe.starmap(
+                lambda config, device: (
+                    stream.empty() if device is None else device.stream_data(config, self._presence(transport, config))
+                )
+            )
             | pipe.switch()
             | context.pipe(
                 transport,

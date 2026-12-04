@@ -133,6 +133,29 @@ The last 5 errors and the last 5 warnings of a node are published as retained JS
 node, because the node reads them back from the broker when it starts. To clear a list, stop the node, delete the
 retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again.
 
+### Discovered devices
+Each node with a `NODE_ID` publishes, which of its hosts found which device. A node without a `NODE_ID` does not publish
+them. Each device found is published as a retained message to
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>`:
+```json
+{"started": 1700000000.0, "driver": "tinkerforge2", "uid": 125633, "device_type": "Humidity Bricklet 2.0", "host_label": "Lab", "seen_since": 1700000005.2}
+```
+* `<host_uuid>` is the id of the host config in the database and `<device_uuid>` the id of the sensor config of the
+  device. The uid is not used to identify a device, because it can be changed in the device.
+  * Generic sensors (Ethernet and GPIB) are published while their data is streamed, i.e. while their host is connected.
+    `device_type` is the driver of the sensor and `uid` is `null`.
+  * Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them on every host of
+    their driver. A LabNode uses its own uuid as the id of its sensor config. A Tinkerforge bricklet is published once
+    its sensor config is found by its uid. Bricklets without a sensor config are not published.
+* `driver` is the driver of the host. `uid` is informational only: the uid of a Tinkerforge bricklet in decimal or the
+  serial number of a LabNode.
+* `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
+  again.
+* When the device is disconnected, its sensor config is removed, or the connection to its host is closed for any reason,
+  the message is deleted by publishing an empty retained message.
+* `started` is the start of the node, see `nodes/<NODE_ID>/info`. A node that crashed cannot delete its devices.
+  A device is only current, while the node is online and the `started` of the device equals the `started` of the info.
+
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.
 

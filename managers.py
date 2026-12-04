@@ -20,7 +20,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 from pydantic import BaseModel, field_validator
 
 from async_event_bus import TopicNotRegisteredError, event_bus
-from data_types import DataEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
@@ -33,6 +33,7 @@ EVENT_BUS_DATA = "sensor_data/all"
 # A host config without a node id is served by all nodes. The database model uses the nil UUID as the default node id.
 UNASSIGNED_NODE_IDS = (None, UUID(int=0))
 MQTT_DATA_TOPIC = "sensors/{driver}/{uid}/{sid}"
+MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}"
 
 
 # A host with an optional port: Either "[IPv6 address]:port" or "hostname:port". The port is optional.
@@ -124,6 +125,24 @@ class MQTTParams(BaseModel):
             raise ValueError(f"'{value}' is not a valid hostname or list of hostnames. {exc}") from None
 
 
+def mqtt_client_id(node_id: UUID | None) -> str:
+    """
+    The MQTT client id must be unique per broker. Otherwise, the broker disconnects the existing client when another
+    client connects with the same id. Without a node id, use a random id for this instance.
+
+    Parameters
+    ----------
+    node_id: UUID or None
+        The id of this node
+
+    Returns
+    -------
+    str
+        The client id
+    """
+    return str(node_id) if node_id is not None else f"no-node-id-{uuid4()}"
+
+
 class MqttManager:
     """This manager will take the sensor data from the event_bus backend and publish them onto the MQTT network"""
 
@@ -135,9 +154,7 @@ class MqttManager:
         node_status: NodeStatus | None = None,
         statistics: DatagramStatistics | None = None,
     ) -> None:
-        # The MQTT client id must be unique per broker. Otherwise, the broker disconnects the existing client when
-        # another client connects with the same id. Without a node id, use a random id for this instance.
-        self.__client_id = str(node_id) if node_id is not None else f"no-node-id-{uuid4()}"
+        self.__client_id = mqtt_client_id(node_id)
         self.__logger = logging.getLogger(__name__)
         self.__broker = broker_params
         self.__number_of_workers = number_of_workers
@@ -464,6 +481,210 @@ class MqttManager:
             tasks.add(task)
 
             await asyncio.gather(*tasks)
+
+
+class PresenceManager:  # pylint: disable=too-many-instance-attributes
+    """
+    Publishes the devices discovered by the hosts of this node, e.g. Tinkerforge bricklets, as retained MQTT messages to
+    ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The device uuid is the id of the sensor config of the
+    device, because its uid can be changed. A device that is gone is removed from the broker by publishing an empty
+    retained message. Every time the connection to the broker is (re)established, all present devices are published
+    again. Changes made while the broker is unreachable are published after reconnecting.
+
+    The payload carries ``started`` of the node status. Device messages are only current while the node is online and
+    their ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an earlier run.
+
+    Parameters
+    ----------
+    node_status: NodeStatus
+        The status of this node. It provides the node id and the start time.
+    broker_params: MQTTParams
+        The MQTT brokers
+    reconnect_interval: float, default=5
+        The time in seconds to wait between connection attempts.
+    """
+
+    def __init__(self, node_status: NodeStatus, broker_params: MQTTParams, reconnect_interval: float = 5) -> None:
+        node_id = node_status.info.node_id
+        self.__client_id = mqtt_client_id(node_id)
+        self.__node_status = node_status
+        self.__broker = broker_params
+        self.__reconnect_interval = reconnect_interval
+        self.__logger = logging.getLogger(__name__)
+        self.__devices: dict[tuple[UUID, UUID], DeviceFoundEvent] = {}
+        # The latest message of each topic, that is not published yet. An empty payload removes the device.
+        self.__pending: dict[str, str] = {}
+        self.__changed = asyncio.Event()
+
+    @property
+    def devices(self) -> dict[tuple[UUID, UUID], DeviceFoundEvent]:
+        """
+        Returns
+        -------
+        dict of tuple of (UUID, UUID) and DeviceFoundEvent
+            The present devices by host uuid and device uuid
+        """
+        return dict(self.__devices)
+
+    @property
+    def pending(self) -> dict[str, str]:
+        """
+        Returns
+        -------
+        dict of str and str
+            The messages not published yet by topic
+        """
+        return dict(self.__pending)
+
+    def device_topic(self, host_uuid: UUID, device_uuid: UUID) -> str:
+        """
+        Parameters
+        ----------
+        host_uuid: UUID
+            The uuid of the host config, that found the device
+        device_uuid: UUID
+            The uuid of the device
+
+        Returns
+        -------
+        str
+            The MQTT topic of the device
+        """
+        return MQTT_DEVICE_TOPIC.format(
+            node_id=self.__node_status.info.node_id, host_uuid=host_uuid, device_uuid=device_uuid
+        )
+
+    def device_payload(self, event: DeviceFoundEvent) -> str:
+        """
+        Parameters
+        ----------
+        event: DeviceFoundEvent
+            The device
+
+        Returns
+        -------
+        str
+            The JSON encoded description of a present device
+        """
+        return json.dumps(
+            {
+                "started": self.__node_status.started,
+                "driver": event.driver,
+                "uid": event.uid,
+                "device_type": event.device_type,
+                "host_label": event.host_label,
+                "seen_since": event.timestamp,
+            }
+        )
+
+    def handle_event(self, event: Any) -> None:
+        """
+        Update the registry of present devices and queue the messages to publish.
+
+        Parameters
+        ----------
+        event: DeviceFoundEvent or DeviceLostEvent
+            The event sent by a transport
+        """
+        if isinstance(event, DeviceFoundEvent):
+            key = (event.host_uuid, event.device_uuid)
+            if key in self.__devices:
+                return  # The device was enumerated again. Keep the time it was found first.
+            self.__devices[key] = event
+            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+        elif isinstance(event, DeviceLostEvent):
+            for key in [
+                key for key in self.__devices if key[0] == event.host_uuid and event.device_uuid in (None, key[1])
+            ]:
+                del self.__devices[key]
+                self.__pending[self.device_topic(*key)] = ""
+        else:
+            self.__logger.error("Dropping malformed presence event: %s", event)
+            return
+        self.__changed.set()
+
+    @staticmethod
+    async def _watch_connection(mqtt_client: aiomqtt.Client) -> None:
+        """Return or raise, when the connection is lost."""
+        # Nothing is subscribed, but iterating the messages raises an MqttError, when the connection is lost.
+        async for _ in mqtt_client.messages:
+            pass
+
+    async def _session(self, mqtt_client: aiomqtt.Client) -> None:
+        """Publish all present devices, then every change, until the connection fails."""
+        for key, event in self.__devices.items():
+            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+        # Watch the connection while waiting for changes. Otherwise, a lost connection would only be noticed by the
+        # next publish and the devices would not be published again after a broker restart without persistence.
+        watcher = asyncio.create_task(self._watch_connection(mqtt_client))
+        try:
+            while "connected":
+                self.__changed.clear()
+                while self.__pending:
+                    topic, payload = next(iter(self.__pending.items()))
+                    await mqtt_client.publish(topic, payload=payload or None, qos=1, retain=True)
+                    if self.__pending.get(topic) == payload:  # Unless it was changed while publishing
+                        del self.__pending[topic]
+                changed = asyncio.create_task(self.__changed.wait())
+                try:
+                    await asyncio.wait((changed, watcher), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    changed.cancel()
+                if watcher.done():
+                    watcher.result()  # Raises the error of the lost connection
+                    raise aiomqtt.MqttError("Disconnected during message iteration")
+        finally:
+            watcher.cancel()
+
+    async def _publisher(self) -> None:
+        """Connect to the brokers in turn and publish the devices. Reconnect, if the connection fails."""
+        worker_name = "presence"
+        error_code: str | int = 0  # 0 = success
+        previous_reconnect_attempt = asyncio.get_running_loop().time() - self.__reconnect_interval
+        for host in itertools.cycle(self.__broker.hosts):  # iterate over the list of hostnames until the end of time
+            # pylint: disable=protected-access  # Share the connection helpers of the MqttManager
+            await asyncio.sleep(MqttManager._calculate_timeout(previous_reconnect_attempt, self.__reconnect_interval))
+            previous_reconnect_attempt = asyncio.get_running_loop().time()
+            try:
+                async with aiomqtt.Client(
+                    identifier=f"Labkraken-{self.__client_id}_presence",
+                    hostname=host[0],
+                    port=host[1],
+                    **self.__broker.model_dump(exclude={"hosts"}),
+                ) as mqtt_client:
+                    self.__logger.info(
+                        "Worker (%s): Publishing the devices of this node to MQTT broker (%s:%i).", worker_name, *host
+                    )
+                    error_code = 0
+                    await self._session(mqtt_client)
+            except Exception as exc:  # pylint: disable=broad-except
+                mqtt_error_code = MqttManager._mqtt_error_code(exc)
+                if mqtt_error_code is None:
+                    self.__logger.exception(
+                        "Worker (%s): Error while publishing the devices to MQTT broker (%s:%i). Reconnecting.",
+                        worker_name,
+                        *host,
+                    )
+                elif mqtt_error_code != error_code:  # Only log an error once
+                    self.__logger.error(
+                        "Worker (%s): Error %s of MQTT broker (%s:%i). Retrying.",
+                        worker_name,
+                        mqtt_error_code,
+                        *host,
+                    )
+                    error_code = mqtt_error_code
+
+    async def run(self) -> None:
+        """
+        The main task. It collects the presence events of the transports and publishes them.
+        """
+        publisher = asyncio.create_task(self._publisher(), name="MQTT presence publisher")
+        try:
+            async for event in event_bus.subscribe(PRESENCE_EVENT_TOPIC):
+                self.handle_event(event)
+        finally:
+            publisher.cancel()
+            await asyncio.gather(publisher, return_exceptions=True)
 
 
 class DatabaseManager:

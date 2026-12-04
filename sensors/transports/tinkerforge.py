@@ -17,7 +17,7 @@ from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
-from data_types import DataEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
 from sensors.drivers.tinkerforge import TinkerforgeSensor
 
@@ -68,29 +68,46 @@ class TinkerforgeTransport(IPConnectionAsync):
         return self.__label
 
     @property
-    def uuid(self) -> UUID | None:
+    def uuid(self) -> UUID:
         """
         Returns
         -------
-        UUID or None
-            The unique identifier of the transport as used by the database
+        UUID
+            The unique identifier of the host config of the transport
         """
         return self.__uuid
 
-    def __init__(  # pylint: disable=too-many-arguments  # The parameters are coming from a (relational) database
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
         hostname: str,
         port: int,
         reconnect_interval: float | None,
         label: str,
+        uuid: UUID,
         *_args: Any,
-        uuid: UUID | None = None,
         **_kwargs: Any,
     ) -> None:
         super().__init__(hostname, port)
         self.__label = label
         self.__uuid = uuid
         self.__reconnect_interval = 1 if reconnect_interval is None else reconnect_interval
+
+    def on_disconnect(self, exit_code: Exception | None) -> None:
+        """
+        Called when the connection to the host is closed for whatever reason. All devices of this host are gone.
+
+        Parameters
+        ----------
+        exit_code: Exception or None
+            The error, that closed the connection, or None if it was closed on purpose
+        """
+        logging.getLogger(__name__).info(
+            "Disconnected from Tinkerforge host at %s (%s). Reason: %s.",
+            self.uri,
+            self.label,
+            describe_exit(exit_code),
+        )
+        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
 
     @staticmethod
     async def notify_device(enumeration: tuple[EnumerationType, Device]) -> None:
@@ -111,6 +128,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         device_queues: dict[int, asyncio.Queue[Device]],
         enumeration: tuple[EnumerationType, Device],
         host: UUID | None = None,
+        host_label: str = "",
     ) -> Stream[Any] | None:
         """
         Route an enumeration to the sensor of the device. There is only one sensor per uid. The first enumeration of a
@@ -126,6 +144,8 @@ class TinkerforgeTransport(IPConnectionAsync):
             The enumeration received from the host
         host: UUID or None
             The id of the transport, that the device is connected to
+        host_label: str
+            The label of the transport
 
         Returns
         -------
@@ -154,7 +174,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         # unlike flatmap(), which would run the old and the new sensor in parallel. Two sensors of the same uid would
         # then try to register the same event bus topics.
         return stream.iterate(IterableQueue(queue)) | pipe.switchmap(
-            lambda new_device: TinkerforgeSensor(new_device, host=host).stream_data()
+            lambda new_device: TinkerforgeSensor(new_device, host=host, host_label=host_label).stream_data()
         )
 
     @staticmethod
@@ -171,7 +191,9 @@ class TinkerforgeTransport(IPConnectionAsync):
                 # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
                 # that keeps the device queues of this connection between the enumerations. They are discarded when
                 # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
-                | pipe.map(partial(transport.route_enumeration, {}, host=transport.uuid))
+                | pipe.map(
+                    partial(transport.route_enumeration, {}, host=transport.uuid, host_label=transport.label or "")
+                )
                 | pipe.filter(lambda sensor_stream: sensor_stream is not None),
             )
             | pipe.flatten(),
@@ -180,12 +202,7 @@ class TinkerforgeTransport(IPConnectionAsync):
             on_enter=lambda: logging.getLogger(__name__).info(
                 "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
             ),
-            on_exit=lambda exit_code: logging.getLogger(__name__).info(
-                "Disconnected from Tinkerforge host at %s (%s). Reason: %s.",
-                transport.uri,
-                transport.label,
-                describe_exit(exit_code),
-            ),
+            on_exit=transport.on_disconnect,
             on_error=lambda exc: logging.getLogger(__name__).warning(
                 "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",
                 transport.uri,

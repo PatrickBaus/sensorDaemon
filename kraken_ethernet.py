@@ -37,7 +37,7 @@ from decouple import UndefinedValueError, config
 
 from _version import __version__
 from datagram_statistics import DatagramStatistics
-from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
+from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler
 from node_status import DetailProvider, MessageHandler, NodeInfo, NodeStatus, Publisher, running_in_container
@@ -211,6 +211,29 @@ class Kraken:
         )
         return node_status, log_handler
 
+    @staticmethod
+    def _start_presence_manager(node_status: NodeStatus | None, mqtt_params: MQTTParams) -> list[asyncio.Task]:
+        """
+        Start publishing the devices found by the hosts of this node. They are published per node id, so a node without
+        an id does not publish them.
+
+        Parameters
+        ----------
+        node_status: NodeStatus or None
+            The status of this node. None, if the node has no id.
+        mqtt_params: MQTTParams
+            The MQTT brokers
+
+        Returns
+        -------
+        list of asyncio.Task
+            The task of the presence manager, if it was started
+        """
+        if node_status is None:
+            return []
+        manager = PresenceManager(node_status=node_status, broker_params=mqtt_params)
+        return [asyncio.create_task(manager.run(), name="MQTT presence manager")]
+
     async def run(self) -> int:  # pylint: disable=too-many-locals
         """
         Start the daemon and keep it running through the while (True)
@@ -259,6 +282,9 @@ class Kraken:
         tasks = set()
         mqtt_task = asyncio.create_task(mqtt_manager.run(), name="MQTT manager")
         tasks.add(mqtt_task)
+        # Start the presence manager before the host manager, so that it is subscribed to the event bus before the
+        # transports report the first devices.
+        tasks.update(self._start_presence_manager(node_status, mqtt_params))
         shutdown_event_task = asyncio.create_task(self.__shutdown_event.wait())
         tasks.add(shutdown_event_task)
         database_task = asyncio.create_task(database_manager.run(), name="database manager")

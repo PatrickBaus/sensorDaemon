@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Never, cast
 from aiostream import Stream, async_, pipe, stream
 
 from data_types import DataEvent
+from device_presence import DevicePresence
 from sensors.drivers.generic_driver import GenericDriverMixin
 
 if TYPE_CHECKING:
@@ -277,7 +278,7 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         if manufacturer is None:
             logging.getLogger(__name__).warning("Could not query '*IDN?' of device: %s", self)
 
-    def stream_data(self, initial_config: dict[str, Any]) -> Stream[DataEvent]:
+    def stream_data(self, initial_config: dict[str, Any], presence: DevicePresence | None = None) -> Stream[DataEvent]:
         """
         Enumerate the device, then read data from it.
 
@@ -285,6 +286,8 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         ----------
         initial_config: dict
             A dict containing the configuration for the device
+        presence: DevicePresence or None
+            Announces the device as found by its host, once it is enumerated
 
         Returns
         -------
@@ -299,5 +302,5 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
                 | pipe.action(async_(lambda sensor: sensor.enumerate()))
                 | pipe.filter(lambda x: False),
             ),
-            super().stream_data(initial_config),
+            super().stream_data(initial_config, presence),
         )

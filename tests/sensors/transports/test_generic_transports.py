@@ -14,7 +14,7 @@ from aiostream import operator, pipe
 from async_gpib import GpibError
 
 from async_event_bus import event_bus
-from data_types import DataEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
 from errors import UnknownDriverError
 from sensor_registry import sensor_registry
 from sensors.drivers.hp3478a_driver import Hp3478ADriver
@@ -114,13 +114,38 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
             uuid=host_uuid, hostname="127.0.0.1", port=instrument.port, reconnect_interval=0, label="Test host"
         )
         registered = []
+        presence: list = []
+        subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
+
+        async def collect():
+            async for event in subscription:
+                presence.append(event)
+
+        collector = asyncio.create_task(collect())
+        await asyncio.sleep(0)
         events = await asyncio.wait_for(
             transport.stream_data()[:2]
             | pipe.action(lambda _: registered.extend(sensor_registry.sensors))
             | pipe.list(),
             timeout=5,
         )
+        await asyncio.sleep(0)
+        collector.cancel()
         port = instrument.port
+
+    # The sensor was announced as found by its host with the id of its config, and was gone when it stopped
+    assert presence == [
+        DeviceFoundEvent(
+            host_uuid=host_uuid,
+            host_label="Test host",
+            driver="generic_ethernet2",
+            device_uuid=sensor_uuid,
+            uid=None,
+            device_type="generic_scpi2",
+            timestamp=presence[0].timestamp,
+        ),
+        DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
+    ]
 
     assert all(isinstance(event, DataEvent) for event in events)
     assert [(event.sender, event.sid, event.topic, event.value, event.unit) for event in events] == [

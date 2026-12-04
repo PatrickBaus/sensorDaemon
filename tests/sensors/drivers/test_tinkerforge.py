@@ -22,6 +22,7 @@ from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallb
 from tinkerforge_async.ip_connection_helper import pack_payload
 
 from async_event_bus import TopicNotRegisteredError, event_bus
+from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
 from sensor_registry import sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor
@@ -319,3 +320,63 @@ async def test_without_a_config_there_is_nothing_to_stream():
 def test_driver_name():
     """The driver is identified by its name."""
     assert TinkerforgeSensor.driver() == "tinkerforge2"
+
+
+@pytest.mark.asyncio
+async def test_a_bricklet_is_announced_by_the_id_of_its_config():
+    """
+    A bricklet is announced as found by the id of its config, not by its uid, which can be changed. A bricklet
+    without a config is not announced. It is gone, when its config is removed or its sensor stops.
+    """
+    host, first, second = uuid4(), uuid4(), uuid4()
+    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host, host_label="Stack")
+    events: list = []
+    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
+
+    async def collect():
+        async for event in subscription:
+            events.append(event)
+
+    collector = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    async with sensor:
+        sensor._announce(None)  # pylint: disable=protected-access  # No config: not announced
+        sensor._announce({"uuid": first})  # pylint: disable=protected-access
+        sensor._announce({"uuid": str(first)})  # pylint: disable=protected-access  # An update of the same config
+        sensor._announce({"uuid": second})  # pylint: disable=protected-access  # Another config
+        sensor._announce(None)  # pylint: disable=protected-access  # The config was removed
+        sensor._announce({"uuid": first})  # pylint: disable=protected-access
+    await asyncio.sleep(0)
+    collector.cancel()
+
+    def found(device_uuid, event):
+        return DeviceFoundEvent(
+            host_uuid=host,
+            host_label="Stack",
+            driver="tinkerforge2",
+            device_uuid=device_uuid,
+            uid=12345,
+            device_type="Temperature Bricklet 2.0",
+            timestamp=event.timestamp,
+        )
+
+    assert events == [
+        found(first, events[0]),
+        DeviceLostEvent(host_uuid=host, device_uuid=first),
+        found(second, events[2]),
+        DeviceLostEvent(host_uuid=host, device_uuid=second),
+        found(first, events[4]),
+        DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped
+    ]
+
+
+def test_a_bricklet_without_a_host_is_not_announced():
+    """Without a host, a bricklet cannot be announced."""
+    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()))
+    published = Mock()
+    original, event_bus.publish = event_bus.publish, published
+    try:
+        sensor._announce({"uuid": uuid4()})  # pylint: disable=protected-access
+    finally:
+        event_bus.publish = original
+    published.assert_not_called()
