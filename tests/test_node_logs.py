@@ -209,3 +209,26 @@ def test_entries_logged_after_the_event_loop_closed_are_kept(handler):
     logging.getLogger("test_node_logs").error("late error")
 
     assert [entry["message"] for entry in handler.entries(ERRORS)] == ["late error"]
+
+
+@pytest.mark.asyncio
+async def test_the_lists_are_published_again_on_request(handler, monkeypatch):
+    """
+    When a client asks for it via nodes/announce, all lists are published again, even if they did not change. Before the
+    publisher runs, there is nothing to publish.
+    """
+    monkeypatch.setattr(node_logs, "RESTORE_TIMEOUT", 0.01)
+    handler.republish()  # The publisher is not running yet
+    logging.getLogger("test_node_logs").error("an error")
+    client = FakeClient(handler)
+
+    publisher = asyncio.create_task(handler.publish(client))
+    await client.wait_for_messages(2)
+    handler.republish()
+    await client.wait_for_messages(4)
+    publisher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+
+    assert sorted(client.published[2:]) == sorted(client.published[:2])
+    assert sorted(client.published[2:]) == [(ERRORS_TOPIC, handler.entries(ERRORS)), (WARNINGS_TOPIC, [])]

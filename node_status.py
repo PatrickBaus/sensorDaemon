@@ -18,10 +18,11 @@ Details, that change while the node is running, like its load, are published per
 own topic ``nodes/<node_id>/<name>``. The name may contain slashes, e.g. ``statistics/load``. They are not retained,
 because they are of no interest while the node is down.
 
-A client asks all nodes to publish their info, their online state and their devices again by publishing any message to
-``nodes/announce``. Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards, so a
-client subscribed to ``nodes/#`` does not learn about the nodes, that are already running, otherwise. The first request
-is answered at once. Further requests within ``ANNOUNCE_INTERVAL`` seconds are answered once, at the end of it.
+A client asks all nodes to publish their info, their online state, their devices and their logs again by publishing any
+message to ``nodes/announce``. Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with
+wildcards, so a client subscribed to ``nodes/#`` does not learn about the nodes, that are already running, otherwise.
+The first request is answered at once. Further requests within ``ANNOUNCE_INTERVAL`` seconds are answered once, at the
+end of it.
 """
 
 from __future__ import annotations
@@ -61,6 +62,9 @@ CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
 Publisher = Callable[[aiomqtt.Client], Coroutine[Any, Any, None]]
 # A message handler is called with every message received, e.g. for the topics a publisher has subscribed to.
 MessageHandler = Callable[[aiomqtt.Message], None]
+# An announce handler is called, when the status is published again, because a client asked for it via nodes/announce.
+# It publishes its own topics again, e.g. the logs of the node.
+AnnounceHandler = Callable[[], None]
 # A detail provider is called periodically. It returns the details, that are published to its topic.
 DetailProvider = Callable[[], Awaitable[Any]]
 
@@ -238,6 +242,9 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         The time in seconds between two updates of the details
     announce_interval: float, default=ANNOUNCE_INTERVAL
         The minimum time in seconds between two answers to the requests of clients to publish the status again
+    announce_handlers: Iterable of AnnounceHandler
+        Functions that are called, when the status is published again on request, so that they publish their topics
+        again, e.g. the logs of the node
     """
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # All but the info are optional
@@ -248,6 +255,7 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         details: Mapping[str, DetailProvider] | None = None,
         interval: float = 10,
         announce_interval: float = ANNOUNCE_INTERVAL,
+        announce_handlers: Iterable[AnnounceHandler] = (),
     ) -> None:
         self.__info = info
         self.__started = time.time()
@@ -256,6 +264,7 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         self.__details = dict(details or {})
         self.__interval = interval
         self.__announce_interval = announce_interval
+        self.__announce_handlers = tuple(announce_handlers)
         self.__logger = logging.getLogger(__name__)
 
     @property
@@ -426,6 +435,22 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         await client.publish(self.info_topic, payload=self.info_payload(address), qos=STATUS_QOS, retain=True)
         await client.publish(self.online_topic, payload=ONLINE, qos=STATUS_QOS, retain=True)
 
+    async def _announce(self, client: aiomqtt.Client, address: str | None) -> None:
+        """
+        Publish the status again, because a client asked for it, and ask the announce handlers to publish their topics
+        again.
+
+        Parameters
+        ----------
+        client: aiomqtt.Client
+            The client connected to the broker
+        address: str or None
+            The local address used to reach the broker
+        """
+        await self._publish_status(client, address)
+        for handler in self.__announce_handlers:
+            handler()
+
     async def _receive_messages(self, client: aiomqtt.Client, throttle: RequestThrottle) -> None:
         """
         Pass the requests of clients to publish the status again to the throttle, and the other messages received to the
@@ -451,8 +476,8 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         """
         Publish the information about the node and that it is online using a connected client, then run the publishers
         until the connection is lost or the session is cancelled. The status is published again, when a client asks for
-        it via ``nodes/announce``, at most once per ``announce_interval``. When cancelled, publish that the node is
-        offline.
+        it via ``nodes/announce``, at most once per ``announce_interval``. The announce handlers are called then. When
+        cancelled, publish that the node is offline.
 
         Parameters
         ----------
@@ -471,7 +496,7 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
             await client.subscribe(ANNOUNCE_TOPIC, qos=STATUS_QOS)
             throttle = RequestThrottle(self.__announce_interval)
             async with asyncio.TaskGroup() as group:
-                announcer = group.create_task(throttle.run(lambda: self._publish_status(client, address)))
+                announcer = group.create_task(throttle.run(lambda: self._announce(client, address)))
                 receiver = group.create_task(self._receive_messages(client, throttle))
                 # No requests arrive after the iteration of the messages has ended
                 receiver.add_done_callback(lambda _: announcer.cancel())

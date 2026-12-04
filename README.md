@@ -52,11 +52,12 @@ to show a human-readable name instead of the node id and to see, which nodes are
 it shuts down. If the node loses its connection to the broker, the broker publishes `false` as the last will of the
 node.
 
-A client asks all nodes to publish their info, their online state and their [discovered devices](#discovered-devices)
-again by publishing any message to `nodes/announce`, e.g. `mosquitto_pub -t nodes/announce -n`. A client subscribed to
-`nodes/#` should do this after subscribing, because some brokers, e.g. RabbitMQ, do not deliver retained messages to
-subscriptions with wildcards. It would not learn about the nodes, that are already running, otherwise. A node answers
-the first request at once. Further requests within 5 seconds are answered once, at the end of these 5 seconds.
+A client asks all nodes to publish their info, their online state, their [discovered devices](#discovered-devices) and
+their [logs](#logs) again by publishing any message to `nodes/announce`, e.g. `mosquitto_pub -t nodes/announce -n`. A
+client subscribed to `nodes/#` should do this after subscribing, because some brokers, e.g. RabbitMQ, do not deliver
+retained messages to subscriptions with wildcards. It would not learn about the nodes, that are already running,
+otherwise. A node answers the first request at once. Further requests within 5 seconds are answered once, at the end of
+these 5 seconds.
 
 | Variable               | Default                       | Description                                                                        |
 |------------------------|-------------------------------|------------------------------------------------------------------------------------|
@@ -137,7 +138,8 @@ The last 5 errors and the last 5 warnings of a node are published as retained JS
 ```
 `exception` is `null` if there is none. Long messages and tracebacks are shortened. The lists survive a restart of the
 node, because the node reads them back from the broker when it starts. To clear a list, stop the node, delete the
-retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again.
+retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again. Like the
+status, the lists are published again, when a client asks for it via `nodes/announce`.
 
 ### Discovered devices
 Each node with a `NODE_ID` publishes, which of its hosts found which device. A node without a `NODE_ID` does not publish

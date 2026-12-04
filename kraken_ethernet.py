@@ -40,7 +40,15 @@ from datagram_statistics import DatagramStatistics
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler
-from node_status import DetailProvider, MessageHandler, NodeInfo, NodeStatus, Publisher, running_in_container
+from node_status import (
+    AnnounceHandler,
+    DetailProvider,
+    MessageHandler,
+    NodeInfo,
+    NodeStatus,
+    Publisher,
+    running_in_container,
+)
 from sensor_registry import sensor_registry
 
 
@@ -129,6 +137,7 @@ class Kraken:
         publishers: Iterable[Publisher] = (),
         message_handlers: Iterable[MessageHandler] = (),
         details: Mapping[str, DetailProvider] | None = None,
+        announce_handlers: Iterable[AnnounceHandler] = (),
     ) -> NodeStatus | None:
         """
         Loads the details of this node, that are published as its status, from env variables.
@@ -143,6 +152,9 @@ class Kraken:
             Functions that are called with every message received by the status connection
         details: Mapping of str and DetailProvider
             Additional details published periodically to ``nodes/<node_id>/<name>``, e.g. the datagram statistics
+        announce_handlers: Iterable of AnnounceHandler
+            Functions that are called, when a client asks the node to publish its status again, e.g. to publish the logs
+            of the node again
 
         Returns
         -------
@@ -175,6 +187,7 @@ class Kraken:
             message_handlers=message_handlers,
             details={"statistics/load": LoadMonitor(), "sensors": sensor_registry.status, **(details or {})},
             interval=config("NODE_STATUS_INTERVAL", default=10, cast=float),
+            announce_handlers=announce_handlers,
         )
 
     def _create_node_status(
@@ -204,6 +217,7 @@ class Kraken:
             publishers=(log_handler.publish,),
             message_handlers=(log_handler.handle_message,),
             details={"statistics/datagrams": statistics.status},
+            announce_handlers=(log_handler.republish,),
         )
         assert node_status is not None
         self.__logger.info(

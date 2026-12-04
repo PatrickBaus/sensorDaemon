@@ -277,7 +277,8 @@ async def test_the_status_is_published_again_when_a_client_asks_for_it(info):
     """
     client = FakeClient()
     handled = []
-    status = NodeStatus(info, message_handlers=[handled.append])
+    announced = []
+    status = NodeStatus(info, message_handlers=[handled.append], announce_handlers=[lambda: announced.append(True)])
 
     session = asyncio.create_task(status.run_session(client, "192.168.1.23"))
     while len(client.messages_published) < 2:
@@ -296,6 +297,8 @@ async def test_the_status_is_published_again_when_a_client_asks_for_it(info):
     ] * 2
     assert all((qos, retain) == (1, True) for _, _, qos, retain in client.messages_published)
     assert not handled
+    # The announce handlers publish their topics again, e.g. the logs of the node, but not on connecting
+    assert announced == [True]
 
 
 @pytest.mark.asyncio
