@@ -15,7 +15,7 @@ and ``false`` when it shuts down. If the node loses its connection to the broker
 last will of the node.
 
 Details, that change while the node is running, like its load, are published periodically by detail providers to their
-own retained topic ``nodes/<node_id>/<name>``.
+own topic ``nodes/<node_id>/<name>``. They are not retained, because they are of no interest while the node is down.
 """
 
 from __future__ import annotations
@@ -348,7 +348,8 @@ class NodeStatus:
                     # A broken provider must not stop the other details
                     self.__logger.exception("Error while gathering the %s of this node.", name)
                     continue
-                await client.publish(self.detail_topic(name), payload=payload, qos=STATUS_QOS, retain=True)
+                # Not retained: the details of a node that is down are of no interest
+                await client.publish(self.detail_topic(name), payload=payload, qos=STATUS_QOS, retain=False)
             await asyncio.sleep(self.__interval)
 
     async def _receive_messages(self, client: aiomqtt.Client) -> None:

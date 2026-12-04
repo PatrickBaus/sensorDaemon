@@ -295,6 +295,6 @@ async def test_the_details_are_published_periodically(info, caplog):
 
     load_messages = [message for message in client.messages_published if message[0] == f"nodes/{NODE_ID}/load"]
     assert len(load_messages) >= 2
-    assert load_messages[0][1:] == ({"average": [0.5, 0.25, 0.125]}, 1, True)
+    assert load_messages[0][1:] == ({"average": [0.5, 0.25, 0.125]}, 1, False)
     assert all(topic != f"nodes/{NODE_ID}/broken" for topic, _, _, _ in client.messages_published)
     assert "Error while gathering the broken of this node" in caplog.text
