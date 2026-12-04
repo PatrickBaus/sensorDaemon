@@ -1,6 +1,6 @@
 """
 Statistics of the datagrams (data events) this Kraken node sends to the MQTT broker. They are published periodically to
-``nodes/<node_id>/datagrams`` as::
+``nodes/<node_id>/statistics/datagrams`` as::
 
     {"rate": 12.5, "received": 104523, "published": 104520, "dropped": 0, "queued": 3}
 

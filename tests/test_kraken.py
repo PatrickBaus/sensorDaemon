@@ -292,5 +292,5 @@ def test_the_statistics_of_the_datagrams_are_published():
 
     assert log_handler is not None
     details = status._NodeStatus__details  # pylint: disable=protected-access
-    assert set(details) == {"statistics/load", "sensors", "datagrams"}
-    assert details["datagrams"].__self__ is statistics
+    assert set(details) == {"statistics/load", "sensors", "statistics/datagrams"}
+    assert details["statistics/datagrams"].__self__ is statistics

@@ -106,7 +106,7 @@ The number of sensors the node is connected to is published to `nodes/<NODE_ID>/
 database.
 
 ### Datagrams
-Statistics of the data sent to the broker are published to `nodes/<NODE_ID>/datagrams`:
+Statistics of the data sent to the broker are published to `nodes/<NODE_ID>/statistics/datagrams`:
 ```json
 {"rate": 12.5, "received": 104523, "published": 104520, "dropped": 0, "queued": 3}
 ```

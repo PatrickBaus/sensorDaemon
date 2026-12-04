@@ -203,7 +203,7 @@ class Kraken:
             node_id,
             publishers=(log_handler.publish,),
             message_handlers=(log_handler.handle_message,),
-            details={"datagrams": statistics.status},
+            details={"statistics/datagrams": statistics.status},
         )
         assert node_status is not None
         self.__logger.info(
