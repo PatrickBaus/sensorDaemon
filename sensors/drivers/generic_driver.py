@@ -302,7 +302,7 @@ class GenericDriverMixin:
 
         return data_stream
 
-    def _announce(self, presence: DevicePresence | None, config: dict[str, Any] | None) -> None:
+    def _announce(self, presence: DevicePresence | None, config: Any) -> None:
         """
         Announce the sensor as found by its host with the id of its config, or as gone, if it has no config.
 
