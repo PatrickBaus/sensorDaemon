@@ -221,7 +221,7 @@ async def timeout_with_reason(
 @pipable_operator
 async def retry(
     source: AsyncIterable[Any],
-    exc_class: type[BaseException],
+    exc_class: type[BaseException] | tuple[type[BaseException], ...],
     interval: float = 0,
     action: Callable[[BaseException], None] | None = None,
 ) -> AsyncGenerator[Any, None]:
@@ -231,8 +231,8 @@ async def retry(
     Parameters
     ----------
     source: AsyncIterable
-    exc_class: BaseException type
-        The exception class to catch
+    exc_class: BaseException type or tuple of BaseException types
+        The exception class or classes to catch
     interval: float
         The time in seconds to wait between retries
     action: Callable, optional
