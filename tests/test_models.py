@@ -21,6 +21,22 @@ def test_timestamps_are_set_when_a_document_is_created():
     assert abs((datetime.now(UTC) - second.date_created).total_seconds()) < 5
 
 
+@pytest.mark.parametrize("create", [TimeStampedDocument.model_construct, TimeStampedDocument])
+def test_a_new_document_is_created_and_modified_at_the_same_time(create):
+    """Without a modification date, date_modified is the creation date, not a second, slightly later timestamp."""
+    for _ in range(100):
+        document = create()
+        assert document.date_modified == document.date_created
+
+
+def test_the_modification_date_defaults_to_a_given_creation_date():
+    """A document without date_modified, e.g. an old one from the database, was last modified when it was created."""
+    created = datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert TimeStampedDocument(date_created=created).date_modified == created
+    modified = datetime(2025, 1, 1, tzinfo=UTC)
+    assert TimeStampedDocument(date_created=created, date_modified=modified).date_modified == modified
+
+
 def test_tinkerforge_interval_is_given_in_s():
     """The interval of a Tinkerforge sensor is a duration in s, so fractions of a second are allowed."""
     config = TinkerforgeSensorConfigModel(interval=0.25, topic="sensors/test", unit="K")

@@ -84,7 +84,9 @@ class TimeStampedDocument(BaseDocument):  # pylint: disable=too-many-ancestors
 
     # pylint: disable=too-few-public-methods
     date_created: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    date_modified: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # A new document has not been modified yet, so both dates are the same instant. Two calls of datetime.now() would
+    # differ by a few microseconds. The factory gets the validated fields declared before date_modified.
+    date_modified: datetime = Field(default_factory=lambda data: data["date_created"])
 
 
 class DeviceDocument(TimeStampedDocument):  # pylint: disable=too-many-ancestors
