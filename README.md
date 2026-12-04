@@ -86,13 +86,43 @@ of Kraken, `memory_total` and `memory_available` are the memory of the machine, 
 available on the platform are `null`. Inside a container, the load average and the memory are those of the host.
 
 ### Sensors
-The number of sensors the node is connected to is published to `nodes/<NODE_ID>/sensors`:
+The sensors the node is connected to are published to `nodes/<NODE_ID>/sensors`:
 ```json
-{"connected": 12, "disabled": 1, "unconfigured": 2}
+{
+  "connected": 12,
+  "disabled": 1,
+  "unconfigured": 2,
+  "unconnected": 1,
+  "connected_sensors": [
+    {
+      "uuid": "6ab0f6c4-7c55-4c8e-9a56-46e1a8a5e1d1",
+      "label": "Lab temperature",
+      "driver": "tinkerforge",
+      "host": "0c1f3b5e-2b7b-4f0e-8a51-4e1f0d8e2d6a",
+      "uid": 12345,
+      "configured": true,
+      "enabled": true,
+      "since": 1700000000.0
+    }
+  ],
+  "unconnected_hosts": [
+    {
+      "host": "5d0b8d9e-8c3f-4e55-9a2b-6f4f2c1e7b3a",
+      "label": "Lab DMM",
+      "driver": "generic_ethernet2",
+      "uri": "192.168.1.50:5025"
+    }
+  ]
+}
 ```
 `connected` counts the sensors, that stream data, `disabled` the sensors, whose configuration is disabled, and
 `unconfigured` the sensors found without a valid configuration, e.g. a Tinkerforge bricklet that is not in the
-database.
+database. `connected_sensors` lists all of them. `since` is the time the sensor was connected.
+
+`unconnected` counts the sensor hosts in `unconnected_hosts`. These are the hosts served by this node, that have no
+sensor connected, e.g. because the host is unreachable. Sensors discovered by their uid, like Tinkerforge bricklets, can
+be connected to any host of any node. A missing bricklet can therefore only be found by comparing the configured
+bricklets with the connected sensors of all nodes.
 
 ### Logs
 The last 5 errors and the last 5 warnings of a node are published as retained JSON lists to
