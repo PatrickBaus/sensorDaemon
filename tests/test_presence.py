@@ -21,7 +21,7 @@ HOST = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 OTHER_HOST = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
 
-class RecordingClient:
+class RecordingClient:  # pylint: disable=too-many-instance-attributes  # The state of a fake connection
     """A fake aiomqtt.Client, that records the messages published with it."""
 
     def __init__(self, broker: "FakeBroker", fail_after: int | None = None, **kwargs) -> None:
@@ -31,7 +31,9 @@ class RecordingClient:
         self.fail_after = fail_after
         self.lost = asyncio.Event()  # Set to drop the connection while idle
         self.lost_error: Exception | None = aiomqtt.MqttError("Disconnected during message iteration")
-        self.incoming: list[str] = []  # Messages delivered before the connection is lost
+        self.incoming: list[aiomqtt.Message] = []  # Messages delivered before the connection is lost
+        self.subscriptions: list[tuple[str, int]] = []
+        self.requests: asyncio.Queue[aiomqtt.Message] = asyncio.Queue()  # Messages delivered while connected
 
     async def __aenter__(self):
         if self.broker.connect_errors:
@@ -46,13 +48,25 @@ class RecordingClient:
         """The incoming messages. Iterating them raises lost_error (or ends, if it is None) after lost is set."""
 
         async def iterate():
-            await self.lost.wait()
+            while not self.lost.is_set():
+                request = asyncio.ensure_future(self.requests.get())
+                lost = asyncio.ensure_future(self.lost.wait())
+                await asyncio.wait((request, lost), return_when=asyncio.FIRST_COMPLETED)
+                lost.cancel()
+                if request.done():
+                    yield request.result()
+                else:
+                    request.cancel()
             for message in self.incoming:
                 yield message
             if self.lost_error is not None:
                 raise self.lost_error
 
         return iterate()
+
+    async def subscribe(self, topic, qos=0):
+        """Record a subscription"""
+        self.subscriptions.append((topic, qos))
 
     async def publish(self, topic, payload=None, qos=0, retain=False):
         """Record the message and store it as retained message of the broker"""
@@ -109,6 +123,11 @@ def found(uid=12345, host=HOST, **kwargs):
     """A DeviceFoundEvent of a device, whose uuid is derived from its uid"""
     values = {"host_label": "Stack", "driver": "tinkerforge2", "device_type": "Temperature Bricklet 2.0"} | kwargs
     return DeviceFoundEvent(host_uuid=host, device_uuid=dev(uid), uid=uid, **values)
+
+
+def message(topic):
+    """A message received from the broker"""
+    return aiomqtt.Message(topic, b"", qos=1, retain=False, mid=1, properties=None)
 
 
 async def wait_until(condition, timeout=1.0):
@@ -264,7 +283,7 @@ async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
         await wait_until(lambda: len(broker.clients) == 1 and not manager.pending)
         # The broker restarted without persistence: the retained messages are gone and the connection drops.
         broker.retained.clear()
-        broker.clients[0].incoming.append("ignored")
+        broker.clients[0].incoming.append(message("nodes/other/topic"))
         broker.clients[0].lost.set()
         await wait_until(lambda: len(broker.clients) == 2 and broker.retained)
         # The message iteration ends without an error: the connection is treated as lost all the same
@@ -276,6 +295,44 @@ async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
         [(manager.device_topic(HOST, dev(1)), manager.device_payload(manager.devices[(HOST, dev(1))]), 1, True)]
     ] * 3
     assert "Error 7 of MQTT broker" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_devices_are_published_again_when_a_client_asks_for_them(broker_params, broker):
+    """
+    Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards. A client asks the
+    nodes to publish their devices again instead. Other messages are ignored.
+    """
+    manager = managers.PresenceManager(node_status(), broker_params)
+    manager.handle_event(found(uid=1))
+    manager.handle_event(found(uid=2))
+    task = asyncio.create_task(manager._publisher())
+    await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 2)
+    client = broker.clients[0]
+    assert client.subscriptions == [("nodes/announce", 1)]
+
+    client.requests.put_nowait(message("nodes/other/topic"))
+    client.requests.put_nowait(message("nodes/announce"))
+    await wait_until(lambda: len(client.published) == 4)
+    await asyncio.sleep(0.01)
+    await stop(task)
+    assert client.published[2:] == client.published[:2]
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_requests_is_throttled(broker_params, broker):
+    """A burst of requests is answered at once and once more at the end of the announce interval."""
+    manager = managers.PresenceManager(node_status(), broker_params, announce_interval=0.05)
+    manager.handle_event(found(uid=1))
+    task = asyncio.create_task(manager._publisher())
+    await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 1)
+    client = broker.clients[0]
+    for _ in range(10):
+        client.requests.put_nowait(message("nodes/announce"))
+    await wait_until(lambda: len(client.published) == 3)
+    await asyncio.sleep(0.1)
+    await stop(task)
+    assert len(client.published) == 3
 
 
 @pytest.mark.asyncio

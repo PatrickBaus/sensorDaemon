@@ -26,7 +26,7 @@ from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
 from errors import UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
-from node_status import NodeStatus
+from node_status import ANNOUNCE_INTERVAL, ANNOUNCE_TOPIC, NodeStatus, RequestThrottle
 from sensors.transports.transport_factory import transport_factory
 
 EVENT_BUS_DATA = "sensor_data/all"
@@ -489,7 +489,10 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
     ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The device uuid is the id of the sensor config of the
     device, because its uid can be changed. A device that is gone is removed from the broker by publishing an empty
     retained message. Every time the connection to the broker is (re)established, all present devices are published
-    again. Changes made while the broker is unreachable are published after reconnecting.
+    again. Changes made while the broker is unreachable are published after reconnecting. All present devices are also
+    published again, when a client asks for it via ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not
+    deliver retained messages to subscriptions with wildcards. These requests are answered at most once per
+    `announce_interval`.
 
     The payload carries ``started`` of the node status. Device messages are only current while the node is online and
     their ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an earlier run.
@@ -502,14 +505,23 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         The MQTT brokers
     reconnect_interval: float, default=5
         The time in seconds to wait between connection attempts.
+    announce_interval: float, default=ANNOUNCE_INTERVAL
+        The minimum time in seconds between two answers to the requests of clients to publish the devices again
     """
 
-    def __init__(self, node_status: NodeStatus, broker_params: MQTTParams, reconnect_interval: float = 5) -> None:
+    def __init__(
+        self,
+        node_status: NodeStatus,
+        broker_params: MQTTParams,
+        reconnect_interval: float = 5,
+        announce_interval: float = ANNOUNCE_INTERVAL,
+    ) -> None:
         node_id = node_status.info.node_id
         self.__client_id = mqtt_client_id(node_id)
         self.__node_status = node_status
         self.__broker = broker_params
         self.__reconnect_interval = reconnect_interval
+        self.__announce_interval = announce_interval
         self.__logger = logging.getLogger(__name__)
         self.__devices: dict[tuple[UUID, UUID], DeviceFoundEvent] = {}
         # The latest message of each topic, that is not published yet. An empty payload removes the device.
@@ -603,20 +615,43 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             return
         self.__changed.set()
 
+    def _queue_all(self) -> None:
+        """Queue all present devices to be published again."""
+        for key, event in self.__devices.items():
+            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+
+    async def _announce(self) -> None:
+        """Publish all present devices again."""
+        self._queue_all()
+        self.__changed.set()
+
     @staticmethod
-    async def _watch_connection(mqtt_client: aiomqtt.Client) -> None:
-        """Return or raise, when the connection is lost."""
-        # Nothing is subscribed, but iterating the messages raises an MqttError, when the connection is lost.
-        async for _ in mqtt_client.messages:
-            pass
+    async def _receive_requests(mqtt_client: aiomqtt.Client, throttle: RequestThrottle) -> None:
+        """
+        Pass the requests of clients to publish the devices again to the throttle. Return or raise, when the connection
+        is lost.
+
+        Parameters
+        ----------
+        mqtt_client: aiomqtt.Client
+            The client connected to the broker
+        throttle: RequestThrottle
+            The throttle, that publishes the devices again
+        """
+        # Iterating the messages raises an MqttError, when the connection is lost.
+        async for message in mqtt_client.messages:
+            if message.topic.matches(ANNOUNCE_TOPIC):
+                throttle.request()
 
     async def _session(self, mqtt_client: aiomqtt.Client) -> None:
         """Publish all present devices, then every change, until the connection fails."""
-        for key, event in self.__devices.items():
-            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+        self._queue_all()
+        await mqtt_client.subscribe(ANNOUNCE_TOPIC, qos=1)
+        throttle = RequestThrottle(self.__announce_interval)
+        announcer = asyncio.create_task(throttle.run(self._announce))
         # Watch the connection while waiting for changes. Otherwise, a lost connection would only be noticed by the
         # next publish and the devices would not be published again after a broker restart without persistence.
-        watcher = asyncio.create_task(self._watch_connection(mqtt_client))
+        watcher = asyncio.create_task(self._receive_requests(mqtt_client, throttle))
         try:
             while "connected":
                 self.__changed.clear()
@@ -635,6 +670,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                     raise aiomqtt.MqttError("Disconnected during message iteration")
         finally:
             watcher.cancel()
+            announcer.cancel()
 
     async def _publisher(self) -> None:
         """Connect to the brokers in turn and publish the devices. Reconnect, if the connection fails."""
