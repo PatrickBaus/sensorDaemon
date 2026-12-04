@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 from aiostream import Stream, pipe, stream
 from tinkerforge_async import IPConnectionAsync
@@ -16,6 +16,7 @@ from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
+from data_types import DataEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
 from sensors.drivers.tinkerforge import TinkerforgeSensor
 
@@ -135,15 +136,21 @@ class TinkerforgeTransport(IPConnectionAsync):
 
     @staticmethod
     def _stream_transport(transport: TinkerforgeTransport):
+        # The type hints of call() cannot infer the result of a coroutine function. It needs the type from the context.
+        enumeration: Stream[None] = stream.call(transport.enumerate)
         sensor_stream = stream.chain(
-            stream.call(transport.enumerate) | pipe.filter(lambda x: False),  # drop the result, because we don't care
-            stream.iterate(transport.read_enumeration())
-            | pipe.action(transport.notify_device)  # Notify clients to shut down if necessary
-            # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
-            # that keeps the device queues of this connection between the enumerations. They are discarded when
-            # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
-            | pipe.map(partial(transport.route_enumeration, {}))
-            | pipe.filter(lambda sensor_stream: sensor_stream is not None)
+            enumeration | pipe.filter(lambda x: False),  # drop the result, because we don't care
+            # filter() cannot narrow the item type, so the type hints do not know that the None items were removed
+            cast(
+                Stream[Stream[DataEvent]],
+                stream.iterate(transport.read_enumeration())
+                | pipe.action(transport.notify_device)  # Notify clients to shut down if necessary
+                # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
+                # that keeps the device queues of this connection between the enumerations. They are discarded when
+                # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
+                | pipe.map(partial(transport.route_enumeration, {}))
+                | pipe.filter(lambda sensor_stream: sensor_stream is not None),
+            )
             | pipe.flatten(),
         ) | context.pipe(
             transport,

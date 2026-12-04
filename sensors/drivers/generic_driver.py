@@ -8,9 +8,9 @@ import asyncio
 import inspect
 import logging
 from functools import partial
-from typing import Any, AsyncGenerator, AsyncIterable, Iterable
+from typing import Any, AsyncGenerator, AsyncIterable, Callable, Iterable, Never, cast
 
-from aiostream import pipable_operator, pipe, stream, streamcontext
+from aiostream import Stream, pipable_operator, pipe, stream, streamcontext
 
 from async_event_bus import event_bus
 from data_types import DataEvent
@@ -61,7 +61,7 @@ class GenericDriverMixin:
             if isinstance(result, Exception):
                 logging.getLogger(__name__).error("Error during shutdown of: %s", self, exc_info=result)
 
-    def _call_functions(self, funcs: Iterable[tuple[partial, float]]):
+    def _call_functions(self, funcs: Iterable[tuple[partial, float]]) -> Stream[Never]:
         """
         Call the functions one after another, each with its own timeout, and drop their results.
 
@@ -75,14 +75,18 @@ class GenericDriverMixin:
         Stream
             An empty stream that calls the functions when iterated.
         """
-        return (
-            stream.iterate(funcs)
+        # The type hints of starmap() require tuples with a single item type, so widen the (function, timeout) tuples
+        calls: Stream[tuple[Any, ...]] = stream.iterate(funcs)
+        # The type hints of filter() cannot express that dropping all items results in an empty stream
+        return cast(
+            Stream[Never],
+            calls
             | pipe.starmap(lambda func, timeout: stream.just(func()) | self._timeout(func, timeout))
             | pipe.concat(task_limit=1)
-            | pipe.filter(lambda result: False)
+            | pipe.filter(lambda result: False),
         )
 
-    def _timeout(self, func: partial, timeout: float | None):
+    def _timeout(self, func: partial, timeout: float | None) -> Callable[[AsyncIterable[Any]], Stream[Any]]:
         """
         A timeout for a call to the device. When it expires, the TimeoutError names the device, the function and the
         timeout, which are logged when the connection is closed.
@@ -124,7 +128,7 @@ class GenericDriverMixin:
             return read_stream
         return stream.chain(read_stream, self._call_functions(after_read))
 
-    def _read_device(self, config: dict[str, Any]) -> AsyncGenerator[tuple[int, Any], None]:
+    def _read_device(self, config: dict[str, Any]) -> Stream[tuple[int, Any]]:
         on_read: partial
         timeout: float
         on_read, timeout = config["on_read"]
@@ -153,7 +157,7 @@ class GenericDriverMixin:
             | retry.pipe((ValueError,), config["interval"], action=lambda exc: self.log_error(exc, msg="Retrying."))
         )
 
-    def on_error(self, exc: BaseException) -> AsyncGenerator[None, None]:
+    def on_error(self, exc: BaseException) -> Stream[Never]:
         """
         The function to call in case of an exception during streaming.
 
@@ -164,7 +168,7 @@ class GenericDriverMixin:
 
         Returns
         -------
-        AsyncGenerator
+        Stream
             An empty stream that terminates without generating a value.
         """
         self.log_error(exc, "Terminating device.")
@@ -187,7 +191,7 @@ class GenericDriverMixin:
         else:
             logging.getLogger(__name__).error("Error while reading %s. Error: %s", self, exc)
 
-    def _configure_and_stream(self, config: dict[str, Any]) -> AsyncGenerator[DataEvent, None]:
+    def _configure_and_stream(self, config: dict[str, Any]) -> Stream[DataEvent]:
         if config is None:
             return stream.empty()
         # Run all config steps in order (concat) and one at a time (task_limit=1). Drop the output. There is nothing to
@@ -248,7 +252,7 @@ class GenericDriverMixin:
             else:
                 logging.getLogger(__name__).info("Disabling device: %s.", self)
 
-    def stream_data(self, initial_config: dict[str, Any]) -> AsyncGenerator[DataEvent, None]:
+    def stream_data(self, initial_config: dict[str, Any]) -> Stream[DataEvent]:
         """
         Stream the data from the sensor.
         Parameters
@@ -258,7 +262,7 @@ class GenericDriverMixin:
 
         Returns
         -------
-        AsyncGenerator
+        Stream of DataEvent
             The asynchronous stream.
         """
         data_stream = (

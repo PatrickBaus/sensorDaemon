@@ -7,9 +7,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable
+from typing import TYPE_CHECKING, Any, Iterable, Never, cast
 
-from aiostream import async_, pipe, stream
+from aiostream import Stream, async_, pipe, stream
 
 from data_types import DataEvent
 from sensors.drivers.generic_driver import GenericDriverMixin
@@ -277,7 +277,7 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         if manufacturer is None:
             logging.getLogger(__name__).warning("Could not query '*IDN?' of device: %s", self)
 
-    def stream_data(self, initial_config: dict[str, Any]) -> AsyncGenerator[DataEvent, None]:
+    def stream_data(self, initial_config: dict[str, Any]) -> Stream[DataEvent]:
         """
         Enumerate the device, then read data from it.
 
@@ -286,12 +286,18 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         initial_config: dict
             A dict containing the configuration for the device
 
-        Yields
+        Returns
         -------
-        DataEvent
+        Stream of DataEvent
             The data from the device
         """
         return stream.chain(
-            stream.just(self) | pipe.action(async_(lambda sensor: sensor.enumerate())) | pipe.filter(lambda x: False),
+            # The type hints of filter() cannot express that dropping all items results in an empty stream
+            cast(
+                Stream[Never],
+                stream.just(self)
+                | pipe.action(async_(lambda sensor: sensor.enumerate()))
+                | pipe.filter(lambda x: False),
+            ),
             super().stream_data(initial_config),
         )

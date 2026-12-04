@@ -10,7 +10,7 @@ import logging
 import struct
 from functools import partial
 from types import TracebackType
-from typing import Any, AsyncGenerator, Self, TypeAlias
+from typing import Any, Never, Self, TypeAlias, cast
 from uuid import UUID
 
 from aiostream import Stream, async_, pipe, stream
@@ -24,7 +24,6 @@ from tinkerforge_async.devices import (
 
 from async_event_bus import event_bus
 from data_types import DataEvent
-from database.models import TinkerforgeSensorConfigModel
 from errors import ConfigurationError
 from helper_functions import call_safely, context, create_device_function
 from sensors.drivers.shared import DeviceStatus
@@ -93,7 +92,7 @@ class TinkerforgeSensor:
         return DeviceStatus()
 
     @staticmethod
-    def _stream_config_updates(sensor: TinkerforgeSensor) -> AsyncGenerator[dict[str, Any], None]:
+    def _stream_config_updates(sensor: TinkerforgeSensor) -> Stream[dict[str, Any]]:
         """
         Tries to fetch a config from the database. It also listens to 'nodes/tinkerforge/$UID/update' for new configs
         from the database.
@@ -104,7 +103,7 @@ class TinkerforgeSensor:
 
         Returns
         -------
-        AsyncGenerator of dict
+        Stream of dict
             A dict containing the configuration of the device
         """
         return stream.chain(
@@ -118,13 +117,13 @@ class TinkerforgeSensor:
             stream.iterate(event_bus.subscribe(f"nodes/tinkerforge/{sensor.device.uid}/update")),
         )
 
-    def stream_data(self) -> AsyncGenerator[DataEvent, None]:
+    def stream_data(self) -> Stream[DataEvent]:
         """
         Generate the initial configuration of the sensor, configure it, and finally stream the data from the sensor.
         If there is a configuration update, reconfigure the sensor and start streaming again.
         Returns
         -------
-        AsyncGenerator of DataEvent
+        Stream of DataEvent
             The data from the device
         """
         # Generates the first configuration
@@ -203,18 +202,21 @@ class TinkerforgeSensor:
 
     def _read_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self, source_uuid: UUID, sid: int, unit: str, topic: str, callback_config: CallbackConfiguration
-    ) -> AsyncGenerator[DataEvent, None]:
-        monitor_stream = (
+    ) -> Stream[DataEvent]:
+        # The type hints of filter() cannot express that dropping all items results in an empty stream
+        monitor_stream = cast(
+            Stream[Never],
             stream.repeat(self.device, interval=1)  # TODO: make interval configurable
             | pipe.map(async_(lambda sensor: sensor.get_callback_configuration(sid)))
             | pipe.map(lambda current_config: None if current_config == callback_config else self.device)
             | pipe.filter(lambda sensor: sensor is not None)
             | pipe.action(lambda sensor: logging.getLogger(__name__).info("Resetting callback config for %s", sensor))
             | pipe.action(async_(lambda sensor: self._apply_callback_configuration(sid, callback_config)))
-            | pipe.filter(lambda x: False)
+            | pipe.filter(lambda x: False),
         )
 
         return stream.merge(
+            # just() awaits the monitor stream, which iterates it. It never produces a value.
             stream.just(monitor_stream),
             stream.iterate(self.device.read_events(sids=(sid,)))
             | pipe.map(
@@ -299,7 +301,7 @@ class TinkerforgeSensor:
             return stream.empty()
         return stream.just((sid, unit, topic, remote_callback_config))
 
-    async def _configure(self, config: TinkerforgeSensorConfigModel) -> bool:
+    async def _configure(self, config: dict[str, Any]) -> bool:
         """
         Configure the sensor by calling all 'on_connect' functions set in the config, in order and one at a time. An
         invalid function call is logged and the remaining calls are skipped.
@@ -340,8 +342,8 @@ class TinkerforgeSensor:
 
     def _configure_and_stream(
         self,
-        config: TinkerforgeSensorConfigModel | None,
-    ) -> AsyncGenerator[DataEvent, None]:
+        config: dict[str, Any] | None,
+    ) -> Stream[DataEvent]:
         if config is None:
             return stream.empty()
         # Run all config steps first. If the configuration is invalid, the sensor is disabled. Otherwise, read all
@@ -351,12 +353,14 @@ class TinkerforgeSensor:
             lambda is_configured: self._stream_sensors(config) if is_configured else stream.empty()
         )
 
-    def _stream_sensors(self, config: TinkerforgeSensorConfigModel) -> Stream[DataEvent]:
+    def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
         """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""
         return (
             stream.iterate(config["config"].items())
-            | pipe.starmap(self._parse_callback_configuration)
-            | pipe.starmap(self._set_callback_configuration)
+            # The type hints of starmap() only accept variadic callables of the form f(arg, *args), not functions with
+            # a fixed number of parameters.
+            | pipe.starmap(self._parse_callback_configuration)  # type: ignore[arg-type]
+            | pipe.starmap(self._set_callback_configuration)  # type: ignore[arg-type]
             | pipe.flatten()
             | pipe.flatmap(lambda args: self._read_sensor(config["uuid"], *args))
         )

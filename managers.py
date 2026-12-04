@@ -182,7 +182,11 @@ class MqttManager:
         return max(0.0, reconnect_interval - (asyncio.get_running_loop().time() - last_reconnect_attempt))
 
     def _log_mqtt_error_code(
-        self, worker_name: str, host: tuple[str, int], error_code: str | int, previous_error_code: str | int
+        self,
+        worker_name: str,
+        host: tuple[str, int],
+        error_code: str | int | None,
+        previous_error_code: str | int | None,
     ) -> None:
         """
         Log the MQTT error codes as human-readable errors to the logger (error log level). If the code is unknown, log
@@ -193,9 +197,9 @@ class MqttManager:
             The name of the worker, prepended to the message
         host: tuple of (str, int)
             The hostname and port.
-        error_code: str or int
-            The current error code.
-        previous_error_code: int or None
+        error_code: str or int or None
+            The current error code. It is None if the MQTT client raised an error without a return code.
+        previous_error_code: str or int or None
             The error code of the previous error or None if there was none.
         """
         if error_code == previous_error_code:
@@ -266,7 +270,8 @@ class MqttManager:
         reconnect_interval: int, default=5
             The time in seconds to wait between connection attempts.
         """
-        error_code: str | int = 0  # 0 = success
+        # The return code of an aiomqtt.MqttCodeError can be None
+        error_code: str | int | None = 0  # 0 = success
         event: tuple[str, dict[str, str | float | int]] | None = None
         previous_reconnect_attempt = asyncio.get_running_loop().time() - reconnect_interval
         for host in itertools.cycle(self.__broker.hosts):  # iterate over the list of hostnames until the end of time

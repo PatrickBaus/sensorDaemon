@@ -5,6 +5,7 @@
 
 import asyncio
 from decimal import Decimal
+from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -57,7 +58,12 @@ class FakeScpiInstrument:
         writer.close()
 
 
-class FakeGpibError(GpibError):
+# async_gpib exports GpibError as a variable of type type[Exception], because the class depends on the GPIB library
+# installed. Mypy cannot use a variable as a base class, so the base is typed as Any.
+GpibErrorBase: Any = GpibError
+
+
+class FakeGpibError(GpibErrorBase):
     """A GpibError that does not query the error code from the GPIB library, which is not installed for the tests."""
 
     def __init__(self, message: str) -> None:  # pylint: disable=super-init-not-called

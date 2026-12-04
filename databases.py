@@ -384,12 +384,12 @@ class LabnodeContext(Context):
             if device is None:
                 return device
 
-            device = device.model_dump()
+            device_config = device.model_dump()
             # Rename the id key, because the id is called uuid throughout the program. Note: This moves the uuid field
             # to the back of the dict
-            device["uuid"] = device.pop("id")
+            device_config["uuid"] = device_config.pop("id")
 
-            return device
+            return device_config
         assert False, "unreachable"
 
     async def monitor_changes(self, timeout: float) -> None:
@@ -493,12 +493,12 @@ class GenericSensorContext(Context):
             if device is None:
                 return device
 
-            device = device.model_dump()
+            device_config = device.model_dump()
             # Rename the id key, because the id is called uuid throughout the program. Note: This moves the uuid field
             # to the back of the dict
-            device["uuid"] = device.pop("id")
+            device_config["uuid"] = device_config.pop("id")
 
-            return device
+            return device_config
         assert False, "unreachable"
 
     async def monitor_changes(self, timeout: float) -> None:
@@ -615,12 +615,12 @@ class HostContext(Context):
             if device is None:
                 return device
 
-            device = device.model_dump()
+            device_config = device.model_dump()
             # Rename the id key, because the id is called uuid throughout the program. Note: This moves the uuid field
             # to the back of the dict
-            device["uuid"] = device.pop("id")
+            device_config["uuid"] = device_config.pop("id")
 
-            return device
+            return device_config
         assert False, "unreachable"
 
     async def monitor_changes(self, timeout: float) -> None:
@@ -722,12 +722,12 @@ class TinkerforgeContext(Context):
             if device is None:
                 return device
 
-            device = device.model_dump()
+            device_config = device.model_dump()
             # Rename the id key, because the id is called uuid throughout the program. Note: This moves the uuid field
             # to the back of the dict
-            device["uuid"] = device.pop("id")
+            device_config["uuid"] = device_config.pop("id")
 
-            return device
+            return device_config
         assert False, "unreachable"
 
     async def monitor_changes(self, timeout: float) -> None:
