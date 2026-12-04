@@ -9,15 +9,19 @@ The status is split into two topics. ``nodes/<node_id>/info`` describes the node
 ``started`` is the Unix timestamp of the start of the node. ``nodes/<node_id>/online`` is either ``true`` or ``false``.
 The node publishes ``true`` when it connects to the broker and ``false`` when it shuts down. If the node loses its
 connection to the broker, the broker publishes ``false`` as the last will of the node.
+
+Details, that change while the node is running, like its load, are published periodically by detail providers to their
+own retained topic ``nodes/<node_id>/<name>``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 import time
 from contextlib import suppress
-from typing import Any, Callable, Coroutine, Iterable
+from typing import Any, Awaitable, Callable, Coroutine, Iterable, Mapping
 from uuid import UUID
 
 import aiomqtt
@@ -26,6 +30,7 @@ from pydantic import BaseModel
 
 INFO_TOPIC = "nodes/{node_id}/info"
 ONLINE_TOPIC = "nodes/{node_id}/online"
+DETAIL_TOPIC = "nodes/{node_id}/{name}"
 ONLINE = "true"
 OFFLINE = "false"
 # The QoS level of the status messages. The broker must deliver the status at least once.
@@ -38,6 +43,8 @@ OFFLINE_TIMEOUT = 2.0
 Publisher = Callable[[aiomqtt.Client], Coroutine[Any, Any, None]]
 # A message handler is called with every message received, e.g. for the topics a publisher has subscribed to.
 MessageHandler = Callable[[aiomqtt.Message], None]
+# A detail provider is called periodically. It returns the details, that are published to its topic.
+DetailProvider = Callable[[], Awaitable[Any]]
 
 
 class NodeInfo(BaseModel):
@@ -104,15 +111,27 @@ class NodeStatus:
         Coroutine functions that publish to their own topics while the node is connected to the broker
     message_handlers: Iterable of MessageHandler
         Functions that are called with every message received from the broker
+    details: Mapping of str and DetailProvider
+        Coroutine functions, whose results are published to ``nodes/<node_id>/<name>`` every `interval` seconds
+    interval: float, default=10
+        The time in seconds between two updates of the details
     """
 
-    def __init__(
-        self, info: NodeInfo, publishers: Iterable[Publisher] = (), message_handlers: Iterable[MessageHandler] = ()
+    def __init__(  # pylint: disable=too-many-arguments  # All but the info are optional
+        self,
+        info: NodeInfo,
+        publishers: Iterable[Publisher] = (),
+        message_handlers: Iterable[MessageHandler] = (),
+        details: Mapping[str, DetailProvider] | None = None,
+        interval: float = 10,
     ) -> None:
         self.__info = info
         self.__started = time.time()
         self.__publishers = tuple(publishers)
         self.__message_handlers = tuple(message_handlers)
+        self.__details = dict(details or {})
+        self.__interval = interval
+        self.__logger = logging.getLogger(__name__)
 
     @property
     def info(self) -> NodeInfo:
@@ -193,6 +212,41 @@ class NodeStatus:
             async with asyncio.timeout(OFFLINE_TIMEOUT):
                 await client.publish(self.online_topic, payload=OFFLINE, qos=STATUS_QOS, retain=True)
 
+    def detail_topic(self, name: str) -> str:
+        """
+        Parameters
+        ----------
+        name: str
+            The name of the details
+
+        Returns
+        -------
+        str
+            The MQTT topic of the details
+        """
+        return DETAIL_TOPIC.format(node_id=self.__info.node_id, name=name)
+
+    async def _publish_details(self, client: aiomqtt.Client) -> None:
+        """
+        Publish the details of all detail providers periodically until cancelled. A provider that fails is logged and
+        skipped.
+
+        Parameters
+        ----------
+        client: aiomqtt.Client
+            The client connected to the broker
+        """
+        while "loop not cancelled":
+            for name, provider in self.__details.items():
+                try:
+                    payload = json.dumps(await provider(), use_decimal=True, allow_nan=True)
+                except Exception:  # pylint: disable=broad-except
+                    # A broken provider must not stop the other details
+                    self.__logger.exception("Error while gathering the %s of this node.", name)
+                    continue
+                await client.publish(self.detail_topic(name), payload=payload, qos=STATUS_QOS, retain=True)
+            await asyncio.sleep(self.__interval)
+
     async def _receive_messages(self, client: aiomqtt.Client) -> None:
         """
         Pass the messages received to the message handlers. Iterating the messages raises an MqttError, when the
@@ -231,6 +285,8 @@ class NodeStatus:
             await client.publish(self.online_topic, payload=ONLINE, qos=STATUS_QOS, retain=True)
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._receive_messages(client))
+                if self.__details:
+                    group.create_task(self._publish_details(client))
                 for publisher in self.__publishers:
                     group.create_task(publisher(client))
         except asyncio.CancelledError:

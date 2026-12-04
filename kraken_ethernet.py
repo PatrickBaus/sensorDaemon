@@ -30,15 +30,16 @@ import sys
 
 # noinspection PyPackageRequirements
 import uuid
-from typing import Iterable
+from typing import Iterable, Mapping
 from uuid import UUID
 
 from decouple import UndefinedValueError, config
 
 from _version import __version__
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
+from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler
-from node_status import MessageHandler, NodeInfo, NodeStatus, Publisher
+from node_status import DetailProvider, MessageHandler, NodeInfo, NodeStatus, Publisher
 
 
 def load_secret(name: str, *args, **kwargs) -> str:
@@ -122,7 +123,10 @@ class Kraken:
 
     @staticmethod
     def load_node_status(
-        node_id: UUID | None, publishers: Iterable[Publisher] = (), message_handlers: Iterable[MessageHandler] = ()
+        node_id: UUID | None,
+        publishers: Iterable[Publisher] = (),
+        message_handlers: Iterable[MessageHandler] = (),
+        details: Mapping[str, DetailProvider] | None = None,
     ) -> NodeStatus | None:
         """
         Loads the details of this node, that are published as its status, from env variables.
@@ -135,6 +139,8 @@ class Kraken:
             Publishers that run while the node is connected, e.g. to publish the logs of the node
         message_handlers: Iterable of MessageHandler
             Functions that are called with every message received by the status connection
+        details: Mapping of str and DetailProvider
+            Additional details published periodically to ``nodes/<node_id>/<name>``, e.g. the statistics of the data
 
         Returns
         -------
@@ -151,7 +157,13 @@ class Kraken:
             address=config("NODE_ADDRESS", default=None, cast=lambda value: value or None),
             version=__version__,
         )
-        return NodeStatus(info, publishers=publishers, message_handlers=message_handlers)
+        return NodeStatus(
+            info,
+            publishers=publishers,
+            message_handlers=message_handlers,
+            details={"load": LoadMonitor(), **(details or {})},
+            interval=config("NODE_STATUS_INTERVAL", default=10, cast=float),
+        )
 
     def _create_node_status(self, node_id: UUID | None) -> tuple[NodeStatus | None, NodeLogHandler | None]:
         """
