@@ -26,7 +26,7 @@ from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
 from errors import UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
-from node_status import NodeStatus
+from node_status import ANNOUNCE_TOPIC, NodeStatus
 from sensors.transports.transport_factory import transport_factory
 
 EVENT_BUS_DATA = "sensor_data/all"
@@ -489,7 +489,9 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
     ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The device uuid is the id of the sensor config of the
     device, because its uid can be changed. A device that is gone is removed from the broker by publishing an empty
     retained message. Every time the connection to the broker is (re)established, all present devices are published
-    again. Changes made while the broker is unreachable are published after reconnecting.
+    again. Changes made while the broker is unreachable are published after reconnecting. All present devices are also
+    published again, when a client asks for it via ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not
+    deliver retained messages to subscriptions with wildcards.
 
     The payload carries ``started`` of the node status. Device messages are only current while the node is online and
     their ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an earlier run.
@@ -603,20 +605,33 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             return
         self.__changed.set()
 
-    @staticmethod
-    async def _watch_connection(mqtt_client: aiomqtt.Client) -> None:
-        """Return or raise, when the connection is lost."""
-        # Nothing is subscribed, but iterating the messages raises an MqttError, when the connection is lost.
-        async for _ in mqtt_client.messages:
-            pass
+    def _queue_all(self) -> None:
+        """Queue all present devices to be published again."""
+        for key, event in self.__devices.items():
+            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+
+    async def _receive_requests(self, mqtt_client: aiomqtt.Client) -> None:
+        """
+        Queue all present devices, when a client asks for them. Return or raise, when the connection is lost.
+
+        Parameters
+        ----------
+        mqtt_client: aiomqtt.Client
+            The client connected to the broker
+        """
+        # Iterating the messages raises an MqttError, when the connection is lost.
+        async for message in mqtt_client.messages:
+            if message.topic.matches(ANNOUNCE_TOPIC):
+                self._queue_all()
+                self.__changed.set()
 
     async def _session(self, mqtt_client: aiomqtt.Client) -> None:
         """Publish all present devices, then every change, until the connection fails."""
-        for key, event in self.__devices.items():
-            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+        self._queue_all()
+        await mqtt_client.subscribe(ANNOUNCE_TOPIC, qos=1)
         # Watch the connection while waiting for changes. Otherwise, a lost connection would only be noticed by the
         # next publish and the devices would not be published again after a broker restart without persistence.
-        watcher = asyncio.create_task(self._watch_connection(mqtt_client))
+        watcher = asyncio.create_task(self._receive_requests(mqtt_client))
         try:
             while "connected":
                 self.__changed.clear()

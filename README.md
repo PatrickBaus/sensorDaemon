@@ -52,6 +52,11 @@ to show a human-readable name instead of the node id and to see, which nodes are
 it shuts down. If the node loses its connection to the broker, the broker publishes `false` as the last will of the
 node.
 
+A client asks all nodes to publish their info, their online state and their [discovered devices](#discovered-devices)
+again by publishing any message to `nodes/announce`, e.g. `mosquitto_pub -t nodes/announce -n`. A client subscribed to
+`nodes/#` should do this after subscribing, because some brokers, e.g. RabbitMQ, do not deliver retained messages to
+subscriptions with wildcards. It would not learn about the nodes, that are already running, otherwise.
+
 | Variable               | Default                       | Description                                                                        |
 |------------------------|-------------------------------|------------------------------------------------------------------------------------|
 | `NODE_NAME`            | the hostname                  | A human-readable name of the node                                                  |

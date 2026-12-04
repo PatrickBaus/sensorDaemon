@@ -35,13 +35,23 @@ class FakeClient:
 
     def __init__(self):
         self.messages_published = []
+        self.subscriptions = []
         self.published = asyncio.Event()
         self.__disconnected = asyncio.Event()
+        self.__incoming: asyncio.Queue[aiomqtt.Message] = asyncio.Queue()
 
     async def publish(self, topic, payload, qos, retain):
         """Record a message"""
         self.messages_published.append((topic, json.loads(payload), qos, retain))
         self.published.set()
+
+    async def subscribe(self, topic, qos):
+        """Record a subscription"""
+        self.subscriptions.append((topic, qos))
+
+    def receive(self, topic, payload=b""):
+        """Deliver a message to the client"""
+        self.__incoming.put_nowait(aiomqtt.Message(topic, payload, qos=1, retain=False, mid=1, properties=None))
 
     def disconnect(self):
         """Lose the connection to the broker"""
@@ -49,12 +59,18 @@ class FakeClient:
 
     @property
     def messages(self):
-        """The messages received. There are none, because nothing is subscribed."""
+        """The messages received, until the connection is lost."""
 
         async def iterate():
-            await self.__disconnected.wait()
-            raise aiomqtt.MqttError("Disconnected during message iteration")
-            yield  # pylint: disable=unreachable  # This is an async generator
+            while "connected":
+                received = asyncio.ensure_future(self.__incoming.get())
+                disconnected = asyncio.ensure_future(self.__disconnected.wait())
+                await asyncio.wait((received, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                disconnected.cancel()
+                if not received.done():
+                    received.cancel()
+                    raise aiomqtt.MqttError("Disconnected during message iteration")
+                yield received.result()
 
         return iterate()
 
@@ -233,7 +249,7 @@ async def test_a_broker_that_does_not_answer_does_not_block_the_shutdown(info, m
 @pytest.mark.asyncio
 async def test_messages_received_during_a_session_are_passed_to_the_handlers(info):
     """The messages received are passed to the message handlers. The session ends with the iteration."""
-    received = object()
+    received = aiomqtt.Message("nodes/other/topic", b"", qos=1, retain=False, mid=1, properties=None)
 
     class ClientWithMessages(FakeClient):
         """Receives a message, then the iteration ends."""
@@ -250,6 +266,35 @@ async def test_messages_received_during_a_session_are_passed_to_the_handlers(inf
     await asyncio.wait_for(NodeStatus(info, message_handlers=[handled.append]).run_session(client, None), timeout=1)
     assert handled == [received]
     assert [topic for topic, _, _, _ in client.messages_published] == [INFO_TOPIC, ONLINE_TOPIC]
+
+
+@pytest.mark.asyncio
+async def test_the_status_is_published_again_when_a_client_asks_for_it(info):
+    """
+    Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards. A client asks the
+    nodes to publish their status again instead. The request is not passed to the message handlers.
+    """
+    client = FakeClient()
+    handled = []
+    status = NodeStatus(info, message_handlers=[handled.append])
+
+    session = asyncio.create_task(status.run_session(client, "192.168.1.23"))
+    while len(client.messages_published) < 2:
+        await asyncio.sleep(0.01)
+    assert client.subscriptions == [("nodes/announce", 1)]
+    client.receive("nodes/announce")
+    while len(client.messages_published) < 4:
+        await asyncio.sleep(0.01)
+    client.disconnect()
+    with pytest.raises(aiomqtt.MqttError, match="Disconnected"):
+        await asyncio.wait_for(session, timeout=1)
+
+    assert [(topic, payload) for topic, payload, _, _ in client.messages_published] == [
+        (INFO_TOPIC, json.loads(status.info_payload("192.168.1.23"))),
+        (ONLINE_TOPIC, True),
+    ] * 2
+    assert all((qos, retain) == (1, True) for _, _, qos, retain in client.messages_published)
+    assert not handled
 
 
 @pytest.mark.asyncio

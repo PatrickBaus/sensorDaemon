@@ -31,6 +31,7 @@ class FakeMqttClient:
         self.args = args
         self.kwargs = kwargs
         self.publish = AsyncMock()
+        self.subscribe = AsyncMock()
 
     async def __aenter__(self):
         """Enter the fake MQTT client context."""

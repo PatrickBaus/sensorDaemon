@@ -17,6 +17,10 @@ last will of the node.
 Details, that change while the node is running, like its load, are published periodically by detail providers to their
 own topic ``nodes/<node_id>/<name>``. The name may contain slashes, e.g. ``statistics/load``. They are not retained,
 because they are of no interest while the node is down.
+
+A client asks all nodes to publish their info, their online state and their devices again by publishing any message to
+``nodes/announce``. Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards, so a
+client subscribed to ``nodes/#`` does not learn about the nodes, that are already running, otherwise.
 """
 
 from __future__ import annotations
@@ -38,6 +42,8 @@ from pydantic import BaseModel
 INFO_TOPIC = "nodes/{node_id}/info"
 ONLINE_TOPIC = "nodes/{node_id}/online"
 DETAIL_TOPIC = "nodes/{node_id}/{name}"
+# Clients publish to this topic to ask the nodes to publish their status and devices again
+ANNOUNCE_TOPIC = "nodes/announce"
 ONLINE = "true"
 OFFLINE = "false"
 # The QoS level of the status messages. The broker must deliver the status at least once.
@@ -363,25 +369,46 @@ class NodeStatus:
                 await client.publish(self.detail_topic(name), payload=payload, qos=STATUS_QOS, retain=False)
             await asyncio.sleep(self.__interval)
 
-    async def _receive_messages(self, client: aiomqtt.Client) -> None:
+    async def _publish_status(self, client: aiomqtt.Client, address: str | None) -> None:
         """
-        Pass the messages received to the message handlers. Iterating the messages raises an MqttError, when the
-        connection is lost, even if nothing is subscribed. The worker then reconnects and publishes that the node is
-        online again, because the broker has published the last will in the meantime.
+        Publish the information about the node and that it is online.
 
         Parameters
         ----------
         client: aiomqtt.Client
             The client connected to the broker
+        address: str or None
+            The local address used to reach the broker
+        """
+        # The information is published first, so that a client that sees the node online can show its name.
+        await client.publish(self.info_topic, payload=self.info_payload(address), qos=STATUS_QOS, retain=True)
+        await client.publish(self.online_topic, payload=ONLINE, qos=STATUS_QOS, retain=True)
+
+    async def _receive_messages(self, client: aiomqtt.Client, address: str | None) -> None:
+        """
+        Publish the status again, when a client asks for it, and pass the other messages received to the message
+        handlers. Iterating the messages raises an MqttError, when the connection is lost. The worker then reconnects
+        and publishes that the node is online again, because the broker has published the last will in the meantime.
+
+        Parameters
+        ----------
+        client: aiomqtt.Client
+            The client connected to the broker
+        address: str or None
+            The local address used to reach the broker
         """
         async for message in client.messages:
+            if message.topic.matches(ANNOUNCE_TOPIC):
+                await self._publish_status(client, address)
+                continue
             for handler in self.__message_handlers:
                 handler(message)
 
     async def run_session(self, client: aiomqtt.Client, address: str | None) -> None:
         """
         Publish the information about the node and that it is online using a connected client, then run the publishers
-        until the connection is lost or the session is cancelled. When cancelled, publish that the node is offline.
+        until the connection is lost or the session is cancelled. The status is published again, whenever a client asks
+        for it via ``nodes/announce``. When cancelled, publish that the node is offline.
 
         Parameters
         ----------
@@ -396,11 +423,10 @@ class NodeStatus:
             If the connection to the broker is lost
         """
         try:
-            # The information is published first, so that a client that sees the node online can show its name.
-            await client.publish(self.info_topic, payload=self.info_payload(address), qos=STATUS_QOS, retain=True)
-            await client.publish(self.online_topic, payload=ONLINE, qos=STATUS_QOS, retain=True)
+            await self._publish_status(client, address)
+            await client.subscribe(ANNOUNCE_TOPIC, qos=STATUS_QOS)
             async with asyncio.TaskGroup() as group:
-                group.create_task(self._receive_messages(client))
+                group.create_task(self._receive_messages(client, address))
                 if self.__details:
                     group.create_task(self._publish_details(client))
                 for publisher in self.__publishers:
