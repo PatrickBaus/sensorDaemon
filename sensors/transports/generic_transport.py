@@ -137,6 +137,14 @@ class GenericTransport:
                     transport.label,
                     describe_exit(exit_code),
                 ),
+                on_error=lambda exc: logging.getLogger(__name__).warning(
+                    "Failed to connect to %s at %s (%s). Retrying in %.0f s. Reason: %s",
+                    transport.name,
+                    transport.uri,
+                    transport.label,
+                    self.reconnect_interval,
+                    describe_exit(exc),
+                ),
             )
         )
         return config_stream
