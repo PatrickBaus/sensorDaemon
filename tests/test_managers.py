@@ -22,6 +22,7 @@ from data_types import DataEvent
 from database.models import HostBaseModel
 from errors import UnknownDriverError
 from node_status import NodeInfo, NodeStatus
+from sensor_registry import sensor_registry
 
 
 class FakeMqttClient:
@@ -729,10 +730,13 @@ async def test_host_manager_streams_the_data_of_the_hosts(monkeypatch):
     try:
         task = asyncio.create_task(managers.HostManager(node_id=None).run())
         assert await asyncio.wait_for(anext(data), timeout=1) == first_host
+        # The host is served by this node
+        assert [host.uuid for host in sensor_registry.hosts] == [first_host]
 
         managers.event_bus.publish(f"nodes/by_uuid/{first_host}/update", None)  # host removed from the database
         managers.event_bus.publish("db_autodiscovery_sensors/add_host", second_host)  # host added to the database
         assert await asyncio.wait_for(anext(data), timeout=1) == second_host
+        assert [host.uuid for host in sensor_registry.hosts] == [second_host]
 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
