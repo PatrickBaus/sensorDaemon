@@ -33,7 +33,7 @@ EVENT_BUS_DATA = "sensor_data/all"
 # A host config without a node id is served by all nodes. The database model uses the nil UUID as the default node id.
 UNASSIGNED_NODE_IDS = (None, UUID(int=0))
 MQTT_DATA_TOPIC = "sensors/{driver}/{uid}/{sid}"
-MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{uid}"
+MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}"
 
 
 # A host with an optional port: Either "[IPv6 address]:port" or "hostname:port". The port is optional.
@@ -486,9 +486,10 @@ class MqttManager:
 class PresenceManager:  # pylint: disable=too-many-instance-attributes
     """
     Publishes the devices discovered by the hosts of this node, e.g. Tinkerforge bricklets, as retained MQTT messages to
-    ``nodes/<node_id>/hosts/<host_uuid>/devices/<uid>``. A device that is gone is removed from the broker by publishing
-    an empty retained message. Every time the connection to the broker is (re)established, all present devices are
-    published again. Changes made while the broker is unreachable are published after reconnecting.
+    ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The device uuid is the id of the sensor config of the
+    device, because its uid can be changed. A device that is gone is removed from the broker by publishing an empty
+    retained message. Every time the connection to the broker is (re)established, all present devices are published
+    again. Changes made while the broker is unreachable are published after reconnecting.
 
     The payload carries ``started`` of the node status. Device messages are only current while the node is online and
     their ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an earlier run.
@@ -510,18 +511,18 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         self.__broker = broker_params
         self.__reconnect_interval = reconnect_interval
         self.__logger = logging.getLogger(__name__)
-        self.__devices: dict[tuple[UUID, int], DeviceFoundEvent] = {}
+        self.__devices: dict[tuple[UUID, UUID], DeviceFoundEvent] = {}
         # The latest message of each topic, that is not published yet. An empty payload removes the device.
         self.__pending: dict[str, str] = {}
         self.__changed = asyncio.Event()
 
     @property
-    def devices(self) -> dict[tuple[UUID, int], DeviceFoundEvent]:
+    def devices(self) -> dict[tuple[UUID, UUID], DeviceFoundEvent]:
         """
         Returns
         -------
-        dict of tuple of (UUID, int) and DeviceFoundEvent
-            The present devices by host uuid and uid
+        dict of tuple of (UUID, UUID) and DeviceFoundEvent
+            The present devices by host uuid and device uuid
         """
         return dict(self.__devices)
 
@@ -535,21 +536,23 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         """
         return dict(self.__pending)
 
-    def device_topic(self, host_uuid: UUID, uid: int) -> str:
+    def device_topic(self, host_uuid: UUID, device_uuid: UUID) -> str:
         """
         Parameters
         ----------
         host_uuid: UUID
             The uuid of the host config, that found the device
-        uid: int
-            The uid of the device
+        device_uuid: UUID
+            The uuid of the device
 
         Returns
         -------
         str
             The MQTT topic of the device
         """
-        return MQTT_DEVICE_TOPIC.format(node_id=self.__node_status.info.node_id, host_uuid=host_uuid, uid=uid)
+        return MQTT_DEVICE_TOPIC.format(
+            node_id=self.__node_status.info.node_id, host_uuid=host_uuid, device_uuid=device_uuid
+        )
 
     def device_payload(self, event: DeviceFoundEvent) -> str:
         """
@@ -571,7 +574,6 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 "device_type": event.device_type,
                 "host_label": event.host_label,
                 "seen_since": event.timestamp,
-                "device_uuid": None if event.device_uuid is None else str(event.device_uuid),
             }
         )
 
@@ -585,13 +587,15 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             The event sent by a transport
         """
         if isinstance(event, DeviceFoundEvent):
-            key = (event.host_uuid, event.uid)
+            key = (event.host_uuid, event.device_uuid)
             if key in self.__devices:
                 return  # The device was enumerated again. Keep the time it was found first.
             self.__devices[key] = event
             self.__pending[self.device_topic(*key)] = self.device_payload(event)
         elif isinstance(event, DeviceLostEvent):
-            for key in [key for key in self.__devices if key[0] == event.host_uuid and event.uid in (None, key[1])]:
+            for key in [
+                key for key in self.__devices if key[0] == event.host_uuid and event.device_uuid in (None, key[1])
+            ]:
                 del self.__devices[key]
                 self.__pending[self.device_topic(*key)] = ""
         else:

@@ -23,7 +23,7 @@ from tinkerforge_async.devices import (
 )
 
 from async_event_bus import event_bus
-from data_types import DataEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
 from errors import ConfigurationError
 from helper_functions import call_safely, context, create_device_function
 from sensor_registry import SensorEntry, sensor_registry
@@ -68,8 +68,12 @@ class TinkerforgeSensor:
         """
         return self.__device
 
-    def __init__(self, device: Device, host: UUID | None = None) -> None:
+    def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device
+        self.__host = host
+        self.__host_label = host_label
+        # The id of the config, under which the device was announced as found by its host. None, if it was not.
+        self.__device_uuid: UUID | None = None
         self._logger = logging.getLogger(__name__)
         self.__topic = f"nodes/tinkerforge/{device.uid}"
         # The sensor is registered as connected while it is enumerated by its host
@@ -85,6 +89,39 @@ class TinkerforgeSensor:
     ) -> None:
         event_bus.unregister(self.__topic + "/status")
         sensor_registry.remove(self.__entry)
+        self._announce(None)
+
+    def _announce(self, config: dict[str, Any] | None) -> None:
+        """
+        Tell the presence publisher via the event bus, that the host found this device or that it is gone. The device is
+        announced by the id of its config, because the uid of a bricklet can be changed. A device without a config is
+        not announced.
+
+        Parameters
+        ----------
+        config: dict or None
+            The config of the device. None, if it has none (anymore).
+        """
+        device_uuid = None if config is None else UUID(str(config["uuid"]))
+        if self.__host is None or device_uuid == self.__device_uuid:
+            return
+        if self.__device_uuid is not None:
+            event_bus.publish(
+                PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.__host, device_uuid=self.__device_uuid)
+            )
+        self.__device_uuid = device_uuid
+        if device_uuid is not None:
+            event_bus.publish(
+                PRESENCE_EVENT_TOPIC,
+                DeviceFoundEvent(
+                    host_uuid=self.__host,
+                    host_label=self.__host_label,
+                    driver=self.driver(),
+                    device_uuid=device_uuid,
+                    uid=self.device.uid,
+                    device_type=getattr(self.device, "DEVICE_DISPLAY_NAME", type(self.device).__name__),
+                ),
+            )
 
     async def __get_sensor_status(self) -> DeviceStatus:
         """
@@ -162,6 +199,7 @@ class TinkerforgeSensor:
                                 sensor.device,
                             )
                         )
+                        | pipe.action(self._announce)
                         | pipe.map(self._create_config)
                         | pipe.action(self.__entry.configure)
                         | pipe.switchmap(

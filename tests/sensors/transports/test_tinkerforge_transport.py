@@ -1,7 +1,6 @@
 """Tests for the transport of Tinkerforge bricks and bricklets."""
 
 import asyncio
-from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -181,46 +180,27 @@ def test_the_factory_creates_the_transport_from_the_host_config():
 
 
 @pytest.mark.asyncio
-async def test_the_devices_found_are_published_on_the_event_bus():
-    """
-    A CONNECTED or AVAILABLE enumeration tells that a device is present, a DISCONNECTED one that it is gone. When the
-    connection to the host is closed, all its devices are gone.
-    """
+async def test_all_devices_of_a_host_are_gone_when_it_disconnects():
+    """When the connection to the host is closed, all its devices are gone."""
     host_uuid = uuid4()
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=host_uuid)
-    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
     collector, events = presence_events()
     await asyncio.sleep(0)
 
-    transport.notify_presence((EnumerationType.CONNECTED, device))
-    transport.notify_presence((EnumerationType.AVAILABLE, device))
-    transport.notify_presence((EnumerationType.DISCONNECTED, device))
     transport.on_disconnect(None)
     await asyncio.sleep(0)
     collector.cancel()
 
-    found = DeviceFoundEvent(
-        host_uuid=host_uuid,
-        host_label="Stack",
-        driver="tinkerforge2",
-        uid=12345,
-        device_type="Temperature Bricklet 2.0",
-        timestamp=events[0].timestamp,
-    )
-    assert events == [
-        found,
-        replace(found, timestamp=events[1].timestamp),
-        DeviceLostEvent(host_uuid=host_uuid, uid=12345),
-        DeviceLostEvent(host_uuid=host_uuid),
-    ]
+    assert events == [DeviceLostEvent(host_uuid=host_uuid)]
 
 
 @pytest.mark.asyncio
 async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerforge_database, monkeypatch):
-    """The transport publishes the devices it enumerates. When the connection is closed, they are all gone."""
+    """The devices with a config are published by their sensors. When the connection is closed, they are all gone."""
     connection = FakeTinkerforgeConnection()
     device = BrickletTemperatureV2(12345, connection)
-    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
+    sensor_uuid = uuid4()
+    tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
     host_uuid = uuid4()
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=host_uuid)
     monkeypatch.setattr(transport, "connect", AsyncMock())
@@ -240,6 +220,17 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
     await asyncio.sleep(0)
     collector.cancel()
 
-    assert [type(event) for event in events] == [DeviceFoundEvent, DeviceLostEvent]
-    assert (events[0].host_uuid, events[0].uid, events[0].driver) == (host_uuid, 12345, "tinkerforge2")
-    assert events[1] == DeviceLostEvent(host_uuid=host_uuid)
+    # The device is announced by the id of its config, not by its uid, because the uid can be changed
+    assert events[0] == DeviceFoundEvent(
+        host_uuid=host_uuid,
+        host_label="Stack",
+        driver="tinkerforge2",
+        device_uuid=sensor_uuid,
+        uid=12345,
+        device_type="Temperature Bricklet 2.0",
+        timestamp=events[0].timestamp,
+    )
+    assert set(events[1:]) == {
+        DeviceLostEvent(host_uuid=host_uuid),
+        DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
+    }

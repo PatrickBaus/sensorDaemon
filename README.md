@@ -136,18 +136,21 @@ node, because the node reads them back from the broker when it starts. To clear 
 retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again.
 
 ### Discovered devices
-Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them by their uid on every
-host of their driver. Each device found is published as a retained message to
-`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<uid>`:
+Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them on every host of their
+driver. Each device found is published as a retained message to
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>`:
 ```json
-{"started": 1700000000.0, "driver": "tinkerforge2", "uid": 125633, "device_type": "Humidity Bricklet 2.0", "host_label": "Lab", "seen_since": 1700000005.2, "device_uuid": null}
+{"started": 1700000000.0, "driver": "tinkerforge2", "uid": 125633, "device_type": "Humidity Bricklet 2.0", "host_label": "Lab", "seen_since": 1700000005.2}
 ```
-* `<host_uuid>` is the id of the host config in the database and `<uid>` the uid of the device in decimal, as it is
-  stored in the sensor configs. The uid of a LabNode is its serial number. `device_uuid` is the uuid of a LabNode, which
-  is the id of its sensor config, and `null` for Tinkerforge devices.
-* `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated again.
-* When the device is disconnected, or the connection to its host is closed for any reason, the message is deleted by
-  publishing an empty retained message.
+* `<host_uuid>` is the id of the host config in the database and `<device_uuid>` the id of the sensor config of the
+  device. The uid is not used to identify a device, because it can be changed in the device. A LabNode uses its own
+  uuid as the id of its sensor config. A Tinkerforge bricklet is published once its sensor config is found by its uid.
+  Bricklets without a sensor config are not published.
+* `uid` is informational only: the uid of a Tinkerforge bricklet in decimal or the serial number of a LabNode.
+* `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
+  again.
+* When the device is disconnected, its sensor config is removed, or the connection to its host is closed for any reason,
+  the message is deleted by publishing an empty retained message.
 * `started` is the start of the node, see `nodes/<NODE_ID>/info`. A node that crashed cannot delete its devices.
   A device is only current, while the node is online and the `started` of the device equals the `started` of the info.
 

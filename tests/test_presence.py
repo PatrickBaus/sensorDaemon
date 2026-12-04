@@ -19,7 +19,6 @@ from node_status import NodeInfo, NodeStatus
 NODE_ID = UUID("12345678-1234-5678-1234-567812345678")
 HOST = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 OTHER_HOST = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-LABNODE = UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
 
 
 class RecordingClient:
@@ -101,10 +100,15 @@ def node_status(node_id=NODE_ID):
     return NodeStatus(NodeInfo(node_id=node_id, name="Lab 1", hostname="lab1-pi", address=None, version="5.1.0"))
 
 
+def dev(number):
+    """The uuid of a device"""
+    return UUID(int=number)
+
+
 def found(uid=12345, host=HOST, **kwargs):
-    """A DeviceFoundEvent"""
+    """A DeviceFoundEvent of a device, whose uuid is derived from its uid"""
     values = {"host_label": "Stack", "driver": "tinkerforge2", "device_type": "Temperature Bricklet 2.0"} | kwargs
-    return DeviceFoundEvent(host_uuid=host, uid=uid, **values)
+    return DeviceFoundEvent(host_uuid=host, device_uuid=dev(uid), uid=uid, **values)
 
 
 async def wait_until(condition, timeout=1.0):
@@ -124,7 +128,7 @@ def test_the_topics_and_payloads(broker_params):
     """The devices are published below the topic of the node, the payload carries the start of the node."""
     status = node_status()
     manager = managers.PresenceManager(status, broker_params)
-    assert manager.device_topic(HOST, 12345) == f"nodes/{NODE_ID}/hosts/{HOST}/devices/12345"
+    assert manager.device_topic(HOST, dev(12345)) == f"nodes/{NODE_ID}/hosts/{HOST}/devices/{dev(12345)}"
     event = found()
     assert json.loads(manager.device_payload(event)) == {
         "started": status.started,
@@ -133,22 +137,19 @@ def test_the_topics_and_payloads(broker_params):
         "device_type": "Temperature Bricklet 2.0",
         "host_label": "Stack",
         "seen_since": event.timestamp,
-        "device_uuid": None,
     }
-    labnode = found(uid=7, driver="labnode", device_type="PidController", device_uuid=LABNODE)
-    assert json.loads(manager.device_payload(labnode))["device_uuid"] == str(LABNODE)
 
 
 def test_a_node_without_an_id(broker_params):
     """A node without an id publishes its devices with the zero uuid, but connects with a random client id."""
     manager = managers.PresenceManager(node_status(UUID(int=0)), broker_params)
-    assert manager.device_topic(HOST, 1) == f"nodes/00000000-0000-0000-0000-000000000000/hosts/{HOST}/devices/1"
+    assert manager.device_topic(HOST, dev(1)) == f"nodes/{UUID(int=0)}/hosts/{HOST}/devices/{dev(1)}"
     assert manager._PresenceManager__client_id.startswith("no-node-id-")
     assert managers.mqtt_client_id(NODE_ID) == str(NODE_ID)
 
 
 def test_the_registry(broker_params, caplog):
-    """Found devices are registered once, lost devices are removed, per uid or for the whole host."""
+    """Found devices are registered once, lost devices are removed, per device or for the whole host."""
     manager = managers.PresenceManager(node_status(), broker_params)
     first = found()
     manager.handle_event(first)
@@ -156,18 +157,18 @@ def test_the_registry(broker_params, caplog):
     manager.handle_event(found(uid=2))
     manager.handle_event(found(uid=3, host=OTHER_HOST))
     assert manager.devices == {
-        (HOST, 12345): first,
-        (HOST, 2): manager.devices[(HOST, 2)],
-        (OTHER_HOST, 3): manager.devices[(OTHER_HOST, 3)],
+        (HOST, dev(12345)): first,
+        (HOST, dev(2)): manager.devices[(HOST, dev(2))],
+        (OTHER_HOST, dev(3)): manager.devices[(OTHER_HOST, dev(3))],
     }
-    assert manager.pending[manager.device_topic(HOST, 12345)] == manager.device_payload(first)
+    assert manager.pending[manager.device_topic(HOST, dev(12345))] == manager.device_payload(first)
 
-    manager.handle_event(DeviceLostEvent(host_uuid=HOST, uid=2))
-    assert set(manager.devices) == {(HOST, 12345), (OTHER_HOST, 3)}
-    assert manager.pending[manager.device_topic(HOST, 2)] == ""
+    manager.handle_event(DeviceLostEvent(host_uuid=HOST, device_uuid=dev(2)))
+    assert set(manager.devices) == {(HOST, dev(12345)), (OTHER_HOST, dev(3))}
+    assert manager.pending[manager.device_topic(HOST, dev(2))] == ""
     manager.handle_event(DeviceLostEvent(host_uuid=HOST))
-    assert set(manager.devices) == {(OTHER_HOST, 3)}
-    assert manager.pending[manager.device_topic(HOST, 12345)] == ""
+    assert set(manager.devices) == {(OTHER_HOST, dev(3))}
+    assert manager.pending[manager.device_topic(HOST, dev(12345))] == ""
 
     with caplog.at_level(logging.ERROR):
         manager.handle_event("garbage")
@@ -182,7 +183,7 @@ async def test_devices_are_published_and_removed(broker_params, broker):
     await asyncio.sleep(0)  # Subscribe to the event bus
     event_bus.publish(PRESENCE_EVENT_TOPIC, found())
     event_bus.publish(PRESENCE_EVENT_TOPIC, found(uid=2))
-    topic = manager.device_topic(HOST, 12345)
+    topic = manager.device_topic(HOST, dev(12345))
     await wait_until(lambda: len(broker.retained) == 2 and not manager.pending)
     client = broker.clients[0]
     assert client.kwargs["identifier"] == f"Labkraken-{NODE_ID}_presence"
@@ -192,9 +193,9 @@ async def test_devices_are_published_and_removed(broker_params, broker):
         1883,
         "user",
     )
-    assert client.published[0] == (topic, manager.device_payload(manager.devices[(HOST, 12345)]), 1, True)
+    assert client.published[0] == (topic, manager.device_payload(manager.devices[(HOST, dev(12345))]), 1, True)
 
-    event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=HOST, uid=12345))
+    event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=HOST, device_uuid=dev(12345)))
     await wait_until(lambda: topic not in broker.retained)
     assert client.published[-1] == (topic, None, 1, True)
     await stop(task)
@@ -205,7 +206,7 @@ async def test_changes_while_publishing(broker_params, broker):
     """A change of a topic while its previous message is being published is published afterwards."""
     manager = managers.PresenceManager(node_status(), broker_params)
     manager.handle_event(found())
-    topic = manager.device_topic(HOST, 12345)
+    topic = manager.device_topic(HOST, dev(12345))
     publish = RecordingClient.publish
 
     async def publish_and_remove(self, *args, **kwargs):
@@ -232,7 +233,9 @@ async def test_reconnect_republishes_everything(broker_params, broker, caplog):
     broker.fail_after = [None, None, None, 2]  # The first connection fails after two messages
     manager.handle_event(found(uid=1))
     manager.handle_event(found(uid=2))
-    manager.handle_event(DeviceLostEvent(host_uuid=HOST, uid=2))  # Lost while disconnected: removed on the broker
+    manager.handle_event(
+        DeviceLostEvent(host_uuid=HOST, device_uuid=dev(2))
+    )  # Lost while disconnected: removed on the broker
     with caplog.at_level(logging.INFO):
         task = asyncio.create_task(manager._publisher())
         await wait_until(lambda: len(broker.clients) == 4 and not manager.pending)
@@ -272,7 +275,7 @@ async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
         await wait_until(lambda: len(broker.clients) == 3 and len(broker.clients[2].published) == 1)
         await stop(task)
     assert [client.published for client in broker.clients] == [
-        [(manager.device_topic(HOST, 1), manager.device_payload(manager.devices[(HOST, 1)]), 1, True)]
+        [(manager.device_topic(HOST, dev(1)), manager.device_payload(manager.devices[(HOST, dev(1))]), 1, True)]
     ] * 3
     assert "Error 7 of MQTT broker" in caplog.text
 

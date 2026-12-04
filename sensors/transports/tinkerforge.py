@@ -17,7 +17,7 @@ from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
 from sensors.drivers.tinkerforge import TinkerforgeSensor
 
@@ -92,30 +92,6 @@ class TinkerforgeTransport(IPConnectionAsync):
         self.__uuid = uuid
         self.__reconnect_interval = 1 if reconnect_interval is None else reconnect_interval
 
-    def notify_presence(self, enumeration: tuple[EnumerationType, Device]) -> None:
-        """
-        Tell the presence publisher via the event bus, that a device was found on this host or that it is gone.
-        A CONNECTED or AVAILABLE enumeration means the device is present, a DISCONNECTED one that it is gone.
-
-        Parameters
-        ----------
-        enumeration: tuple of EnumerationType and Device
-            The enumeration received from the host
-        """
-        enumeration_type, device = enumeration
-        event: DeviceFoundEvent | DeviceLostEvent
-        if enumeration_type is EnumerationType.DISCONNECTED:
-            event = DeviceLostEvent(host_uuid=self.uuid, uid=device.uid)
-        else:
-            event = DeviceFoundEvent(
-                host_uuid=self.uuid,
-                host_label=self.label or "",
-                driver=self.driver(),
-                uid=device.uid,
-                device_type=getattr(device, "DEVICE_DISPLAY_NAME", type(device).__name__),
-            )
-        event_bus.publish(PRESENCE_EVENT_TOPIC, event)
-
     def on_disconnect(self, exit_code: Exception | None) -> None:
         """
         Called when the connection to the host is closed for whatever reason. All devices of this host are gone.
@@ -152,6 +128,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         device_queues: dict[int, asyncio.Queue[Device]],
         enumeration: tuple[EnumerationType, Device],
         host: UUID | None = None,
+        host_label: str = "",
     ) -> Stream[Any] | None:
         """
         Route an enumeration to the sensor of the device. There is only one sensor per uid. The first enumeration of a
@@ -167,6 +144,8 @@ class TinkerforgeTransport(IPConnectionAsync):
             The enumeration received from the host
         host: UUID or None
             The id of the transport, that the device is connected to
+        host_label: str
+            The label of the transport
 
         Returns
         -------
@@ -195,7 +174,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         # unlike flatmap(), which would run the old and the new sensor in parallel. Two sensors of the same uid would
         # then try to register the same event bus topics.
         return stream.iterate(IterableQueue(queue)) | pipe.switchmap(
-            lambda new_device: TinkerforgeSensor(new_device, host=host).stream_data()
+            lambda new_device: TinkerforgeSensor(new_device, host=host, host_label=host_label).stream_data()
         )
 
     @staticmethod
@@ -209,11 +188,12 @@ class TinkerforgeTransport(IPConnectionAsync):
                 Stream[Stream[DataEvent]],
                 stream.iterate(transport.read_enumeration())
                 | pipe.action(transport.notify_device)  # Notify clients to shut down if necessary
-                | pipe.action(transport.notify_presence)  # Publish, which devices are found on this host
                 # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
                 # that keeps the device queues of this connection between the enumerations. They are discarded when
                 # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
-                | pipe.map(partial(transport.route_enumeration, {}, host=transport.uuid))
+                | pipe.map(
+                    partial(transport.route_enumeration, {}, host=transport.uuid, host_label=transport.label or "")
+                )
                 | pipe.filter(lambda sensor_stream: sensor_stream is not None),
             )
             | pipe.flatten(),
