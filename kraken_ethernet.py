@@ -143,7 +143,7 @@ class Kraken:
             address=config("NODE_ADDRESS", default=None, cast=lambda value: value or None),
             version=__version__,
         )
-        return NodeStatus(info, interval=config("NODE_STATUS_INTERVAL", default=10, cast=float))
+        return NodeStatus(info)
 
     async def run(self) -> int:  # pylint: disable=too-many-locals
         """
@@ -184,7 +184,7 @@ class Kraken:
             self.__logger.warning("The status of this node is not published, because it has no node id.")
         else:
             self.__logger.info(
-                "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.topic
+                "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.info_topic
             )
         mqtt_manager = MqttManager(node_id=node_id, broker_params=mqtt_params, node_status=node_status)
         database_manager = DatabaseManager(**database_params)

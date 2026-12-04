@@ -203,6 +203,8 @@ class MqttManager:
             return exc.rc.value if isinstance(exc.rc, ReasonCode) else exc.rc
         if isinstance(exc, ConnectionRefusedError):
             return 111  # Connection refused is code 111
+        if isinstance(exc, aiomqtt.MqttError) and str(exc) == "Disconnected during message iteration":
+            return 7  # The connection was lost while waiting for messages, like MQTT_ERR_CONN_LOST
         if isinstance(exc, aiomqtt.MqttError):
             error = re.search(r"\[Errno ([+-]?\d+)]", str(exc))
             return int(error.group(1)) if error is not None else str(exc)
@@ -389,7 +391,7 @@ class MqttManager:
                     identifier=f"Labkraken-{self.__client_id}_status",
                     hostname=host[0],
                     port=host[1],
-                    will=node_status.last_will(address),
+                    will=node_status.last_will(),
                     **self.__broker.model_dump(exclude={"hosts"}),
                 ) as mqtt_client:
                     self.__logger.info(

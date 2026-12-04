@@ -197,7 +197,7 @@ def test_the_status_of_a_node_without_an_id():
 
 def test_the_status_of_a_node_defaults_to_its_hostname(environment):
     """Without a name, the node is named after its hostname. The address is detected when connecting to the broker."""
-    for name in ("NODE_NAME", "NODE_HOSTNAME", "NODE_ADDRESS", "NODE_STATUS_INTERVAL"):
+    for name in ("NODE_NAME", "NODE_HOSTNAME", "NODE_ADDRESS"):
         environment.delenv(name, raising=False)
     environment.setattr(kraken_ethernet.socket, "gethostname", lambda: "lab1-pi")
     node_id = UUID("12345678-1234-5678-1234-567812345678")
@@ -218,7 +218,6 @@ def test_the_status_of_a_node_is_configured_by_the_environment(environment):
     environment.setenv("NODE_NAME", "Lab 1")
     environment.setenv("NODE_HOSTNAME", "lab1-pi")
     environment.setenv("NODE_ADDRESS", "")  # empty means detect it
-    environment.setenv("NODE_STATUS_INTERVAL", "30")
 
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
 

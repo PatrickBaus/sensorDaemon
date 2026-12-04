@@ -39,6 +39,16 @@ class FakeMqttClient:
         """Leave the fake MQTT client context."""
         return None
 
+    @property
+    def messages(self):
+        """No messages are received, until the connection is closed."""
+
+        async def iterate():
+            await asyncio.Event().wait()
+            yield  # pylint: disable=unreachable  # This is an async generator
+
+        return iterate()
+
 
 @pytest.fixture
 def broker_params():
@@ -730,7 +740,7 @@ class TestMqttStatusWorker:
 
     @staticmethod
     def node_status():
-        """The status of a node, that publishes every 10 ms."""
+        """The status of a node."""
         info = NodeInfo(
             node_id=UUID("a4777632-3de5-4682-a0a7-3f86d879c74d"),
             name="Lab 1",
@@ -738,7 +748,7 @@ class TestMqttStatusWorker:
             address=None,
             version="5.1.0",
         )
-        return NodeStatus(info, interval=0.01)
+        return NodeStatus(info)
 
     @pytest.mark.asyncio
     async def test_the_status_is_published_after_reconnecting(self, broker_params, monkeypatch, caplog):
@@ -748,6 +758,7 @@ class TestMqttStatusWorker:
             [
                 aiomqtt.MqttCodeError(ReasonCode(PacketTypes.CONNACK, identifier=134)),  # bad credentials
                 RuntimeError("bug"),
+                aiomqtt.MqttError("Disconnected during message iteration"),  # the connection was lost
                 working_connection,
             ]
         )
@@ -767,7 +778,7 @@ class TestMqttStatusWorker:
         with caplog.at_level("INFO"):
             task = asyncio.create_task(manager.status_worker(self.node_status(), reconnect_interval=0))
             for _ in range(100):
-                if working_connection.publish.await_count:
+                if working_connection.publish.await_count >= 2:  # the info and that the node is online
                     break
                 await asyncio.sleep(0.01)
             task.cancel()
@@ -776,18 +787,21 @@ class TestMqttStatusWorker:
 
         assert "Invalid username or password" in caplog.text
         assert "Error while publishing the node status to MQTT broker" in caplog.text
+        assert "The connection to MQTT broker (broker.example:1883) was lost" in caplog.text
         assert "Publishing the status of node 'Lab 1'" in caplog.text
         assert connections[-1]["identifier"].endswith("_status")
         will = connections[-1]["will"]
-        assert will.topic == "kraken/a4777632-3de5-4682-a0a7-3f86d879c74d/status" and will.retain
-        topic, payload = (
-            working_connection.publish.await_args_list[0].args[0],
-            working_connection.publish.await_args_list[0].kwargs["payload"],
+        assert (will.topic, will.payload, will.retain) == (
+            "nodes/a4777632-3de5-4682-a0a7-3f86d879c74d/online",
+            "false",
+            True,
         )
-        assert topic == "kraken/a4777632-3de5-4682-a0a7-3f86d879c74d/status"
-        assert '"address": "192.168.1.23"' in payload and '"online": true' in payload
+        published = [(call.args[0], call.kwargs["payload"]) for call in working_connection.publish.await_args_list]
+        assert published[0][0] == "nodes/a4777632-3de5-4682-a0a7-3f86d879c74d/info"
+        assert '"address": "192.168.1.23"' in published[0][1]
+        assert published[1] == ("nodes/a4777632-3de5-4682-a0a7-3f86d879c74d/online", "true")
         # The node said goodbye
-        assert '"online": false' in working_connection.publish.await_args_list[-1].kwargs["payload"]
+        assert published[-1] == ("nodes/a4777632-3de5-4682-a0a7-3f86d879c74d/online", "false")
 
     @pytest.mark.asyncio
     async def test_the_manager_publishes_the_status_of_the_node(self, broker_params, monkeypatch):
@@ -806,7 +820,7 @@ class TestMqttStatusWorker:
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert client.publish.await_args_list[0].args[0] == "kraken/a4777632-3de5-4682-a0a7-3f86d879c74d/status"
+        assert client.publish.await_args_list[0].args[0] == "nodes/a4777632-3de5-4682-a0a7-3f86d879c74d/info"
 
     @pytest.mark.asyncio
     async def test_status_worker_without_brokers_ends(self):
