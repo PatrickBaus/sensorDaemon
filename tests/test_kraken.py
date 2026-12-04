@@ -292,6 +292,8 @@ def test_the_statistics_of_the_datagrams_are_published():
     )
 
     assert log_handler is not None
+    # The logs are published again, when a client asks for the status via nodes/announce
+    assert status._NodeStatus__announce_handlers == (log_handler.republish,)  # pylint: disable=protected-access
     details = status._NodeStatus__details  # pylint: disable=protected-access
     assert set(details) == {"statistics/load", "sensors", "statistics/datagrams"}
     assert details["statistics/datagrams"].__self__ is statistics

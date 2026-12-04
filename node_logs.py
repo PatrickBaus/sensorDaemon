@@ -16,7 +16,8 @@ Each topic holds a JSON list of the last entries, the oldest first::
     ]
 
 ``exception`` is ``null`` if the entry has no exception. The lists survive a restart of the node, because the node reads
-the retained lists from the broker when it connects for the first time.
+the retained lists from the broker when it connects for the first time. The lists are published again, when a client
+asks for it via ``nodes/announce``, see `republish()`.
 """
 
 from __future__ import annotations
@@ -166,6 +167,17 @@ class NodeLogHandler(logging.Handler):
             except RuntimeError:
                 # The event loop is closed, so there is no one left to publish the entry
                 pass
+
+    def republish(self) -> None:
+        """
+        Publish all lists again, e.g. because a client asked for it via ``nodes/announce``. Some brokers, e.g. RabbitMQ,
+        do not deliver retained messages to subscriptions with wildcards, so such a client does not receive the lists
+        otherwise. This must be called from the event loop of the publisher.
+        """
+        with self.lock:  # type: ignore[union-attr]  # The lock is created by the constructor of the Handler
+            self.__changed.update(self.__entries)
+        if self.__wakeup is not None:
+            self.__wakeup.set()
 
     def restore(self, kind: str, payload: bytes | bytearray | str) -> None:
         """
