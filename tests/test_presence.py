@@ -28,8 +28,11 @@ class RecordingClient:
     def __init__(self, broker: "FakeBroker", fail_after: int | None = None, **kwargs) -> None:
         self.broker = broker
         self.kwargs = kwargs
-        self.messages: list[tuple[str, str | None, int, bool]] = []
+        self.published: list[tuple[str, str | None, int, bool]] = []
         self.fail_after = fail_after
+        self.lost = asyncio.Event()  # Set to drop the connection while idle
+        self.lost_error: Exception | None = aiomqtt.MqttError("Disconnected during message iteration")
+        self.incoming: list[str] = []  # Messages delivered before the connection is lost
 
     async def __aenter__(self):
         if self.broker.connect_errors:
@@ -39,12 +42,25 @@ class RecordingClient:
     async def __aexit__(self, *_exc_info):
         return None
 
+    @property
+    def messages(self):
+        """The incoming messages. Iterating them raises lost_error (or ends, if it is None) after lost is set."""
+
+        async def iterate():
+            await self.lost.wait()
+            for message in self.incoming:
+                yield message
+            if self.lost_error is not None:
+                raise self.lost_error
+
+        return iterate()
+
     async def publish(self, topic, payload=None, qos=0, retain=False):
         """Record the message and store it as retained message of the broker"""
-        if self.fail_after is not None and len(self.messages) >= self.fail_after:
+        if self.fail_after is not None and len(self.published) >= self.fail_after:
             raise aiomqtt.MqttError("[Errno 7] The connection was lost")
         await asyncio.sleep(0)  # Let other tasks run while publishing
-        self.messages.append((topic, payload, qos, retain))
+        self.published.append((topic, payload, qos, retain))
         if payload is None:
             self.broker.retained.pop(topic, None)
         else:
@@ -176,11 +192,11 @@ async def test_devices_are_published_and_removed(broker_params, broker):
         1883,
         "user",
     )
-    assert client.messages[0] == (topic, manager.device_payload(manager.devices[(HOST, 12345)]), 1, True)
+    assert client.published[0] == (topic, manager.device_payload(manager.devices[(HOST, 12345)]), 1, True)
 
     event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=HOST, uid=12345))
     await wait_until(lambda: topic not in broker.retained)
-    assert client.messages[-1] == (topic, None, 1, True)
+    assert client.published[-1] == (topic, None, 1, True)
     await stop(task)
 
 
@@ -194,17 +210,17 @@ async def test_changes_while_publishing(broker_params, broker):
 
     async def publish_and_remove(self, *args, **kwargs):
         await publish(self, *args, **kwargs)
-        if len(self.messages) == 1:
+        if len(self.published) == 1:
             manager.handle_event(DeviceLostEvent(host_uuid=HOST))
 
     RecordingClient.publish = publish_and_remove
     try:
         task = asyncio.create_task(manager._publisher())
-        await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].messages) == 2)
+        await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 2)
         await stop(task)
     finally:
         RecordingClient.publish = publish
-    assert [payload is None for _, payload, _, _ in broker.clients[0].messages] == [False, True]
+    assert [payload is None for _, payload, _, _ in broker.clients[0].published] == [False, True]
     assert topic not in broker.retained
 
 
@@ -228,13 +244,37 @@ async def test_reconnect_republishes_everything(broker_params, broker, caplog):
 
     hosts = [(client.kwargs["hostname"], client.kwargs["port"]) for client in broker.clients]
     assert hosts == [("broker.example", 1883), ("other.example", 1884)] * 2 + [("broker.example", 1883)]
-    assert [message[0][-1:] for message in broker.clients[3].messages] == ["1", "2"]
+    assert [message[0][-1:] for message in broker.clients[3].published] == ["1", "2"]
     # The unpublished devices first, then the present devices again
-    assert [message[0][-1:] for message in broker.clients[4].messages] == ["3", "4", "1"]
+    assert [message[0][-1:] for message in broker.clients[4].published] == ["3", "4", "1"]
     assert sorted(topic[-1:] for topic in broker.retained) == ["1", "3", "4"]
     assert caplog.text.count("Error 111 of MQTT broker") == 1  # Repeated errors are logged once
     assert "Error while publishing the devices" in caplog.text  # Unknown errors are logged with a traceback
     assert "Error 7 of MQTT broker (other.example:1884)" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
+    """A connection lost without anything to publish is noticed, and all present devices are published again."""
+    manager = managers.PresenceManager(node_status(), broker_params, reconnect_interval=0.001)
+    manager.handle_event(found(uid=1))
+    with caplog.at_level(logging.INFO):
+        task = asyncio.create_task(manager._publisher())
+        await wait_until(lambda: len(broker.clients) == 1 and not manager.pending)
+        # The broker restarted without persistence: the retained messages are gone and the connection drops.
+        broker.retained.clear()
+        broker.clients[0].incoming.append("ignored")
+        broker.clients[0].lost.set()
+        await wait_until(lambda: len(broker.clients) == 2 and broker.retained)
+        # The message iteration ends without an error: the connection is treated as lost all the same
+        broker.clients[1].lost_error = None
+        broker.clients[1].lost.set()
+        await wait_until(lambda: len(broker.clients) == 3 and len(broker.clients[2].published) == 1)
+        await stop(task)
+    assert [client.published for client in broker.clients] == [
+        [(manager.device_topic(HOST, 1), manager.device_payload(manager.devices[(HOST, 1)]), 1, True)]
+    ] * 3
+    assert "Error 7 of MQTT broker" in caplog.text
 
 
 @pytest.mark.asyncio

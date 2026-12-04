@@ -483,7 +483,7 @@ class MqttManager:
             await asyncio.gather(*tasks)
 
 
-class PresenceManager:
+class PresenceManager:  # pylint: disable=too-many-instance-attributes
     """
     Publishes the devices discovered by the hosts of this node, e.g. Tinkerforge bricklets, as retained MQTT messages to
     ``nodes/<node_id>/hosts/<host_uuid>/devices/<uid>``. A device that is gone is removed from the broker by publishing
@@ -599,18 +599,38 @@ class PresenceManager:
             return
         self.__changed.set()
 
+    @staticmethod
+    async def _watch_connection(mqtt_client: aiomqtt.Client) -> None:
+        """Return or raise, when the connection is lost."""
+        # Nothing is subscribed, but iterating the messages raises an MqttError, when the connection is lost.
+        async for _ in mqtt_client.messages:
+            pass
+
     async def _session(self, mqtt_client: aiomqtt.Client) -> None:
         """Publish all present devices, then every change, until the connection fails."""
         for key, event in self.__devices.items():
             self.__pending[self.device_topic(*key)] = self.device_payload(event)
-        while "connected":
-            self.__changed.clear()
-            while self.__pending:
-                topic, payload = next(iter(self.__pending.items()))
-                await mqtt_client.publish(topic, payload=payload or None, qos=1, retain=True)
-                if self.__pending.get(topic) == payload:  # Unless it was changed while publishing
-                    del self.__pending[topic]
-            await self.__changed.wait()
+        # Watch the connection while waiting for changes. Otherwise, a lost connection would only be noticed by the
+        # next publish and the devices would not be published again after a broker restart without persistence.
+        watcher = asyncio.create_task(self._watch_connection(mqtt_client))
+        try:
+            while "connected":
+                self.__changed.clear()
+                while self.__pending:
+                    topic, payload = next(iter(self.__pending.items()))
+                    await mqtt_client.publish(topic, payload=payload or None, qos=1, retain=True)
+                    if self.__pending.get(topic) == payload:  # Unless it was changed while publishing
+                        del self.__pending[topic]
+                changed = asyncio.create_task(self.__changed.wait())
+                try:
+                    await asyncio.wait((changed, watcher), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    changed.cancel()
+                if watcher.done():
+                    watcher.result()  # Raises the error of the lost connection
+                    raise aiomqtt.MqttError("Disconnected during message iteration")
+        finally:
+            watcher.cancel()
 
     async def _publisher(self) -> None:
         """Connect to the brokers in turn and publish the devices. Reconnect, if the connection fails."""
