@@ -77,8 +77,6 @@ jobs:
         git ls-files -z '*.py' | xargs -0 pylint --reports n --generated-members='pipe.*'
 
     - name: Run MyPy
-      # Non-blocking until the existing type errors are fixed. Remove continue-on-error then.
-      continue-on-error: true
       run: |
         mypy --ignore-missing-imports .
 
