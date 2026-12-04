@@ -17,6 +17,7 @@ import asyncio
 import socket
 import time
 from contextlib import suppress
+from typing import Any, Callable, Coroutine, Iterable
 from uuid import UUID
 
 import aiomqtt
@@ -31,6 +32,12 @@ OFFLINE = "false"
 STATUS_QOS = 1
 # The time in seconds to wait for the broker to acknowledge the offline status during a shutdown
 OFFLINE_TIMEOUT = 2.0
+
+# A publisher runs while the node is connected to the broker. It publishes to its own topics using the client given,
+# until it is cancelled.
+Publisher = Callable[[aiomqtt.Client], Coroutine[Any, Any, None]]
+# A message handler is called with every message received, e.g. for the topics a publisher has subscribed to.
+MessageHandler = Callable[[aiomqtt.Message], None]
 
 
 class NodeInfo(BaseModel):
@@ -93,11 +100,19 @@ class NodeStatus:
     ----------
     info: NodeInfo
         The static information about this node
+    publishers: Iterable of Publisher
+        Coroutine functions that publish to their own topics while the node is connected to the broker
+    message_handlers: Iterable of MessageHandler
+        Functions that are called with every message received from the broker
     """
 
-    def __init__(self, info: NodeInfo) -> None:
+    def __init__(
+        self, info: NodeInfo, publishers: Iterable[Publisher] = (), message_handlers: Iterable[MessageHandler] = ()
+    ) -> None:
         self.__info = info
         self.__started = time.time()
+        self.__publishers = tuple(publishers)
+        self.__message_handlers = tuple(message_handlers)
 
     @property
     def info(self) -> NodeInfo:
@@ -178,10 +193,25 @@ class NodeStatus:
             async with asyncio.timeout(OFFLINE_TIMEOUT):
                 await client.publish(self.online_topic, payload=OFFLINE, qos=STATUS_QOS, retain=True)
 
+    async def _receive_messages(self, client: aiomqtt.Client) -> None:
+        """
+        Pass the messages received to the message handlers. Iterating the messages raises an MqttError, when the
+        connection is lost, even if nothing is subscribed. The worker then reconnects and publishes that the node is
+        online again, because the broker has published the last will in the meantime.
+
+        Parameters
+        ----------
+        client: aiomqtt.Client
+            The client connected to the broker
+        """
+        async for message in client.messages:
+            for handler in self.__message_handlers:
+                handler(message)
+
     async def run_session(self, client: aiomqtt.Client, address: str | None) -> None:
         """
-        Publish the information about the node and that it is online using a connected client. Then wait until the
-        connection is lost or the session is cancelled. When cancelled, publish that the node is offline.
+        Publish the information about the node and that it is online using a connected client, then run the publishers
+        until the connection is lost or the session is cancelled. When cancelled, publish that the node is offline.
 
         Parameters
         ----------
@@ -199,11 +229,13 @@ class NodeStatus:
             # The information is published first, so that a client that sees the node online can show its name.
             await client.publish(self.info_topic, payload=self.info_payload(address), qos=STATUS_QOS, retain=True)
             await client.publish(self.online_topic, payload=ONLINE, qos=STATUS_QOS, retain=True)
-            # Nothing is subscribed, but iterating the messages raises an MqttError, when the connection is lost. The
-            # worker then reconnects and publishes that the node is online again, because the broker has published the
-            # last will in the meantime.
-            async for _ in client.messages:
-                pass
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self._receive_messages(client))
+                for publisher in self.__publishers:
+                    group.create_task(publisher(client))
         except asyncio.CancelledError:
             await self._publish_offline(client)
             raise
+        except ExceptionGroup as errors:
+            # Raise the first error only, so that connection errors are handled like those of the other MQTT workers.
+            raise errors.exceptions[0] from None

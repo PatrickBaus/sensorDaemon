@@ -30,13 +30,15 @@ import sys
 
 # noinspection PyPackageRequirements
 import uuid
+from typing import Iterable
 from uuid import UUID
 
 from decouple import UndefinedValueError, config
 
 from _version import __version__
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
-from node_status import NodeInfo, NodeStatus
+from node_logs import NOT_PUBLISHED, NodeLogHandler
+from node_status import MessageHandler, NodeInfo, NodeStatus, Publisher
 
 
 def load_secret(name: str, *args, **kwargs) -> str:
@@ -119,7 +121,9 @@ class Kraken:
         )
 
     @staticmethod
-    def load_node_status(node_id: UUID | None) -> NodeStatus | None:
+    def load_node_status(
+        node_id: UUID | None, publishers: Iterable[Publisher] = (), message_handlers: Iterable[MessageHandler] = ()
+    ) -> NodeStatus | None:
         """
         Loads the details of this node, that are published as its status, from env variables.
 
@@ -127,6 +131,10 @@ class Kraken:
         ----------
         node_id: UUID or None
             The id of this node
+        publishers: Iterable of Publisher
+            Publishers that run while the node is connected, e.g. to publish the logs of the node
+        message_handlers: Iterable of MessageHandler
+            Functions that are called with every message received by the status connection
 
         Returns
         -------
@@ -143,7 +151,34 @@ class Kraken:
             address=config("NODE_ADDRESS", default=None, cast=lambda value: value or None),
             version=__version__,
         )
-        return NodeStatus(info)
+        return NodeStatus(info, publishers=publishers, message_handlers=message_handlers)
+
+    def _create_node_status(self, node_id: UUID | None) -> tuple[NodeStatus | None, NodeLogHandler | None]:
+        """
+        Create the status of this node and the log handler, that publishes its last warnings and errors along with it.
+
+        Parameters
+        ----------
+        node_id: UUID or None
+            The id of this node
+
+        Returns
+        -------
+        tuple of NodeStatus and NodeLogHandler
+            The status and the log handler. Both are None if the node has no id.
+        """
+        if node_id is None:
+            self.__logger.warning("The status of this node is not published, because it has no node id.")
+            return None, None
+        log_handler = NodeLogHandler(node_id)
+        node_status = self.load_node_status(
+            node_id, publishers=(log_handler.publish,), message_handlers=(log_handler.handle_message,)
+        )
+        assert node_status is not None
+        self.__logger.info(
+            "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.info_topic
+        )
+        return node_status, log_handler
 
     async def run(self) -> int:  # pylint: disable=too-many-locals
         """
@@ -156,9 +191,9 @@ class Kraken:
             The exit code. 0 if Kraken was shut down on request, 1 if a worker stopped unexpectedly.
         """
         exit_code = 0
-        self.__logger.warning("#################################################")
-        self.__logger.warning("Starting Kraken v%s...", __version__)
-        self.__logger.warning("#################################################")
+        self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
+        self.__logger.warning("Starting Kraken v%s...", __version__, extra=NOT_PUBLISHED)
+        self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
 
         # Catch signals and shut down
         signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
@@ -177,18 +212,15 @@ class Kraken:
                 "No node is set. How about setting 'NODE_ID=%s'? I won't use a node id for now.", uuid.uuid4()
             )
         else:
-            self.__logger.warning("This is the node with id: %s.", node_id)
+            self.__logger.warning("This is the node with id: %s.", node_id, extra=NOT_PUBLISHED)
 
-        node_status = self.load_node_status(node_id)
-        if node_status is None:
-            self.__logger.warning("The status of this node is not published, because it has no node id.")
-        else:
-            self.__logger.info(
-                "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.info_topic
-            )
+        node_status, log_handler = self._create_node_status(node_id)
         mqtt_manager = MqttManager(node_id=node_id, broker_params=mqtt_params, node_status=node_status)
         database_manager = DatabaseManager(**database_params)
         host_manager = HostManager(node_id=node_id)
+
+        if log_handler is not None:
+            logging.getLogger().addHandler(log_handler)
 
         tasks = set()
         mqtt_task = asyncio.create_task(mqtt_manager.run(), name="MQTT manager")
@@ -204,7 +236,7 @@ class Kraken:
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 if task is shutdown_event_task:
-                    self.__logger.warning("Received shutdown request. Stopping workers.")
+                    self.__logger.warning("Received shutdown request. Stopping workers.", extra=NOT_PUBLISHED)
                     for pending_task in pending:
                         pending_task.cancel()
                     try:
@@ -218,6 +250,8 @@ class Kraken:
                     self._log_worker_failure(task)
         finally:
             await self.shutdown()
+            if log_handler is not None:
+                logging.getLogger().removeHandler(log_handler)
 
         return exit_code
 
@@ -251,9 +285,9 @@ class Kraken:
         """
         Stops the daemon and gracefully disconnects from all clients.
         """
-        self.__logger.warning("#################################################")
-        self.__logger.warning("Stopping Kraken...")
-        self.__logger.warning("#################################################")
+        self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
+        self.__logger.warning("Stopping Kraken...", extra=NOT_PUBLISHED)
+        self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
 
         # We should never have to do anything here, because if the __shutdown_event is set, the main loop shuts down and
         # cleans up.
