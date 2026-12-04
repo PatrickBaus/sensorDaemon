@@ -231,19 +231,39 @@ async def test_a_broker_that_does_not_answer_does_not_block_the_shutdown(info, m
 
 
 @pytest.mark.asyncio
-async def test_messages_received_during_a_session_are_ignored(info):
-    """Nothing is subscribed, so any message received is ignored. The session ends with the iteration."""
+async def test_messages_received_during_a_session_are_passed_to_the_handlers(info):
+    """The messages received are passed to the message handlers. The session ends with the iteration."""
+    received = object()
 
     class ClientWithMessages(FakeClient):
-        """Receives an unexpected message, then the iteration ends."""
+        """Receives a message, then the iteration ends."""
 
         @property
         def messages(self):
             async def iterate():
-                yield object()
+                yield received
 
             return iterate()
 
     client = ClientWithMessages()
-    await asyncio.wait_for(NodeStatus(info).run_session(client, None), timeout=1)
+    handled = []
+    await asyncio.wait_for(NodeStatus(info, message_handlers=[handled.append]).run_session(client, None), timeout=1)
+    assert handled == [received]
     assert [topic for topic, _, _, _ in client.messages_published] == [INFO_TOPIC, ONLINE_TOPIC]
+
+
+@pytest.mark.asyncio
+async def test_the_publishers_run_while_the_node_is_connected(info):
+    """The publishers run while connected. If one fails, e.g. because the connection is lost, the session ends."""
+    client = FakeClient()
+    started = asyncio.Event()
+
+    async def publisher(publisher_client):
+        assert publisher_client is client
+        started.set()
+        raise aiomqtt.MqttError("Disconnected during message iteration")
+
+    status = NodeStatus(info, publishers=[publisher])
+    with pytest.raises(aiomqtt.MqttError, match="Disconnected"):
+        await asyncio.wait_for(status.run_session(client, None), timeout=1)
+    assert started.is_set()

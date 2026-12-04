@@ -72,6 +72,24 @@ services:
       - NODE_HOSTNAME=lab1-pi
 ```
 
+### Logs
+The last 5 errors and the last 5 warnings of a node are published as retained JSON lists to
+`nodes/<NODE_ID>/logs/errors` and `nodes/<NODE_ID>/logs/warnings`, the oldest entry first:
+```json
+[
+  {
+    "timestamp": 1700000000.0,
+    "level": "ERROR",
+    "logger": "managers",
+    "message": "Unexpected error while streaming data from Lab DMM. Restarting the transport.",
+    "exception": "Traceback (most recent call last): ..."
+  }
+]
+```
+`exception` is `null` if there is none. Long messages and tracebacks are shortened. The lists survive a restart of the
+node, because the node reads them back from the broker when it starts. To clear a list, stop the node, delete the
+retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again.
+
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.
 
