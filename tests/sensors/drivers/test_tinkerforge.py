@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from aiostream import pipe, streamcontext
+from aiostream import pipe, stream, streamcontext
 from tinkerforge_async.bricklet_io4_v2 import BrickletIO4V2
 from tinkerforge_async.bricklet_isolator import BrickletIsolator
 from tinkerforge_async.bricklet_ptc import BrickletPtc
@@ -380,3 +380,58 @@ def test_a_bricklet_without_a_host_is_not_announced():
     finally:
         event_bus.publish = original
     published.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_database, caplog):
+    """
+    A bricklet in bootloader mode, e.g. while it is flashed, rejects the functions of its firmware. Only this sensor
+    stops, without a traceback, and the error does not tear down the connection to the host. The bricklet is still
+    announced as found. A new config configures it again.
+    """
+    connection = FakeTinkerforgeConnection()
+    connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
+    device = BrickletPtcV2(5555, connection)
+    sensor_uuid = uuid4()
+    on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
+    tinkerforge_database[5555] = tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
+    events: list = []
+    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
+
+    async def collect():
+        async for event in subscription:
+            events.append(event)
+
+    collector = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    with caplog.at_level("WARNING"):
+        async with streamcontext(TinkerforgeSensor(device, host=uuid4()).stream_data()) as data:
+            reading = asyncio.ensure_future(anext(data))
+            await wait_for(lambda: "bootloader mode" in caplog.text)
+            await asyncio.sleep(0.01)
+            assert not reading.done()  # The sensor waits for the device or a new config
+            assert [type(event) for event in events] == [DeviceFoundEvent]
+
+            connection.unsupported.clear()  # The bricklet runs its firmware again
+            event_bus.publish("nodes/tinkerforge/5555/update", tinkerforge_config(5555, sensor_uuid, on_connect=on_connect))
+            await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
+            reading.cancel()
+    collector.cancel()
+
+    (record,) = [record for record in caplog.records if "bootloader mode" in record.getMessage()]
+    assert record.levelname == "WARNING"
+    assert record.exc_info is None
+    assert "Function not supported: 14." in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_other_attribute_errors_are_raised():
+    """Only the rejection of a function by the device is caught. Other AttributeErrors are bugs and are raised."""
+    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()))
+
+    async def source():
+        yield 1
+        raise AttributeError("'NoneType' object has no attribute 'uid'")
+
+    with pytest.raises(AttributeError, match="no attribute"):
+        assert await (stream.iterate(sensor._unless_unsupported(source())) | pipe.list())

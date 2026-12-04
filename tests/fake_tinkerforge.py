@@ -18,14 +18,22 @@ class FakeTinkerforgeConnection:
     def __init__(self) -> None:
         self.requests: list[tuple[str, bytes]] = []
         self.callback_configurations: dict[str, bytes] = {}
+        # The names of the functions, that the device rejects, like a bricklet in bootloader mode
+        self.unsupported: set[str] = set()
         self.__callbacks: asyncio.Queue[tuple[HeaderPayload, bytes]] = asyncio.Queue()
 
     async def send_request(
         self, device: Any, function_id: Any, data: bytes = b"", *, response_expected: bool = False
     ) -> tuple[HeaderPayload, bytes] | None:
-        """Record the request. The reply to a GET_..._CALLBACK_CONFIGURATION is the data of the last SET_..."""
+        """
+        Record the request. The reply to a GET_..._CALLBACK_CONFIGURATION is the data of the last SET_... A function in
+        `unsupported` is rejected like the device does.
+        """
         name = function_id.name
         self.requests.append((name, bytes(data)))
+        if name in self.unsupported:
+            # The error of tinkerforge_async for a reply with the flag FUNCTION_NOT_SUPPORTED
+            raise AttributeError(f"Function not supported: {function_id.value}.")
         if name.startswith("SET_") and name.endswith("_CALLBACK_CONFIGURATION"):
             self.callback_configurations[name.removeprefix("SET_")] = bytes(data)
         if not response_expected:

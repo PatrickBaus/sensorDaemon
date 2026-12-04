@@ -10,10 +10,10 @@ import logging
 import struct
 from functools import partial
 from types import TracebackType
-from typing import Any, Never, Self, TypeAlias, cast
+from typing import Any, AsyncGenerator, Never, Self, TypeAlias, cast
 from uuid import UUID
 
-from aiostream import Stream, async_, pipe, stream
+from aiostream import Stream, async_, pipe, stream, streamcontext
 from tinkerforge_async.devices import (
     AdvancedCallbackConfiguration,
     Device,
@@ -34,6 +34,9 @@ from sensors.drivers.shared import DeviceStatus
 # value the device does not accept (ValueError, which includes InvalidSidError), a value that cannot be converted
 # (ArithmeticError, e.g. decimal.InvalidOperation), or a value out of range of the Tinkerforge protocol (struct.error).
 INVALID_CONFIGURATION_ERRORS = (TypeError, ValueError, ArithmeticError, struct.error)
+# A device rejects a function it does not support with an AttributeError of this message (see tinkerforge_async). A
+# bricklet in bootloader mode, e.g. while it is flashed, rejects all functions of its firmware.
+UNSUPPORTED_FUNCTION_MESSAGE = "Function not supported"
 
 
 def error_name(exc: BaseException) -> str:
@@ -384,9 +387,44 @@ class TinkerforgeSensor:
         # Run all config steps first. If the configuration is invalid, the sensor is disabled. Otherwise, read all
         # sensors of the bricklet and process them in parallel (flatten).
         configured: Stream[bool] = stream.call(self._configure, config)
-        return configured | pipe.switchmap(
-            lambda is_configured: self._stream_sensors(config) if is_configured else stream.empty()
+        return stream.iterate(
+            self._unless_unsupported(
+                configured
+                | pipe.switchmap(lambda is_configured: self._stream_sensors(config) if is_configured else stream.empty())
+            )
         )
+
+    async def _unless_unsupported(self, source: Stream[DataEvent]) -> AsyncGenerator[DataEvent, None]:
+        """
+        Stream the data of the device until it rejects a function as not supported. This only stops this sensor, not
+        the connection to the host and the other devices of the host. A bricklet in bootloader mode, e.g. while it is
+        flashed, rejects all functions of its firmware. When it starts its firmware again, it sends a CONNECTED
+        enumeration, which replaces the sensor, so it is configured again. A new config is applied as well. The device
+        stays announced as found, because it is still connected.
+
+        Parameters
+        ----------
+        source: Stream of DataEvent
+            The configuration and the data of the device
+
+        Yields
+        ------
+        DataEvent
+            The data of the device
+        """
+        try:
+            async with streamcontext(source) as streamer:
+                async for item in streamer:
+                    yield item
+        except AttributeError as exc:
+            if not str(exc).startswith(UNSUPPORTED_FUNCTION_MESSAGE):
+                raise
+            self._logger.warning(
+                "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? The sensor is configured"
+                " again, when the device reconnects or its config changes.",
+                self.device,
+                exc,
+            )
 
     def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
         """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""
