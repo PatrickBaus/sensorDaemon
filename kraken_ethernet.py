@@ -25,6 +25,7 @@ AsyncIO instead of threads to scale and outputs data to an MQTT broker.
 import asyncio
 import logging
 import signal
+import socket
 import sys
 
 # noinspection PyPackageRequirements
@@ -35,6 +36,7 @@ from decouple import UndefinedValueError, config
 
 from _version import __version__
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
+from node_status import NodeInfo, NodeStatus, running_in_container
 
 
 def load_secret(name: str, *args, **kwargs) -> str:
@@ -116,6 +118,43 @@ class Kraken:
             password=load_secret("MQTT_CLIENT_PASSWORD", default=None),
         )
 
+    @staticmethod
+    def load_node_status(node_id: UUID | None) -> NodeStatus | None:
+        """
+        Loads the details of this node, that are published as its status, from env variables.
+
+        Parameters
+        ----------
+        node_id: UUID or None
+            The id of this node
+
+        Returns
+        -------
+        NodeStatus or None
+            The status of this node. None if the node has no id, because the status is published per node id.
+        """
+        if node_id is None:
+            return None
+        configured_hostname = config("NODE_HOSTNAME", default=None, cast=lambda value: value or None)
+        hostname = configured_hostname or socket.gethostname()
+        address = config("NODE_ADDRESS", default=None, cast=lambda value: value or None)
+        in_container = running_in_container()
+        if in_container and address is None and configured_hostname is None:
+            logging.getLogger(__name__).warning(
+                "Kraken is running in a container, so its IP address cannot be detected. "
+                "Set 'NODE_HOSTNAME' or 'NODE_ADDRESS' to publish it."
+            )
+        info = NodeInfo(
+            node_id=node_id,
+            name=config("NODE_NAME", default=None, cast=lambda value: value or None) or hostname,
+            hostname=hostname,
+            address=address,
+            version=__version__,
+            resolve_hostname=configured_hostname is not None,
+            in_container=in_container,
+        )
+        return NodeStatus(info)
+
     async def run(self) -> int:  # pylint: disable=too-many-locals
         """
         Start the daemon and keep it running through the while (True)
@@ -150,7 +189,14 @@ class Kraken:
         else:
             self.__logger.warning("This is the node with id: %s.", node_id)
 
-        mqtt_manager = MqttManager(node_id=node_id, broker_params=mqtt_params)
+        node_status = self.load_node_status(node_id)
+        if node_status is None:
+            self.__logger.warning("The status of this node is not published, because it has no node id.")
+        else:
+            self.__logger.info(
+                "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.info_topic
+            )
+        mqtt_manager = MqttManager(node_id=node_id, broker_params=mqtt_params, node_status=node_status)
         database_manager = DatabaseManager(**database_params)
         host_manager = HostManager(node_id=node_id)
 

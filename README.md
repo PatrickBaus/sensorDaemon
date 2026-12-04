@@ -35,6 +35,41 @@ services:
       - SENSORS_DATABASE_HOST=mongodb://foo:bar@database-server:27017
       - MQTT_HOST=mqtt-broker
       - NODE_ID=a4777632-3de5-4682-a0a7-3f86d879c74d
+      - NODE_NAME=Lab 1
+```
+
+## Node status
+Each node with a `NODE_ID` publishes its status to two retained MQTT topics. Clients, like a web interface, can use them
+to show a human-readable name instead of the node id and to see, which nodes are online.
+
+`nodes/<NODE_ID>/info` describes the node:
+```json
+{"name": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
+```
+`started` is the Unix timestamp of the start of the node.
+
+`nodes/<NODE_ID>/online` is `true` or `false`. The node publishes `true` when it connects to the broker and `false` when
+it shuts down. If the node loses its connection to the broker, the broker publishes `false` as the last will of the
+node.
+
+| Variable        | Default                       | Description                                                                        |
+|-----------------|-------------------------------|------------------------------------------------------------------------------------|
+| `NODE_NAME`     | the hostname                  | A human-readable name of the node                                                  |
+| `NODE_HOSTNAME` | the hostname of the container | The hostname of the machine running the node                                       |
+| `NODE_ADDRESS`  | detected                      | The IP address of the node                                                         |
+
+If `NODE_ADDRESS` is not set, the address of `NODE_HOSTNAME` is published, if that is set. Otherwise, the local address
+used to reach the broker is published. Loopback addresses are skipped.
+
+Inside a container, the hostname is the id of the container and the local address is the address of the container,
+which is of no use to clients. Set `NODE_HOSTNAME` to the name of the machine. Its address is then looked up and
+published. If the name cannot be resolved inside the container, set `NODE_ADDRESS` as well. Without either, the address
+is published as `null`, because the address of the container is never published:
+```yaml
+services:
+  kraken:
+    environment:
+      - NODE_HOSTNAME=lab1-pi
 ```
 
 ## Versioning

@@ -25,6 +25,7 @@ from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from errors import UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
+from node_status import NodeStatus
 from sensors.transports.transport_factory import transport_factory
 
 EVENT_BUS_DATA = "sensor_data/all"
@@ -130,6 +131,7 @@ class MqttManager:
         node_id: UUID | None,
         broker_params: MQTTParams,
         number_of_workers: int = 5,
+        node_status: NodeStatus | None = None,
     ) -> None:
         # The MQTT client id must be unique per broker. Otherwise, the broker disconnects the existing client when
         # another client connects with the same id. Without a node id, use a random id for this instance.
@@ -137,6 +139,7 @@ class MqttManager:
         self.__logger = logging.getLogger(__name__)
         self.__broker = broker_params
         self.__number_of_workers = number_of_workers
+        self.__node_status = node_status
 
     async def producer(self, output_queue: asyncio.Queue[tuple[str, dict[str, str | float | int]]]) -> None:
         """
@@ -180,6 +183,32 @@ class MqttManager:
             The number of seconds to wait. This is a number greater than 0.
         """
         return max(0.0, reconnect_interval - (asyncio.get_running_loop().time() - last_reconnect_attempt))
+
+    @staticmethod
+    def _mqtt_error_code(exc: Exception) -> str | int | None:
+        """
+        Extract the error code of an MQTT connection error.
+
+        Parameters
+        ----------
+        exc: Exception
+            The error raised while connected to the broker
+
+        Returns
+        -------
+        str or int or None
+            The MQTT reason code, the errno or the error message. None if the error is not an MQTT connection error.
+        """
+        if isinstance(exc, aiomqtt.MqttCodeError):
+            return exc.rc.value if isinstance(exc.rc, ReasonCode) else exc.rc
+        if isinstance(exc, ConnectionRefusedError):
+            return 111  # Connection refused is code 111
+        if isinstance(exc, aiomqtt.MqttError) and str(exc) == "Disconnected during message iteration":
+            return 7  # The connection was lost while waiting for messages, like MQTT_ERR_CONN_LOST
+        if isinstance(exc, aiomqtt.MqttError):
+            error = re.search(r"\[Errno ([+-]?\d+)]", str(exc))
+            return int(error.group(1)) if error is not None else str(exc)
+        return None
 
     def _log_mqtt_error_code(
         self,
@@ -326,35 +355,71 @@ class MqttManager:
                         event = None  # Get a new event to publish
                         input_queue.task_done()
                         error_code = 0  # 0 = success
-            except aiomqtt.MqttCodeError as exc:
-                rc_code = exc.rc.value if isinstance(exc.rc, ReasonCode) else exc.rc
-                self._log_mqtt_error_code(worker_name, host=host, error_code=rc_code, previous_error_code=error_code)
-                error_code = rc_code
-            except ConnectionRefusedError:
-                self._log_mqtt_error_code(
-                    worker_name, host=host, error_code=111, previous_error_code=error_code
-                )  # Connection refused is code 111
-                error_code = 111
-            except aiomqtt.MqttError as exc:
-                error = re.search(r"\[Errno ([+-]?\d+)]", str(exc))
-                if error is not None:
-                    self._log_mqtt_error_code(
-                        worker_name,
-                        host=host,
-                        error_code=int(error.group(1)),
-                        previous_error_code=error_code,
-                    )
-                    error_code = int(error.group(1))
-                else:  # no match found
-                    self._log_mqtt_error_code(
-                        worker_name, host=host, error_code=str(exc), previous_error_code=error_code
-                    )
-                    error_code = str(exc)
-            except Exception:  # pylint: disable=broad-except
+            except Exception as exc:  # pylint: disable=broad-except
                 # Catch all exceptions, log them, then try to restart the worker.
-                self.__logger.exception(
-                    "Worker (%s): Error while publishing data to MQTT broker (%s:%i). Reconnecting.", worker_name, *host
-                )
+                mqtt_error_code = self._mqtt_error_code(exc)
+                if mqtt_error_code is None:
+                    self.__logger.exception(
+                        "Worker (%s): Error while publishing data to MQTT broker (%s:%i). Reconnecting.",
+                        worker_name,
+                        *host,
+                    )
+                else:
+                    self._log_mqtt_error_code(
+                        worker_name, host=host, error_code=mqtt_error_code, previous_error_code=error_code
+                    )
+                    error_code = mqtt_error_code
+
+    async def status_worker(self, node_status: NodeStatus, reconnect_interval: float = 5) -> None:
+        """
+        Publishes the status of this node to the MQTT broker. The worker uses its own connection, because the broker
+        publishes the last will of a connection when it is lost. The last will tells the clients, that this node is
+        offline.
+
+        Parameters
+        ----------
+        node_status: NodeStatus
+            The status of this node
+        reconnect_interval: float, default=5
+            The time in seconds to wait between connection attempts.
+        """
+        worker_name = "node status"
+        error_code: str | int = 0  # 0 = success
+        previous_reconnect_attempt = asyncio.get_running_loop().time() - reconnect_interval
+        for host in itertools.cycle(self.__broker.hosts):  # iterate over the list of hostnames until the end of time
+            await asyncio.sleep(self._calculate_timeout(previous_reconnect_attempt, reconnect_interval))
+            previous_reconnect_attempt = asyncio.get_running_loop().time()
+            # The last will is sent when connecting, so the address must be known before.
+            address = await node_status.address(*host)
+            try:
+                async with aiomqtt.Client(
+                    identifier=f"Labkraken-{self.__client_id}_status",
+                    hostname=host[0],
+                    port=host[1],
+                    will=node_status.last_will(),
+                    **self.__broker.model_dump(exclude={"hosts"}),
+                ) as mqtt_client:
+                    self.__logger.info(
+                        "Worker (%s): Publishing the status of node '%s' to MQTT broker (%s:%i).",
+                        worker_name,
+                        node_status.info.name,
+                        *host,
+                    )
+                    error_code = 0
+                    await node_status.run_session(mqtt_client, address)
+            except Exception as exc:  # pylint: disable=broad-except
+                mqtt_error_code = self._mqtt_error_code(exc)
+                if mqtt_error_code is None:
+                    self.__logger.exception(
+                        "Worker (%s): Error while publishing the node status to MQTT broker (%s:%i). Reconnecting.",
+                        worker_name,
+                        *host,
+                    )
+                else:
+                    self._log_mqtt_error_code(
+                        worker_name, host=host, error_code=mqtt_error_code, previous_error_code=error_code
+                    )
+                    error_code = mqtt_error_code
 
     async def cancel_tasks(self, tasks: set[asyncio.Task]) -> None:
         """
@@ -384,6 +449,9 @@ class MqttManager:
                 for i in range(self.__number_of_workers)
             }
             tasks.update(consumers)
+
+            if self.__node_status is not None:
+                tasks.add(asyncio.create_task(self.status_worker(self.__node_status), name="MQTT node status"))
 
             task = asyncio.create_task(self.producer(event_queue))
             tasks.add(task)
