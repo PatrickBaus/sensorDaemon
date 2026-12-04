@@ -6,10 +6,10 @@ from __future__ import annotations
 
 # pylint: disable=duplicate-code
 import logging
-from typing import Any, AsyncGenerator
+from typing import Any
 from uuid import UUID
 
-from aiostream import pipe, stream
+from aiostream import Stream, pipe, stream
 from labnode_async.labnode import Labnode
 
 from async_event_bus import event_bus
@@ -40,13 +40,13 @@ class LabnodeSensor:
         """Query the device for its UUID. This function must be called before streaming data."""
         self.__uuid = await self._device.get_uuid()
 
-    def stream_data(self) -> AsyncGenerator[DataEvent, None]:
+    def stream_data(self) -> Stream[DataEvent]:
         """
         Generate the initial configuration of the sensor, configure it, and finally stream the data from the sensor.
         If there is a configuration update, reconfigure the sensor and start streaming again.
         Returns
         -------
-        AsyncGenerator of DataEvent
+        Stream of DataEvent
             The data from the device
         """
         # Generates the first configuration
@@ -95,21 +95,24 @@ class LabnodeSensor:
 
     def _read_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self, sid: int, interval: float, unit: str, topic: str, timeout: float
-    ) -> AsyncGenerator[DataEvent, None]:
+    ) -> Stream[DataEvent]:
         if self.__uuid is None:
             raise SensorNotReady("You must enumerate the sensor before reading.")
+        # The uuid is not None after enumerate(), which never resets it. The local variable keeps it narrowed in the
+        # lambda below.
+        uuid = self.__uuid
         return (
             stream.repeat(stream.call(self._device.get_by_function_id, sid), interval=interval)
             | pipe.concat(task_limit=1)
             | pipe.timeout(timeout)
-            | pipe.map(lambda value: DataEvent(sender=self.__uuid, topic=topic, value=value, sid=sid, unit=str(unit)))
+            | pipe.map(lambda value: DataEvent(sender=uuid, topic=topic, value=value, sid=sid, unit=str(unit)))
         )
 
     @staticmethod
     def _parse_configuration(sid: str, config: dict[str, Any]):
         return int(sid), config["interval"], config["unit"], config["topic"], config["timeout"]
 
-    def _configure_and_stream(self, config: dict[str, Any] | None) -> AsyncGenerator[DataEvent, None]:
+    def _configure_and_stream(self, config: dict[str, Any] | None) -> Stream[DataEvent]:
         if config is None:
             return stream.empty()
         # Run all config steps in order (concat) and one at a time (task_limit=1). Drop the output. There is
@@ -120,8 +123,10 @@ class LabnodeSensor:
             | pipe.starmap(lambda func, timeout: stream.just(func()) | pipe.timeout(timeout))
             | pipe.concat(task_limit=1)
             | pipe.filter(lambda result: False),
+            # The type hints of starmap() only accept variadic callables of the form f(arg, *args), not functions
+            # with a fixed number of parameters.
             stream.iterate(config["config"].items())
-            | pipe.starmap(self._parse_configuration)
-            | pipe.starmap(self._read_sensor)
+            | pipe.starmap(self._parse_configuration)  # type: ignore[arg-type]
+            | pipe.starmap(self._read_sensor)  # type: ignore[arg-type]
             | pipe.flatten(),
         )
