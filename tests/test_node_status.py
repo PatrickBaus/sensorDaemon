@@ -282,8 +282,8 @@ async def test_the_details_are_published_periodically(info, caplog):
     async def broken():
         raise RuntimeError("broken")
 
-    status = NodeStatus(info, details={"load": load, "broken": broken}, interval=0.01)
-    assert status.detail_topic("load") == f"nodes/{NODE_ID}/load"
+    status = NodeStatus(info, details={"statistics/load": load, "broken": broken}, interval=0.01)
+    assert status.detail_topic("statistics/load") == f"nodes/{NODE_ID}/statistics/load"
 
     with caplog.at_level("ERROR"):
         session = asyncio.create_task(status.run_session(client, None))
@@ -293,7 +293,9 @@ async def test_the_details_are_published_periodically(info, caplog):
         with pytest.raises(asyncio.CancelledError):
             await session
 
-    load_messages = [message for message in client.messages_published if message[0] == f"nodes/{NODE_ID}/load"]
+    load_messages = [
+        message for message in client.messages_published if message[0] == f"nodes/{NODE_ID}/statistics/load"
+    ]
     assert len(load_messages) >= 2
     assert load_messages[0][1:] == ({"average": [0.5, 0.25, 0.125]}, 1, False)
     assert all(topic != f"nodes/{NODE_ID}/broken" for topic, _, _, _ in client.messages_published)
