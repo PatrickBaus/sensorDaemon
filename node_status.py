@@ -221,6 +221,16 @@ class NodeStatus:
         return self.__info
 
     @property
+    def started(self) -> float:
+        """
+        Returns
+        -------
+        float
+            The Unix timestamp of the start of this node, as published in its info
+        """
+        return self.__started
+
+    @property
     def info_topic(self) -> str:
         """
         Returns
@@ -288,7 +298,7 @@ class NodeStatus:
                 "hostname": self.__info.hostname,
                 "address": self.__info.address or address,
                 "version": self.__info.version,
-                "started": self.__started,
+                "started": self.started,
             }
         )
 

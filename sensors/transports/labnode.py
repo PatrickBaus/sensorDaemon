@@ -10,6 +10,8 @@ from uuid import UUID
 from aiostream import async_, pipe
 from labnode_async import IPConnection as LabnodeIPConnection
 
+from async_event_bus import event_bus
+from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
 from helper_functions import with_context
 from sensors.drivers.labnode import LabnodeSensor
 from sensors.transports.generic_ethernet_transport import GenericEthernetTransport
@@ -60,14 +62,35 @@ class LabnodeTransport(GenericEthernetTransport, LabnodeIPConnection):
             port=port,
         )
 
+    def notify_presence(self, sensor: LabnodeSensor) -> None:
+        """
+        Tell the presence publisher via the event bus, that the LabNode was found on this host.
+
+        Parameters
+        ----------
+        sensor: LabnodeSensor
+            The enumerated LabNode
+        """
+        event_bus.publish(
+            PRESENCE_EVENT_TOPIC,
+            DeviceFoundEvent(
+                host_uuid=self.uuid,
+                host_label=self.label or "",
+                driver=self.driver(),
+                uid=sensor.uid,
+                device_type=sensor.device_type,
+                device_uuid=sensor.uuid,
+            ),
+        )
+
+    def on_disconnect(self) -> None:
+        """Called when the connection to the LabNode is closed for whatever reason. The LabNode is gone."""
+        logging.getLogger(__name__).info("Disconnected from APQ LabNode at %s (%s).", self.uri, self.label)
+        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
+
     def _stream_data(self, transport):
         config_stream = (
-            with_context(
-                transport,
-                on_exit=lambda: logging.getLogger(__name__).info(
-                    "Disconnected from APQ LabNode at %s (%s).", transport.uri, transport.label
-                ),
-            )
+            with_context(transport, on_exit=transport.on_disconnect)
             | pipe.action(
                 lambda _: logging.getLogger(__name__).info(
                     "Connected to APQ LabNode at %s (%s).", transport.uri, transport.label
@@ -75,6 +98,7 @@ class LabnodeTransport(GenericEthernetTransport, LabnodeIPConnection):
             )
             | pipe.map(lambda device: LabnodeSensor(device, host=transport.uuid))
             | pipe.action(async_(lambda sensor: sensor.enumerate()))
+            | pipe.action(transport.notify_presence)
             | pipe.switchmap(lambda sensor: sensor.stream_data())
         )
 

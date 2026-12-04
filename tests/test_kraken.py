@@ -108,6 +108,7 @@ def fake_managers(monkeypatch, host_manager_behaviour):
         behaviour = staticmethod(host_manager_behaviour)
 
     monkeypatch.setattr(kraken_ethernet, "MqttManager", FakeManager)
+    monkeypatch.setattr(kraken_ethernet, "PresenceManager", FakeManager)
     monkeypatch.setattr(kraken_ethernet, "DatabaseManager", FakeManager)
     monkeypatch.setattr(kraken_ethernet, "HostManager", FakeHostManager)
 
@@ -193,9 +194,11 @@ async def test_main_returns_the_exit_code(monkeypatch):
     assert await kraken_ethernet.main() == 0
 
 
-def test_the_status_of_a_node_without_an_id():
-    """Without a node id, there is no status to publish, because the status topic contains the node id."""
-    assert Kraken.load_node_status(None) is None
+def test_the_status_of_a_node_without_an_id(environment):  # pylint: disable=unused-argument
+    """Without a node id, the status is published with the id 00000000-0000-0000-0000-000000000000."""
+    status = Kraken.load_node_status(None)
+    assert status.info.node_id == UUID(int=0)
+    assert status.info_topic == "nodes/00000000-0000-0000-0000-000000000000/info"
 
 
 def test_the_status_of_a_node_defaults_to_its_hostname(environment):

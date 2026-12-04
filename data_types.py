@@ -61,6 +61,41 @@ class DataEvent:
         return f"Data event from {self.sender}: {self.value} {self.unit}"
 
 
+# The event bus topic of the DeviceFoundEvents and DeviceLostEvents sent by the transports
+PRESENCE_EVENT_TOPIC = "presence/devices"
+
+
+def _now() -> float:
+    """The current time as a POSIX timestamp in seconds."""
+    return datetime.now(timezone.utc).timestamp()
+
+
+@dataclass(frozen=True)
+class DeviceFoundEvent:
+    """
+    Sent by a transport, when it has discovered a device, e.g. when a Tinkerforge bricklet was enumerated.
+    """
+
+    host_uuid: UUID  # The uuid of the host config of the transport, that found the device
+    host_label: str  # The label of the host
+    driver: str  # The driver of the transport, e.g. tinkerforge2
+    uid: int  # The uid of the device, as stored in the sensor configs of the database
+    device_type: str  # A human-readable name of the type of device
+    device_uuid: UUID | None = None  # The uuid of the device itself, if it has one (LabNodes)
+    timestamp: float = field(default_factory=_now)  # The time, when the device was found
+
+
+@dataclass(frozen=True)
+class DeviceLostEvent:
+    """
+    Sent by a transport, when a device is gone, e.g. when a Tinkerforge bricklet was disconnected. If the uid is None,
+    all devices of the host are gone, e.g. because the connection to the host was closed.
+    """
+
+    host_uuid: UUID  # The uuid of the host config of the transport
+    uid: int | None = None  # The uid of the device or None for all devices of the host
+
+
 class ChangeType(Enum):
     """
     The type of changes sent out by the database.

@@ -17,7 +17,7 @@ from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
-from data_types import DataEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
 from sensors.drivers.tinkerforge import TinkerforgeSensor
 
@@ -68,29 +68,70 @@ class TinkerforgeTransport(IPConnectionAsync):
         return self.__label
 
     @property
-    def uuid(self) -> UUID | None:
+    def uuid(self) -> UUID:
         """
         Returns
         -------
-        UUID or None
-            The unique identifier of the transport as used by the database
+        UUID
+            The unique identifier of the host config of the transport
         """
         return self.__uuid
 
-    def __init__(  # pylint: disable=too-many-arguments  # The parameters are coming from a (relational) database
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
         hostname: str,
         port: int,
         reconnect_interval: float | None,
         label: str,
+        uuid: UUID,
         *_args: Any,
-        uuid: UUID | None = None,
         **_kwargs: Any,
     ) -> None:
         super().__init__(hostname, port)
         self.__label = label
         self.__uuid = uuid
         self.__reconnect_interval = 1 if reconnect_interval is None else reconnect_interval
+
+    def notify_presence(self, enumeration: tuple[EnumerationType, Device]) -> None:
+        """
+        Tell the presence publisher via the event bus, that a device was found on this host or that it is gone.
+        A CONNECTED or AVAILABLE enumeration means the device is present, a DISCONNECTED one that it is gone.
+
+        Parameters
+        ----------
+        enumeration: tuple of EnumerationType and Device
+            The enumeration received from the host
+        """
+        enumeration_type, device = enumeration
+        event: DeviceFoundEvent | DeviceLostEvent
+        if enumeration_type is EnumerationType.DISCONNECTED:
+            event = DeviceLostEvent(host_uuid=self.uuid, uid=device.uid)
+        else:
+            event = DeviceFoundEvent(
+                host_uuid=self.uuid,
+                host_label=self.label or "",
+                driver=self.driver(),
+                uid=device.uid,
+                device_type=getattr(device, "DEVICE_DISPLAY_NAME", type(device).__name__),
+            )
+        event_bus.publish(PRESENCE_EVENT_TOPIC, event)
+
+    def on_disconnect(self, exit_code: Exception | None) -> None:
+        """
+        Called when the connection to the host is closed for whatever reason. All devices of this host are gone.
+
+        Parameters
+        ----------
+        exit_code: Exception or None
+            The error, that closed the connection, or None if it was closed on purpose
+        """
+        logging.getLogger(__name__).info(
+            "Disconnected from Tinkerforge host at %s (%s). Reason: %s.",
+            self.uri,
+            self.label,
+            describe_exit(exit_code),
+        )
+        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
 
     @staticmethod
     async def notify_device(enumeration: tuple[EnumerationType, Device]) -> None:
@@ -168,6 +209,7 @@ class TinkerforgeTransport(IPConnectionAsync):
                 Stream[Stream[DataEvent]],
                 stream.iterate(transport.read_enumeration())
                 | pipe.action(transport.notify_device)  # Notify clients to shut down if necessary
+                | pipe.action(transport.notify_presence)  # Publish, which devices are found on this host
                 # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
                 # that keeps the device queues of this connection between the enumerations. They are discarded when
                 # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
@@ -180,12 +222,7 @@ class TinkerforgeTransport(IPConnectionAsync):
             on_enter=lambda: logging.getLogger(__name__).info(
                 "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
             ),
-            on_exit=lambda exit_code: logging.getLogger(__name__).info(
-                "Disconnected from Tinkerforge host at %s (%s). Reason: %s.",
-                transport.uri,
-                transport.label,
-                describe_exit(exit_code),
-            ),
+            on_exit=transport.on_disconnect,
             on_error=lambda exc: logging.getLogger(__name__).warning(
                 "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",
                 transport.uri,

@@ -39,7 +39,7 @@ services:
 ```
 
 ## Node status
-Each node with a `NODE_ID` publishes its status to two retained MQTT topics. Clients, like a web interface, can use them
+Each node publishes its status to two retained MQTT topics. Clients, like a web interface, can use them
 to show a human-readable name instead of the node id and to see, which nodes are online.
 
 `nodes/<NODE_ID>/info` describes the node:
@@ -72,6 +72,8 @@ services:
     environment:
       - NODE_HOSTNAME=lab1-pi
 ```
+
+A node without a `NODE_ID` publishes its status, details and logs with the id `00000000-0000-0000-0000-000000000000`.
 
 ### Details
 Details, that change while the node is running, are published periodically to their own topics `nodes/<NODE_ID>/<name>`.
@@ -132,6 +134,22 @@ The last 5 errors and the last 5 warnings of a node are published as retained JS
 `exception` is `null` if there is none. Long messages and tracebacks are shortened. The lists survive a restart of the
 node, because the node reads them back from the broker when it starts. To clear a list, stop the node, delete the
 retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again.
+
+### Discovered devices
+Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them by their uid on every
+host of their driver. Each device found is published as a retained message to
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<uid>`:
+```json
+{"started": 1700000000.0, "driver": "tinkerforge2", "uid": 125633, "device_type": "Humidity Bricklet 2.0", "host_label": "Lab", "seen_since": 1700000005.2, "device_uuid": null}
+```
+* `<host_uuid>` is the id of the host config in the database and `<uid>` the uid of the device in decimal, as it is
+  stored in the sensor configs. The uid of a LabNode is its serial number. `device_uuid` is the uuid of a LabNode, which
+  is the id of its sensor config, and `null` for Tinkerforge devices.
+* `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated again.
+* When the device is disconnected, or the connection to its host is closed for any reason, the message is deleted by
+  publishing an empty retained message.
+* `started` is the start of the node, see `nodes/<NODE_ID>/info`. A node that crashed cannot delete its devices.
+  A device is only current, while the node is online and the `started` of the device equals the `started` of the info.
 
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.

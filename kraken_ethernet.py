@@ -37,7 +37,7 @@ from decouple import UndefinedValueError, config
 
 from _version import __version__
 from datagram_statistics import DatagramStatistics
-from managers import DatabaseManager, HostManager, MqttManager, MQTTParams
+from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler
 from node_status import DetailProvider, MessageHandler, NodeInfo, NodeStatus, Publisher, running_in_container
@@ -129,7 +129,7 @@ class Kraken:
         publishers: Iterable[Publisher] = (),
         message_handlers: Iterable[MessageHandler] = (),
         details: Mapping[str, DetailProvider] | None = None,
-    ) -> NodeStatus | None:
+    ) -> NodeStatus:
         """
         Loads the details of this node, that are published as its status, from env variables.
 
@@ -146,11 +146,10 @@ class Kraken:
 
         Returns
         -------
-        NodeStatus or None
-            The status of this node. None if the node has no id, because the status is published per node id.
+        NodeStatus
+            The status of this node. A node without an id publishes its status with the id
+            00000000-0000-0000-0000-000000000000.
         """
-        if node_id is None:
-            return None
         configured_hostname = config("NODE_HOSTNAME", default=None, cast=lambda value: value or None)
         hostname = configured_hostname or socket.gethostname()
         address = config("NODE_ADDRESS", default=None, cast=lambda value: value or None)
@@ -161,7 +160,7 @@ class Kraken:
                 "Set 'NODE_HOSTNAME' or 'NODE_ADDRESS' to publish it."
             )
         info = NodeInfo(
-            node_id=node_id,
+            node_id=UUID(int=0) if node_id is None else node_id,
             name=config("NODE_NAME", default=None, cast=lambda value: value or None) or hostname,
             hostname=hostname,
             address=address,
@@ -179,33 +178,29 @@ class Kraken:
 
     def _create_node_status(
         self, node_id: UUID | None, statistics: DatagramStatistics
-    ) -> tuple[NodeStatus | None, NodeLogHandler | None]:
+    ) -> tuple[NodeStatus, NodeLogHandler]:
         """
         Create the status of this node and the log handler, that publishes its last warnings and errors along with it.
 
         Parameters
         ----------
         node_id: UUID or None
-            The id of this node
+            The id of this node. A node without an id publishes with the id 00000000-0000-0000-0000-000000000000.
         statistics: DatagramStatistics
             The statistics of the datagrams sent by this node
 
         Returns
         -------
         tuple of NodeStatus and NodeLogHandler
-            The status and the log handler. Both are None if the node has no id.
+            The status and the log handler.
         """
-        if node_id is None:
-            self.__logger.warning("The status of this node is not published, because it has no node id.")
-            return None, None
-        log_handler = NodeLogHandler(node_id)
+        log_handler = NodeLogHandler(UUID(int=0) if node_id is None else node_id)
         node_status = self.load_node_status(
             node_id,
             publishers=(log_handler.publish,),
             message_handlers=(log_handler.handle_message,),
             details={"statistics/datagrams": statistics.status},
         )
-        assert node_status is not None
         self.__logger.info(
             "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.info_topic
         )
@@ -250,15 +245,19 @@ class Kraken:
         mqtt_manager = MqttManager(
             node_id=node_id, broker_params=mqtt_params, node_status=node_status, statistics=statistics
         )
+        presence_manager = PresenceManager(node_status=node_status, broker_params=mqtt_params)
         database_manager = DatabaseManager(**database_params)
         host_manager = HostManager(node_id=node_id)
 
-        if log_handler is not None:
-            logging.getLogger().addHandler(log_handler)
+        logging.getLogger().addHandler(log_handler)
 
         tasks = set()
         mqtt_task = asyncio.create_task(mqtt_manager.run(), name="MQTT manager")
         tasks.add(mqtt_task)
+        # Start the presence manager before the host manager, so that it is subscribed to the event bus before the
+        # transports report the first devices.
+        presence_task = asyncio.create_task(presence_manager.run(), name="MQTT presence manager")
+        tasks.add(presence_task)
         shutdown_event_task = asyncio.create_task(self.__shutdown_event.wait())
         tasks.add(shutdown_event_task)
         database_task = asyncio.create_task(database_manager.run(), name="database manager")
@@ -284,8 +283,7 @@ class Kraken:
                     self._log_worker_failure(task)
         finally:
             await self.shutdown()
-            if log_handler is not None:
-                logging.getLogger().removeHandler(log_handler)
+            logging.getLogger().removeHandler(log_handler)
 
         return exit_code
 

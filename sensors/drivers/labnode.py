@@ -35,14 +35,60 @@ class LabnodeSensor:
     def __init__(self, device: Labnode, host: UUID | None = None) -> None:
         self._device = device
         self.__uuid: UUID | None = None
+        self.__uid: int | None = None
         self._logger = logging.getLogger(__name__)
         # The sensor is registered as connected while its data is streamed
         self.__entry = SensorEntry(driver="labnode", host=host)
 
+    @property
+    def uid(self) -> int:
+        """
+        Returns
+        -------
+        int
+            The uid of the LabNode. This is its serial number.
+
+        Raises
+        ------
+        SensorNotReady
+            If the sensor was not enumerated
+        """
+        if self.__uid is None:
+            raise SensorNotReady("You must enumerate the sensor before reading its uid.")
+        return self.__uid
+
+    @property
+    def uuid(self) -> UUID:
+        """
+        Returns
+        -------
+        UUID
+            The uuid of the LabNode. The LabNode sensor configs in the database use it as their id.
+
+        Raises
+        ------
+        SensorNotReady
+            If the sensor was not enumerated yet
+        """
+        if self.__uuid is None:
+            raise SensorNotReady("You must enumerate the sensor before reading its uuid.")
+        return self.__uuid
+
+    @property
+    def device_type(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The type of LabNode, e.g. PidController
+        """
+        return type(self._device).__name__
+
     async def enumerate(self) -> None:
-        """Query the device for its UUID. This function must be called before streaming data."""
+        """Query the device for its UUID and serial number. This function must be called before streaming data."""
         self.__uuid = await self._device.get_uuid()
         self.__entry.uuid = self.__uuid
+        self.__uid = await self._device.get_serial()
 
     def stream_data(self) -> Stream[DataEvent]:
         """
