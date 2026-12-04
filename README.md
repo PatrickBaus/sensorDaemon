@@ -55,7 +55,8 @@ node.
 A client asks all nodes to publish their info, their online state and their [discovered devices](#discovered-devices)
 again by publishing any message to `nodes/announce`, e.g. `mosquitto_pub -t nodes/announce -n`. A client subscribed to
 `nodes/#` should do this after subscribing, because some brokers, e.g. RabbitMQ, do not deliver retained messages to
-subscriptions with wildcards. It would not learn about the nodes, that are already running, otherwise.
+subscriptions with wildcards. It would not learn about the nodes, that are already running, otherwise. A node answers
+the first request at once. Further requests within 5 seconds are answered once, at the end of these 5 seconds.
 
 | Variable               | Default                       | Description                                                                        |
 |------------------------|-------------------------------|------------------------------------------------------------------------------------|

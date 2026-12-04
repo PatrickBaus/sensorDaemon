@@ -13,6 +13,7 @@ import node_status
 from node_status import (
     NodeInfo,
     NodeStatus,
+    RequestThrottle,
     is_local_address,
     local_address,
     resolve_address,
@@ -295,6 +296,56 @@ async def test_the_status_is_published_again_when_a_client_asks_for_it(info):
     ] * 2
     assert all((qos, retain) == (1, True) for _, _, qos, retain in client.messages_published)
     assert not handled
+
+
+@pytest.mark.asyncio
+async def test_requests_are_answered_at_most_once_per_interval():
+    """
+    The first request is answered at once. The requests received during the interval are answered together at its end.
+    """
+    loop = asyncio.get_running_loop()
+    answers = []
+
+    async def answer():
+        answers.append(loop.time())
+
+    throttle = RequestThrottle(0.1)
+    task = asyncio.create_task(throttle.run(answer))
+    try:
+        start = loop.time()
+        throttle.request()
+        while not answers:
+            await asyncio.sleep(0.001)
+        for _ in range(3):
+            throttle.request()
+        while len(answers) < 2:
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.15)  # No request is left
+    finally:
+        task.cancel()
+    assert len(answers) == 2
+    assert answers[0] - start < 0.05
+    assert answers[1] - answers[0] >= 0.1
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_requests_is_throttled(info):
+    """A burst of requests is answered at once and once more at the end of the announce interval."""
+    client = FakeClient()
+    status = NodeStatus(info, announce_interval=0.05)
+
+    session = asyncio.create_task(status.run_session(client, None))
+    while len(client.messages_published) < 2:
+        await asyncio.sleep(0.01)
+    for _ in range(10):
+        client.receive("nodes/announce")
+    while len(client.messages_published) < 6:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.1)
+    client.disconnect()
+    with pytest.raises(aiomqtt.MqttError, match="Disconnected"):
+        await asyncio.wait_for(session, timeout=1)
+    assert [topic for topic, _, _, _ in client.messages_published] == [INFO_TOPIC, ONLINE_TOPIC] * 3
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,7 @@ HOST = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 OTHER_HOST = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
 
-class RecordingClient:
+class RecordingClient:  # pylint: disable=too-many-instance-attributes  # The state of a fake connection
     """A fake aiomqtt.Client, that records the messages published with it."""
 
     def __init__(self, broker: "FakeBroker", fail_after: int | None = None, **kwargs) -> None:
@@ -317,6 +317,22 @@ async def test_the_devices_are_published_again_when_a_client_asks_for_them(broke
     await asyncio.sleep(0.01)
     await stop(task)
     assert client.published[2:] == client.published[:2]
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_requests_is_throttled(broker_params, broker):
+    """A burst of requests is answered at once and once more at the end of the announce interval."""
+    manager = managers.PresenceManager(node_status(), broker_params, announce_interval=0.05)
+    manager.handle_event(found(uid=1))
+    task = asyncio.create_task(manager._publisher())
+    await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 1)
+    client = broker.clients[0]
+    for _ in range(10):
+        client.requests.put_nowait(message("nodes/announce"))
+    await wait_until(lambda: len(client.published) == 3)
+    await asyncio.sleep(0.1)
+    await stop(task)
+    assert len(client.published) == 3
 
 
 @pytest.mark.asyncio

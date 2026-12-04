@@ -20,7 +20,8 @@ because they are of no interest while the node is down.
 
 A client asks all nodes to publish their info, their online state and their devices again by publishing any message to
 ``nodes/announce``. Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards, so a
-client subscribed to ``nodes/#`` does not learn about the nodes, that are already running, otherwise.
+client subscribed to ``nodes/#`` does not learn about the nodes, that are already running, otherwise. The first request
+is answered at once. Further requests within ``ANNOUNCE_INTERVAL`` seconds are answered once, at the end of it.
 """
 
 from __future__ import annotations
@@ -44,6 +45,8 @@ ONLINE_TOPIC = "nodes/{node_id}/online"
 DETAIL_TOPIC = "nodes/{node_id}/{name}"
 # Clients publish to this topic to ask the nodes to publish their status and devices again
 ANNOUNCE_TOPIC = "nodes/announce"
+# The minimum time in seconds between two answers to these requests
+ANNOUNCE_INTERVAL = 5.0
 ONLINE = "true"
 OFFLINE = "false"
 # The QoS level of the status messages. The broker must deliver the status at least once.
@@ -60,6 +63,41 @@ Publisher = Callable[[aiomqtt.Client], Coroutine[Any, Any, None]]
 MessageHandler = Callable[[aiomqtt.Message], None]
 # A detail provider is called periodically. It returns the details, that are published to its topic.
 DetailProvider = Callable[[], Awaitable[Any]]
+
+
+class RequestThrottle:
+    """
+    Answers requests at most once per interval. The first request is answered at once. The requests received while
+    waiting for the interval to pass are answered together at its end.
+
+    Parameters
+    ----------
+    interval: float
+        The minimum time in seconds between two answers
+    """
+
+    def __init__(self, interval: float) -> None:
+        self.__interval = interval
+        self.__requested = asyncio.Event()
+
+    def request(self) -> None:
+        """Ask for an answer."""
+        self.__requested.set()
+
+    async def run(self, answer: Callable[[], Awaitable[None]]) -> None:
+        """
+        Answer the requests until cancelled.
+
+        Parameters
+        ----------
+        answer: Callable
+            The coroutine function, that answers the requests
+        """
+        while "loop not cancelled":
+            await self.__requested.wait()
+            self.__requested.clear()
+            await answer()
+            await asyncio.sleep(self.__interval)
 
 
 class NodeInfo(BaseModel):
@@ -182,7 +220,7 @@ def is_local_address(address: str) -> bool:
     return True
 
 
-class NodeStatus:
+class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The settings of the status
     """
     Publishes the information about this node and whether it is online to the MQTT broker.
 
@@ -198,15 +236,18 @@ class NodeStatus:
         Coroutine functions, whose results are published to ``nodes/<node_id>/<name>`` every `interval` seconds
     interval: float, default=10
         The time in seconds between two updates of the details
+    announce_interval: float, default=ANNOUNCE_INTERVAL
+        The minimum time in seconds between two answers to the requests of clients to publish the status again
     """
 
-    def __init__(  # pylint: disable=too-many-arguments  # All but the info are optional
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # All but the info are optional
         self,
         info: NodeInfo,
         publishers: Iterable[Publisher] = (),
         message_handlers: Iterable[MessageHandler] = (),
         details: Mapping[str, DetailProvider] | None = None,
         interval: float = 10,
+        announce_interval: float = ANNOUNCE_INTERVAL,
     ) -> None:
         self.__info = info
         self.__started = time.time()
@@ -214,6 +255,7 @@ class NodeStatus:
         self.__message_handlers = tuple(message_handlers)
         self.__details = dict(details or {})
         self.__interval = interval
+        self.__announce_interval = announce_interval
         self.__logger = logging.getLogger(__name__)
 
     @property
@@ -384,22 +426,23 @@ class NodeStatus:
         await client.publish(self.info_topic, payload=self.info_payload(address), qos=STATUS_QOS, retain=True)
         await client.publish(self.online_topic, payload=ONLINE, qos=STATUS_QOS, retain=True)
 
-    async def _receive_messages(self, client: aiomqtt.Client, address: str | None) -> None:
+    async def _receive_messages(self, client: aiomqtt.Client, throttle: RequestThrottle) -> None:
         """
-        Publish the status again, when a client asks for it, and pass the other messages received to the message
-        handlers. Iterating the messages raises an MqttError, when the connection is lost. The worker then reconnects
-        and publishes that the node is online again, because the broker has published the last will in the meantime.
+        Pass the requests of clients to publish the status again to the throttle, and the other messages received to the
+        message handlers. Iterating the messages raises an MqttError, when the connection is lost. The worker then
+        reconnects and publishes that the node is online again, because the broker has published the last will in the
+        meantime.
 
         Parameters
         ----------
         client: aiomqtt.Client
             The client connected to the broker
-        address: str or None
-            The local address used to reach the broker
+        throttle: RequestThrottle
+            The throttle, that publishes the status again
         """
         async for message in client.messages:
             if message.topic.matches(ANNOUNCE_TOPIC):
-                await self._publish_status(client, address)
+                throttle.request()
                 continue
             for handler in self.__message_handlers:
                 handler(message)
@@ -407,8 +450,9 @@ class NodeStatus:
     async def run_session(self, client: aiomqtt.Client, address: str | None) -> None:
         """
         Publish the information about the node and that it is online using a connected client, then run the publishers
-        until the connection is lost or the session is cancelled. The status is published again, whenever a client asks
-        for it via ``nodes/announce``. When cancelled, publish that the node is offline.
+        until the connection is lost or the session is cancelled. The status is published again, when a client asks for
+        it via ``nodes/announce``, at most once per ``announce_interval``. When cancelled, publish that the node is
+        offline.
 
         Parameters
         ----------
@@ -425,8 +469,12 @@ class NodeStatus:
         try:
             await self._publish_status(client, address)
             await client.subscribe(ANNOUNCE_TOPIC, qos=STATUS_QOS)
+            throttle = RequestThrottle(self.__announce_interval)
             async with asyncio.TaskGroup() as group:
-                group.create_task(self._receive_messages(client, address))
+                announcer = group.create_task(throttle.run(lambda: self._publish_status(client, address)))
+                receiver = group.create_task(self._receive_messages(client, throttle))
+                # No requests arrive after the iteration of the messages has ended
+                receiver.add_done_callback(lambda _: announcer.cancel())
                 if self.__details:
                     group.create_task(self._publish_details(client))
                 for publisher in self.__publishers:
