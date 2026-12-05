@@ -112,13 +112,12 @@ class TinkerforgeTransport(IPConnectionAsync):
 
     async def notify_device(self, enumeration: tuple[EnumerationType, Device]) -> None:
         """
-        Tell the sensor of a device on this host about its enumeration via the event bus. The topics include the uuid of
-        this host, see `enumeration_topic()`, so another host of this node with a device of the same uid is not
-        affected. The topic "nodes/tinkerforge/{host_uuid}/{device.uid}/remove" is published if the enumeration type is
-        DISCONNECTED, the sensor shuts down. The topic "nodes/tinkerforge/{host_uuid}/{device.uid}/available" is
-        published if the enumeration type is AVAILABLE: The device answered an enumeration, so a sensor, that was
-        stopped because the device rejected a function, tries again. A CONNECTED enumeration replaces the sensor, see
-        route_enumeration().
+        Tell the sensor of a device on this host about its enumeration via the event bus. The event is the uuid of this
+        host, so another host of this node with a device of the same uid is not affected, see `enumeration_topic()`.
+        The topic "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the
+        sensor shuts down. The topic "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is
+        AVAILABLE: The device answered an enumeration, so a sensor, that was stopped because the device rejected a
+        function, tries again. A CONNECTED enumeration replaces the sensor, see route_enumeration().
 
         Parameters
         ----------
@@ -126,9 +125,9 @@ class TinkerforgeTransport(IPConnectionAsync):
         """
         enumeration_type, device = enumeration
         if enumeration_type is EnumerationType.DISCONNECTED:
-            event_bus.publish(enumeration_topic(self.uuid, device.uid, "remove"), None)
+            event_bus.publish(enumeration_topic(device.uid, "remove"), self.uuid)
         elif enumeration_type is EnumerationType.AVAILABLE:
-            event_bus.publish(enumeration_topic(self.uuid, device.uid, "available"), None)
+            event_bus.publish(enumeration_topic(device.uid, "available"), self.uuid)
 
     @staticmethod
     def route_enumeration(

@@ -48,16 +48,15 @@ def error_name(exc: BaseException) -> str:
 CallbackConfiguration: TypeAlias = AdvancedCallbackConfiguration | SimpleCallbackConfiguration
 
 
-def enumeration_topic(host: UUID | None, uid: int, kind: str) -> str:
+def enumeration_topic(uid: int, kind: str) -> str:
     """
-    The event bus topic, on which the transport of a host tells the sensor of a device about its enumerations. It
-    includes the host, so that an enumeration only affects the sensor of the host, that sent it, even if another host
-    of this node has a device with the same uid.
+    The event bus topic, on which the transport of a host tells the sensor of a device about its enumerations. The
+    event is the uuid of the host, that sent the enumeration. A sensor ignores the events of other hosts, so an
+    enumeration only affects the sensor of the host, that sent it, even if another host of this node has a device with
+    the same uid.
 
     Parameters
     ----------
-    host: UUID or None
-        The uuid of the host config of the transport
     uid: int
         The uid of the device
     kind: str
@@ -66,9 +65,9 @@ def enumeration_topic(host: UUID | None, uid: int, kind: str) -> str:
     Returns
     -------
     str
-        The topic, e.g. "nodes/tinkerforge/<host_uuid>/<uid>/remove"
+        The topic, e.g. "nodes/tinkerforge/<uid>/remove"
     """
-    return f"nodes/tinkerforge/{host}/{uid}/{kind}"
+    return f"nodes/tinkerforge/{uid}/{kind}"
 
 
 class UidClaims:  # pylint: disable=too-few-public-methods  # A registry with a single operation
@@ -293,7 +292,9 @@ class TinkerforgeSensor:
         data_stream = stream.chain(
             stream.just(self),
             # The host reported the device as disconnected. A sensor, that waits for its uid, stops waiting.
-            stream.iterate(event_bus.subscribe(enumeration_topic(self.__host, self.device.uid, "remove")))[:1]
+            stream.iterate(event_bus.subscribe(enumeration_topic(self.device.uid, "remove")))
+            | pipe.filter(lambda host: host == self.__host)
+            | pipe.take(1)
             | pipe.map(lambda x: None),
         ) | pipe.switchmap(
             lambda sensor: (
@@ -557,10 +558,11 @@ class TinkerforgeSensor:
                 )
             # The subscription is registered by anext() without yielding to the event loop, so no enumeration received
             # after the rejection is missed. An enumeration received before it is older than the rejection.
-            async with aclosing(
-                event_bus.subscribe(enumeration_topic(self.__host, self.device.uid, "available"))
-            ) as enumerations:
-                await anext(enumerations)
+            async with aclosing(event_bus.subscribe(enumeration_topic(self.device.uid, "available"))) as enumerations:
+                # Wait for an enumeration by the host of this sensor. Those of other hosts are ignored.
+                async for host in enumerations:  # pragma: no branch  # The subscription never ends on its own
+                    if host == self.__host:
+                        break
 
     def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
         """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""

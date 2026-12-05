@@ -63,15 +63,14 @@ def stack(host: str = "192.0.2.1") -> TinkerforgeTransport:
 async def test_the_sensor_of_the_host_is_notified(enumeration_type, kind):
     """
     When a device is disconnected, its sensor is told to stop. When it answers an enumeration, its sensor is told, that
-    it is available. Only the sensor of the host, that sent the enumeration, is notified, not the sensor of a device
-    with the same uid on another host. A CONNECTED enumeration replaces the sensor, so it is not notified.
+    it is available. The event is the uuid of the host, that sent the enumeration, so only its sensor acts on it, not
+    the sensor of a device with the same uid on another host. A CONNECTED enumeration replaces the sensor, so it is not
+    notified.
     """
     device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
-    transport, other = stack(), stack("192.0.2.2")
-    notified = event_bus.subscribe(enumeration_topic(transport.uuid, 12345, kind))
-    other_notified = event_bus.subscribe(enumeration_topic(other.uuid, 12345, kind))
+    transport = stack()
+    notified = event_bus.subscribe(enumeration_topic(12345, kind))
     waiting = asyncio.ensure_future(anext(notified))
-    other_waiting = asyncio.ensure_future(anext(other_notified))
     await asyncio.sleep(0)
 
     await transport.notify_device((EnumerationType.CONNECTED, device))  # no notification
@@ -79,13 +78,9 @@ async def test_the_sensor_of_the_host_is_notified(enumeration_type, kind):
     assert not waiting.done()
     await transport.notify_device((enumeration_type, device))
 
-    assert await asyncio.wait_for(waiting, timeout=1) is None
-    await asyncio.sleep(0)
-    assert not other_waiting.done()
-    other_waiting.cancel()
-    await asyncio.gather(other_waiting, return_exceptions=True)
+    # The event is the uuid of the host, so the sensors of other hosts with the same uid ignore it
+    assert await asyncio.wait_for(waiting, timeout=1) == transport.uuid
     await notified.aclose()
-    await other_notified.aclose()
 
 
 @pytest.mark.asyncio
