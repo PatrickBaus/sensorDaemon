@@ -1,7 +1,7 @@
 """
 The registry of the sensors this Kraken node is currently connected to. The sensor drivers add themselves while they
 are streaming and update their entry, when their configuration changes. The number of sensors is published
-periodically to ``nodes/<node_id>/sensors`` as::
+periodically to ``nodes/<node_id>/statistics/sensors`` as::
 
     {"connected": 12, "disabled": 1, "unconfigured": 2}
 

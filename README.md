@@ -104,7 +104,7 @@ of Kraken, `memory_total` and `memory_available` are the memory of the machine, 
 available on the platform are `null`. Inside a container, the load average and the memory are those of the host.
 
 ### Sensors
-The number of sensors the node is connected to is published to `nodes/<NODE_ID>/sensors`:
+The number of sensors the node is connected to is published to `nodes/<NODE_ID>/statistics/sensors`:
 ```json
 {"connected": 12, "disabled": 1, "unconfigured": 2}
 ```
