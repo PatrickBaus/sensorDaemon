@@ -121,7 +121,7 @@ def dev(number):
 
 def found(number=12345, host=HOST, **kwargs):
     """A DeviceFoundEvent of a device, whose uuid is derived from a number"""
-    values = {"driver": "tinkerforge2", "label": "Lab temperature", "enabled": True} | kwargs
+    values = {"driver": "bricklet_temperature_v2", "label": "Lab temperature", "enabled": True} | kwargs
     return DeviceFoundEvent(host_uuid=host, device_uuid=dev(number), **values)
 
 
@@ -187,7 +187,7 @@ def test_the_topics_and_payloads(broker_params):
     event = found()
     assert list(json.loads(manager.device_info(event)).items()) == [
         ("label", "Lab temperature"),
-        ("driver", "tinkerforge2"),
+        ("driver", "bricklet_temperature_v2"),  # The type of the device
         ("enabled", True),
         ("started", event.timestamp),
         ("node_started", status.started),

@@ -531,7 +531,7 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
     # The device is announced by the id of its config, not by its uid, because the uid can be changed
     assert events[0] == DeviceFoundEvent(
         host_uuid=host_uuid,
-        driver="tinkerforge2",
+        driver="bricklet_temperature_v2",
         device_uuid=sensor_uuid,
         label="Test bricklet",
         enabled=True,

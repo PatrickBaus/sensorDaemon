@@ -26,7 +26,8 @@ class DevicePresence:
     host_uuid: UUID
         The uuid of the host config of the transport, that found the device
     driver: str
-        The driver of the transport
+        The type of the device, e.g. "bricklet_temperature_v2" for a Tinkerforge bricklet, "pid" for a LabNode or the
+        sensor driver of a generic device, e.g. "generic_scpi2". It is published as `driver` in the device info.
     """
 
     def __init__(self, host_uuid: UUID, driver: str) -> None:

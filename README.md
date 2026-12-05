@@ -183,7 +183,7 @@ deleted or assigned to another node. The messages of its devices are deleted wit
 #### Devices
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
 ```json
-{"label": "Lab humidity", "driver": "tinkerforge2", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
+{"label": "Lab humidity", "driver": "bricklet_humidity_v2", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
 ```
 * `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
   can be changed in the device.
@@ -197,7 +197,12 @@ deleted or assigned to another node. The messages of its devices are deleted wit
     is served. The others are not served or published, and a warning naming the uid and the hosts is logged once. When
     the served device is gone, e.g. because it was unplugged or its host disconnected, a waiting device of another host
     is served instead.
-* `driver` is the driver of the host.
+* `driver` is the type of the device, not the driver of its host:
+  * Tinkerforge bricks and bricklets: the lower case name of the device identifier of tinkerforge-async, e.g.
+    `bricklet_humidity_v2` or `brick_master`. Unlike the display name, it is stable.
+  * APQ LabNodes: the lower case name of the device identifier of labnode-async, e.g. `pid`.
+  * Generic sensors (Ethernet and GPIB): the sensor driver of their sensor config, e.g. `generic_scpi2` or
+    `hp3478a2`, because a generic SCPI device has no device type.
 * `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is
   published, but does not stream data. A LabNode without a sensor config is published with `"label": null` and
   `"enabled": false`. The info is updated, when the label or the enabled flag change.

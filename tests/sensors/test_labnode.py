@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from aiostream import pipe, streamcontext
+from labnode_async.devices import DeviceIdentifier
 
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
@@ -29,6 +30,11 @@ class FakeLabnode:
 
     def __str__(self) -> str:
         return "Fake LabNode"
+
+    @classmethod
+    def device_identifier(cls) -> DeviceIdentifier:
+        """The type of the LabNode"""
+        return DeviceIdentifier.PID
 
     async def get_uuid(self):
         """The uuid of the LabNode"""
@@ -126,7 +132,7 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     assert connected_state.connected and not disconnected.connected
     assert found_event == DeviceFoundEvent(
         host_uuid=transport.host_uuid,
-        driver="labnode",
+        driver="pid",  # The type of the LabNode, not the driver of its host
         device_uuid=device.uuid,
         timestamp=found_event.timestamp,
     )

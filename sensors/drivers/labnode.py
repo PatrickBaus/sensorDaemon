@@ -41,6 +41,16 @@ class LabnodeSensor:
         self.__entry = SensorEntry(driver="labnode", host=host)
 
     @property
+    def device_type(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The type of the LabNode, the lower case name of its device identifier, e.g. "pid" for a PID controller
+        """
+        return self._device.device_identifier().name.lower()
+
+    @property
     def uuid(self) -> UUID:
         """
         Returns

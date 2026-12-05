@@ -193,12 +193,24 @@ class TinkerforgeSensor:
         """
         return self.__host_label
 
+    @property
+    def device_type(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The type of the brick or bricklet, the lower case name of its device identifier, e.g.
+            "bricklet_temperature_v2". It does not change between firmware versions or library releases, unlike its
+            display name.
+        """
+        return self.__device.DEVICE_IDENTIFIER.name.lower()
+
     def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device
         self.__host = host
         self.__host_label = host_label
         # The bricklet is announced as found by its host, while it has a config. Without a host, it is not announced.
-        self.__presence = None if host is None else DevicePresence(host_uuid=host, driver=self.driver())
+        self.__presence = None if host is None else DevicePresence(host_uuid=host, driver=self.device_type)
         self._logger = logging.getLogger(__name__)
         # The sensor is registered as connected while it is enumerated by its host
         self.__entry = SensorEntry(driver="tinkerforge", host=host, uid=device.uid)

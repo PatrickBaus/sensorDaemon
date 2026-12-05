@@ -150,7 +150,7 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
     assert presence == [
         DeviceFoundEvent(
             host_uuid=host_uuid,
-            driver="generic_ethernet2",
+            driver="generic_scpi2",  # The sensor driver of the device, not the driver of its host
             device_uuid=sensor_uuid,
             label="Test sensor",
             enabled=True,
