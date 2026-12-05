@@ -5,9 +5,14 @@ This file contains an IP connection class that simplifies the asyncio streamread
 import asyncio
 import errno
 import logging
+import socket
 from asyncio import StreamReader, StreamWriter
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
+
+DEFAULT_KEEPALIVE_IDLE = 10.0  # in seconds, the time without data, before the first keepalive probe is sent
+DEFAULT_KEEPALIVE_INTERVAL = 5.0  # in seconds, the time between two unanswered keepalive probes
+DEFAULT_KEEPALIVE_COUNT = 3  # The number of unanswered keepalive probes, after which the connection is dead
 
 
 class ConnectionLostError(ConnectionError):
@@ -34,7 +39,65 @@ class HostRefusedError(ConnectionError):
     """
 
 
-class GenericIpConnection:
+def enable_tcp_keepalive(sock: Any, idle: float, interval: float, count: int) -> bool:
+    """
+    Enable TCP keepalive on a socket, so that the operating system detects a host that vanished without closing the
+    connection, e.g. after a power loss or if the cable was pulled. Without it, an idle connection looks healthy
+    forever. The connection is declared dead after `idle` + `count` * `interval` seconds without an answer and the
+    socket fails with ETIMEDOUT.
+
+    Parameters
+    ----------
+    sock: socket.socket or asyncio.trsock.TransportSocket
+        The socket of the connection
+    idle: float
+        The time in seconds without data, before the first probe is sent
+    interval: float
+        The time in seconds between two unanswered probes
+    count: int
+        The number of unanswered probes, after which the connection is dead
+
+    Returns
+    -------
+    bool
+        True, if keepalive was enabled and the idle time, the interval and the count were all set. If False, the
+        operating system does not detect a dead peer in time on its own.
+    """
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        return False
+    # macOS calls the idle time TCP_KEEPALIVE. The values are whole seconds.
+    options = (
+        (getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None)), max(1, round(idle))),
+        (getattr(socket, "TCP_KEEPINTVL", None), max(1, round(interval))),
+        (getattr(socket, "TCP_KEEPCNT", None), max(1, count)),
+    )
+    configured = True
+    for option, value in options:
+        try:
+            if option is None:
+                raise OSError("Not supported by the operating system")
+            sock.setsockopt(socket.IPPROTO_TCP, option, value)
+        except OSError:
+            configured = False
+    if not configured and hasattr(socket, "SIO_KEEPALIVE_VALS"):
+        # Windows before Windows 10 version 1709 only sets the idle time and the interval, in milliseconds, with an
+        # ioctl. The number of probes is fixed by the operating system, so it does not count as configured. The
+        # TransportSocket of asyncio does not offer ioctl(), so it is called on a socket object, that shares the handle.
+        raw_socket = socket.socket(fileno=sock.fileno())
+        try:
+            raw_socket.ioctl(  # type: ignore[attr-defined]  # Only available on Windows
+                socket.SIO_KEEPALIVE_VALS, (1, round(idle * 1000), round(interval * 1000))
+            )
+        except OSError:
+            pass
+        finally:
+            raw_socket.detach()  # Do not close the socket of the connection
+    return configured
+
+
+class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
     """
     A generic IP connection that wraps the asyncio stream reader/writer and creates a context manager for connecting
     and disconnecting the ip connection.
@@ -101,7 +164,16 @@ class GenericIpConnection:
         """
         return self.__writer is not None and not self.__writer.is_closing()
 
-    def __init__(self, hostname: str, port: int, timeout: float | None = None) -> None:
+    def __init__(  # pylint: disable=too-many-arguments  # The keepalive settings are keyword-only
+        self,
+        hostname: str,
+        port: int,
+        timeout: float | None = None,
+        *,
+        keepalive_idle: float = DEFAULT_KEEPALIVE_IDLE,
+        keepalive_interval: float = DEFAULT_KEEPALIVE_INTERVAL,
+        keepalive_count: int = DEFAULT_KEEPALIVE_COUNT,
+    ) -> None:
         """
         Create a new IpConnection. `hostname` and `port` parameters can be None if they are provided when calling
         `connect()`
@@ -114,9 +186,19 @@ class GenericIpConnection:
             port on the host
         timeout: int or None
             The timeout used during initial connection. The read timeout can be given separately to the `read()` call.
+        keepalive_idle: float
+            The time in seconds without data, before the operating system probes the host with TCP keepalive. A host
+            that vanished without closing the connection, e.g. after a power loss, is detected after `keepalive_idle`
+            + `keepalive_interval` * `keepalive_count` seconds. The connection is then lost, like a connection closed
+            by the host.
+        keepalive_interval: float
+            The time in seconds between two unanswered keepalive probes
+        keepalive_count: int
+            The number of unanswered keepalive probes, after which the host is considered dead
         """
         self.__hostname, self.__port = hostname, port
         self.__timeout = timeout
+        self.__keepalive = keepalive_idle, keepalive_interval, keepalive_count
         self.__writer: StreamWriter | None
         self.__reader: StreamReader | None
         self.__writer, self.__reader = None, None
@@ -159,7 +241,7 @@ class GenericIpConnection:
 
         try:
             # wait_for() blocks until the request is done if timeout is None
-            self.__reader, self.__writer = await asyncio.wait_for(
+            reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(self.__hostname, self.__port), timeout=self.__timeout
             )
         except OSError as exc:
@@ -168,6 +250,18 @@ class GenericIpConnection:
             if exc.errno == errno.ECONNREFUSED:
                 raise HostRefusedError(f"Host refused the connection ({self.hostname}:{self.port})") from None
             raise
+
+        # Detect a host, that vanished without closing the connection. A generic device has no command, that could be
+        # sent to it without side effects, so there is no fallback, if the operating system cannot do it. The drivers
+        # still notice a dead host, when their next query times out.
+        self.__reader, self.__writer = reader, writer
+        sock = writer.get_extra_info("socket")
+        if sock is None or not enable_tcp_keepalive(sock, *self.__keepalive):
+            self.__logger.warning(
+                "TCP keepalive is not supported for host %s. A host, that vanishes while the connection is idle, is "
+                "only detected by the next request.",
+                self.uri,
+            )
 
     async def disconnect(self):
         """
@@ -213,29 +307,32 @@ class GenericIpConnection:
             self.__logger.debug("Data read from host (%s:%d): %s", self.__hostname, self.__port, data)
 
             return data
-        except asyncio.TimeoutError:
-            self.__logger.debug("Timeout (>%g s) while reading data from %s", timeout, self)
-            raise
         except asyncio.IncompleteReadError as exc:
-            if len(exc.partial) > 0:  # pylint: disable=no-else-return
+            if len(exc.partial) > 0:
                 self.__logger.warning(
                     "Incomplete read request from host (%s:%d). Check your data.", self.__hostname, self.__port
                 )
                 return exc.partial
-            else:
-                self.__logger.error("Connection error. The host (%s:%d) did not reply.", self.__hostname, self.__port)
-                try:
-                    await self.disconnect()
-                except Exception:  # pylint: disable=broad-except
-                    # We could get back *anything*. So we catch everything and throw it away.
-                    # We are shutting down anyway.
-                    self.__logger.exception("Exception during read error.")
-                raise ConnectionLostError(
-                    f"IP connection error. The host '{self.__hostname}:{self.__port}' did not reply"
-                ) from None
         except asyncio.LimitOverrunError:  # pylint: disable=try-except-raise
             # TODO: catch asyncio.LimitOverrunError?
             raise
+        except OSError as exc:
+            if isinstance(exc, TimeoutError) and exc.errno is None:
+                # The timeout of this read. An ETIMEDOUT of the socket, raised if the TCP keepalive of the operating
+                # system declared the host dead, is a lost connection.
+                self.__logger.debug("Timeout (>%g s) while reading data from %s", timeout, self)
+                raise
+        # The host has closed the connection or it is gone
+        self.__logger.error("Connection error. The host (%s:%d) did not reply.", self.__hostname, self.__port)
+        try:
+            await self.disconnect()
+        except Exception:  # pylint: disable=broad-except
+            # We could get back *anything*. So we catch everything and throw it away.
+            # We are shutting down anyway.
+            self.__logger.exception("Exception during read error.")
+        raise ConnectionLostError(
+            f"IP connection error. The host '{self.__hostname}:{self.__port}' did not reply"
+        ) from None
 
     async def read(
         self, length: int | None = None, character: bytes | None = None, timeout: float | None = None
