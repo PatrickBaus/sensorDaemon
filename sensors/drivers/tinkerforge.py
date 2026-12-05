@@ -35,6 +35,9 @@ from sensors.drivers.shared import DeviceStatus
 # value the device does not accept (ValueError, which includes InvalidSidError), a value that cannot be converted
 # (ArithmeticError, e.g. decimal.InvalidOperation), or a value out of range of the Tinkerforge protocol (struct.error).
 INVALID_CONFIGURATION_ERRORS = (TypeError, ValueError, ArithmeticError, struct.error)
+# The time in seconds between two attempts to configure a device, that rejected a function, e.g. a bricklet in bootloader
+# mode while it is flashed
+UNSUPPORTED_RETRY_INTERVAL = 5.0
 
 
 def error_name(exc: BaseException) -> str:
@@ -396,33 +399,42 @@ class TinkerforgeSensor:
 
     async def _unless_unsupported(self, source: Stream[DataEvent]) -> AsyncGenerator[DataEvent, None]:
         """
-        Stream the data of the device until it rejects a function as not supported. This only stops this sensor, not
-        the connection to the host and the other devices of the host. A bricklet in bootloader mode, e.g. while it is
-        flashed, rejects all functions of its firmware. When it starts its firmware again, it sends a CONNECTED
-        enumeration, which replaces the sensor, so it is configured again. A new config is applied as well. The device
-        stays announced as found, because it is still connected.
+        Stream the data of the device. If it rejects a function as not supported, configure it again every
+        `UNSUPPORTED_RETRY_INTERVAL` seconds. This only affects this sensor, not the connection to the host and the
+        other devices of the host. A bricklet in bootloader mode, e.g. while it is flashed, rejects all functions of its
+        firmware until it runs its firmware again. It does not depend on the CONNECTED enumeration, that the bricklet
+        sends when its firmware starts, because that enumeration is lost if the connection to the host is restarted at
+        the same time. A new config is applied as well. The device stays announced as found, because it is still
+        connected.
 
         Parameters
         ----------
         source: Stream of DataEvent
-            The configuration and the data of the device
+            The configuration and the data of the device. It is iterated again for each attempt.
 
         Yields
         ------
         DataEvent
             The data of the device
         """
-        try:
-            async with streamcontext(source) as streamer:
-                async for item in streamer:
-                    yield item
-        except FunctionNotSupportedError as exc:
-            self._logger.warning(
-                "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? The sensor is configured"
-                " again, when the device reconnects or its config changes.",
-                self.device,
-                exc,
-            )
+        rejected = False
+        while "the device rejects a function":
+            try:
+                async with streamcontext(source) as streamer:
+                    async for item in streamer:
+                        yield item
+                return
+            except FunctionNotSupportedError as exc:
+                if not rejected:  # Log once, a bricklet is in bootloader mode for a while, when it is flashed
+                    self._logger.warning(
+                        "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? Retrying every"
+                        " %.0f s.",
+                        self.device,
+                        exc,
+                        UNSUPPORTED_RETRY_INTERVAL,
+                    )
+                rejected = True
+            await asyncio.sleep(UNSUPPORTED_RETRY_INTERVAL)
 
     def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
         """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""

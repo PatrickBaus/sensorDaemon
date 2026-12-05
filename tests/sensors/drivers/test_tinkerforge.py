@@ -21,6 +21,7 @@ from tinkerforge_async.bricklet_thermocouple_v2 import BrickletThermocoupleV2
 from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallbackConfiguration, ThresholdOption
 from tinkerforge_async.ip_connection_helper import pack_payload
 
+import sensors.drivers.tinkerforge as tinkerforge_driver
 from async_event_bus import TopicNotRegisteredError, event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
 from sensor_registry import sensor_registry
@@ -383,18 +384,19 @@ def test_a_bricklet_without_a_host_is_not_announced():
 
 
 @pytest.mark.asyncio
-async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_database, caplog):
+async def test_a_bricklet_in_bootloader_mode_is_configured_again(tinkerforge_database, caplog, monkeypatch):
     """
-    A bricklet in bootloader mode, e.g. while it is flashed, rejects the functions of its firmware. Only this sensor
-    stops, without a traceback, and the error does not tear down the connection to the host. The bricklet is still
-    announced as found. A new config configures it again.
+    A bricklet in bootloader mode, e.g. while it is flashed, rejects the functions of its firmware. The error does not
+    tear down the connection to the host. The sensor tries to configure the bricklet again, until it runs its firmware
+    again, without waiting for an enumeration. The rejection is logged once, without a traceback. The bricklet stays
+    announced as found.
     """
+    monkeypatch.setattr(tinkerforge_driver, "UNSUPPORTED_RETRY_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
     connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
     device = BrickletPtcV2(5555, connection)
-    sensor_uuid = uuid4()
     on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
-    tinkerforge_database[5555] = tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
+    tinkerforge_database[5555] = tinkerforge_config(5555, uuid4(), on_connect=on_connect)
     events: list = []
     subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
 
@@ -402,20 +404,20 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
         async for event in subscription:
             events.append(event)
 
+    def attempts():
+        return connection.names_of_requests().count("SET_MOVING_AVERAGE_CONFIGURATION")
+
     collector = asyncio.create_task(collect())
     await asyncio.sleep(0)
     with caplog.at_level("WARNING"):
         async with streamcontext(TinkerforgeSensor(device, host=uuid4()).stream_data()) as data:
             reading = asyncio.ensure_future(anext(data))
-            await wait_for(lambda: "bootloader mode" in caplog.text)
-            await asyncio.sleep(0.01)
-            assert not reading.done()  # The sensor waits for the device or a new config
+            await wait_for(lambda: attempts() >= 3)  # The bricklet is still in bootloader mode
+            assert not reading.done()
+            assert "SET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests()
             assert [type(event) for event in events] == [DeviceFoundEvent]
 
             connection.unsupported.clear()  # The bricklet runs its firmware again
-            event_bus.publish(
-                "nodes/tinkerforge/5555/update", tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
-            )
             await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
             reading.cancel()
     collector.cancel()

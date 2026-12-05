@@ -11,6 +11,7 @@ from tinkerforge_async.bricklet_ptc_v2 import BrickletPtcV2
 from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, CallbackID
 from tinkerforge_async.ip_connection import EnumerationType
 
+import sensors.transports.tinkerforge as tinkerforge_transport
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
 from sensors.drivers.tinkerforge import TinkerforgeSensor
@@ -198,6 +199,65 @@ async def test_flashing_a_bricklet_does_not_restart_the_transport(tinkerforge_da
                 await asyncio.sleep(0.01)
         assert not task.done()
         connect.assert_awaited_once()  # the connection to the host was not restarted
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_a_device_that_missed_the_enumeration_is_found_later(tinkerforge_database, monkeypatch):
+    """
+    A device may miss the enumeration after the connection is established, e.g. a bricklet that is rebooting after it
+    was flashed. The host is enumerated again, so the device is found and configured. The known devices ignore the
+    repeated enumeration.
+    """
+    monkeypatch.setattr(tinkerforge_transport, "ENUMERATION_INTERVAL", 0.01)
+    connection = FakeTinkerforgeConnection()
+    known, missed = BrickletTemperatureV2(1111, connection), BrickletTemperatureV2(2222, connection)
+    tinkerforge_database[1111] = tinkerforge_config(1111, uuid4())
+    tinkerforge_database[2222] = tinkerforge_config(2222, uuid4())
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
+    connect = AsyncMock()
+    monkeypatch.setattr(transport, "connect", connect)
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    enumerations: asyncio.Queue = asyncio.Queue()
+
+    async def enumerate_devices():
+        enumerations.put_nowait((EnumerationType.AVAILABLE, known))
+        if enumerate_.await_count >= 3:  # The missed device has finished rebooting
+            enumerations.put_nowait((EnumerationType.AVAILABLE, missed))
+
+    enumerate_ = AsyncMock(side_effect=enumerate_devices)
+    monkeypatch.setattr(transport, "enumerate", enumerate_)
+
+    async def read_enumeration():
+        while True:
+            yield await enumerations.get()
+
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+    configured = []
+    original_configure = TinkerforgeSensor._configure  # pylint: disable=protected-access
+
+    async def configure(self, config):
+        configured.append(self.device.uid)
+        return await original_configure(self, config)
+
+    monkeypatch.setattr(TinkerforgeSensor, "_configure", configure)
+
+    async def run():
+        async with transport.stream_data().stream() as streamer:
+            async for _ in streamer:
+                pass
+
+    task = asyncio.create_task(run())
+    try:
+        async with asyncio.timeout(3):
+            while 2222 not in configured:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert configured.count(1111) == 1  # the known device ignores the repeated enumerations
+        connect.assert_awaited_once()
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

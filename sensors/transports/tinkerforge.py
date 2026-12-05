@@ -11,7 +11,7 @@ from functools import partial
 from typing import Any, cast
 from uuid import UUID
 
-from aiostream import Stream, pipe, stream
+from aiostream import Stream, async_, pipe, stream
 from tinkerforge_async import IPConnectionAsync
 from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
@@ -20,6 +20,11 @@ from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
 from sensors.drivers.tinkerforge import TinkerforgeSensor
+
+# The time in seconds between two enumerations of the devices of a host. The host is enumerated when the connection is
+# established, but a device may miss it, e.g. a bricklet that is rebooting after it was flashed. Enumerating again finds
+# those devices. The devices already known ignore the repeated enumeration.
+ENUMERATION_INTERVAL = 60.0
 
 
 class TinkerforgeTransport(IPConnectionAsync):
@@ -181,6 +186,13 @@ class TinkerforgeTransport(IPConnectionAsync):
     def _stream_transport(transport: TinkerforgeTransport):
         # The type hints of call() cannot infer the result of a coroutine function. It needs the type from the context.
         enumeration: Stream[None] = stream.call(transport.enumerate)
+        # Enumerate again every ENUMERATION_INTERVAL seconds to find the devices, that missed an enumeration. repeat()
+        # yields its first item at once, which is dropped, because the host was just enumerated.
+        enumerate_again: Stream[None] = (
+            stream.repeat(None, interval=ENUMERATION_INTERVAL)[1:]
+            | pipe.map(async_(lambda _: transport.enumerate()))
+            | pipe.filter(lambda x: False)
+        )
         sensor_stream = stream.chain(
             enumeration | pipe.filter(lambda x: False),  # drop the result, because we don't care
             # filter() cannot narrow the item type, so the type hints do not know that the None items were removed
@@ -197,7 +209,8 @@ class TinkerforgeTransport(IPConnectionAsync):
                 | pipe.filter(lambda sensor_stream: sensor_stream is not None),
             )
             | pipe.flatten(),
-        ) | context.pipe(
+        )
+        sensor_stream = stream.merge(sensor_stream, enumerate_again) | context.pipe(
             transport,
             on_enter=lambda: logging.getLogger(__name__).info(
                 "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
