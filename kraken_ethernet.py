@@ -39,7 +39,7 @@ from _version import __version__
 from datagram_statistics import DatagramStatistics
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
-from node_logs import NOT_PUBLISHED, NodeLogHandler
+from node_logs import NOT_PUBLISHED, NodeLogHandler, not_published_below_info
 from node_status import (
     AnnounceHandler,
     DetailProvider,
@@ -50,6 +50,9 @@ from node_status import (
     running_in_container,
 )
 from sensor_registry import sensor_registry
+
+# The logger of the MQTT client (aiomqtt and paho)
+MQTT_LOGGER = "mqtt"
 
 
 def load_secret(name: str, *args, **kwargs) -> str:
@@ -248,6 +251,36 @@ class Kraken:
         manager = PresenceManager(node_status=node_status, broker_params=mqtt_params)
         return [asyncio.create_task(manager.run(), name="MQTT presence manager")]
 
+    @staticmethod
+    def _attach_node_log(log_handler: NodeLogHandler | None) -> None:
+        """
+        Publish the log of this node using the log handler, if any.
+
+        Parameters
+        ----------
+        log_handler: NodeLogHandler or None
+            The log handler of this node. None if the node has no id.
+        """
+        if log_handler is not None:
+            logging.getLogger().addHandler(log_handler)
+            # The MQTT client logs every packet it sends at the debug level. aiomqtt sets its logger to WARNING, but if
+            # it is lowered, e.g. to debug a connection, publishing these records would never end.
+            logging.getLogger(MQTT_LOGGER).addFilter(not_published_below_info)
+
+    @staticmethod
+    def _detach_node_log(log_handler: NodeLogHandler | None) -> None:
+        """
+        Stop publishing the log of this node, see `_attach_node_log()`.
+
+        Parameters
+        ----------
+        log_handler: NodeLogHandler or None
+            The log handler of this node. None if the node has no id.
+        """
+        if log_handler is not None:
+            logging.getLogger().removeHandler(log_handler)
+            logging.getLogger(MQTT_LOGGER).removeFilter(not_published_below_info)
+
     async def run(self) -> int:  # pylint: disable=too-many-locals
         """
         Start the daemon and keep it running through the while (True)
@@ -290,8 +323,7 @@ class Kraken:
         database_manager = DatabaseManager(**database_params)
         host_manager = HostManager(node_id=node_id)
 
-        if log_handler is not None:
-            logging.getLogger().addHandler(log_handler)
+        self._attach_node_log(log_handler)
 
         tasks = set()
         mqtt_task = asyncio.create_task(mqtt_manager.run(), name="MQTT manager")
@@ -324,8 +356,7 @@ class Kraken:
                     self._log_worker_failure(task)
         finally:
             await self.shutdown()
-            if log_handler is not None:
-                logging.getLogger().removeHandler(log_handler)
+            self._detach_node_log(log_handler)
 
         return exit_code
 
