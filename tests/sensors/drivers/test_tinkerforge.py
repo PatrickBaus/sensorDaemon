@@ -347,7 +347,7 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     def found(device_uuid, event, label=None, enabled=True):
         return DeviceFoundEvent(
             host_uuid=host,
-            driver="bricklet_temperature_v2",  # The type of the bricklet, not the driver of its host
+            driver="Temperature Bricklet 2.0",  # The type of the bricklet, not the driver of its host
             device_uuid=device_uuid,
             label=label,
             enabled=enabled,

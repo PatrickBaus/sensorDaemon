@@ -183,7 +183,7 @@ deleted or assigned to another node. The messages of its devices are deleted wit
 #### Devices
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
 ```json
-{"label": "Lab humidity", "driver": "bricklet_humidity_v2", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
+{"label": "Lab humidity", "driver": "Humidity Bricklet 2.0", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
 ```
 * `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
   can be changed in the device.
@@ -197,10 +197,11 @@ deleted or assigned to another node. The messages of its devices are deleted wit
     is served. The others are not served or published, and a warning naming the uid and the hosts is logged once. When
     the served device is gone, e.g. because it was unplugged or its host disconnected, a waiting device of another host
     is served instead.
-* `driver` is the type of the device, not the driver of its host:
-  * Tinkerforge bricks and bricklets: the lower case name of the device identifier of tinkerforge-async, e.g.
-    `bricklet_humidity_v2` or `brick_master`. Unlike the display name, it is stable.
-  * APQ LabNodes: the lower case name of the device identifier of labnode-async, e.g. `pid`.
+* `driver` is the human-readable type of the device, not the driver of its host:
+  * Tinkerforge bricks and bricklets: the display name of the device in tinkerforge-async, e.g.
+    `Humidity Bricklet 2.0`, `Temperature Bricklet 2.0` or `Master Brick`.
+  * APQ LabNodes: currently the lower case name of the device identifier of labnode-async, e.g. `pid`, because
+    labnode-async does not provide a human-readable name yet.
   * Generic SCPI sensors (`generic_scpi2`): the model the instrument reports as the second field of its reply to
     `*IDN?`, e.g. `34401A`. The device is published with `generic_scpi2` first. Once the model was read after
     connecting, the info is published again with the model. After a reconnect, the device is published with the model

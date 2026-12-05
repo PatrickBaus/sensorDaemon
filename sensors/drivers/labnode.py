@@ -46,7 +46,8 @@ class LabnodeSensor:
         Returns
         -------
         str
-            The type of the LabNode, the lower case name of its device identifier, e.g. "pid" for a PID controller
+            The type of the LabNode, published as `driver` in its device info. This is the lower case name of its
+            device identifier, e.g. "pid" for a PID controller, because labnode-async has no human-readable name yet.
         """
         return self._device.device_identifier().name.lower()
 

@@ -199,11 +199,11 @@ class TinkerforgeSensor:
         Returns
         -------
         str
-            The type of the brick or bricklet, the lower case name of its device identifier, e.g.
-            "bricklet_temperature_v2". It does not change between firmware versions or library releases, unlike its
-            display name.
+            The human-readable type of the brick or bricklet, its display name, e.g. "Temperature Bricklet 2.0" or
+            "Master Brick"
         """
-        return self.__device.DEVICE_IDENTIFIER.name.lower()
+        # Every brick and bricklet class of tinkerforge-async defines it, but the base class Device does not declare it
+        return self.__device.DEVICE_DISPLAY_NAME  # type: ignore[attr-defined]
 
     def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device

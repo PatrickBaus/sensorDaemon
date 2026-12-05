@@ -26,10 +26,10 @@ class DevicePresence:
     host_uuid: UUID
         The uuid of the host config of the transport, that found the device
     driver: str
-        The type of the device, e.g. "bricklet_temperature_v2" for a Tinkerforge bricklet, "pid" for a LabNode or the
-        sensor driver of a generic device, e.g. "generic_scpi2" or "hp3478a2". It is published as `driver` in the device
-        info. It can be changed later, e.g. to the model of a generic SCPI device, e.g. "34401A", once it was read, see
-        `driver`.
+        The human-readable type of the device, published as `driver` in the device info, e.g. "Temperature Bricklet
+        2.0" for a Tinkerforge bricklet, "pid" for a LabNode (the name of its device identifier) or the sensor driver
+        of a generic device, e.g. "generic_scpi2" or "hp3478a2". It can be changed later, e.g. to the model of a generic
+        SCPI device, e.g. "34401A", once it was read, see `driver`.
     """
 
     def __init__(self, host_uuid: UUID, driver: str) -> None:
