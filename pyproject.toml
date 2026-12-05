@@ -24,7 +24,21 @@ classifiers = [
     "Topic :: Home Automation",
 ]
 keywords = ["IoT", "PID", "PID controller",]
-dynamic = ["dependencies", "version"]
+dynamic = ["version"]
+dependencies = [
+    "aiomqtt~=2.5.1",
+    "aiostream~=0.8.2",
+    "async-gpib~=3.2.0",
+    "beanie~=1.30.0",
+    "gpib-ctypes>=0.3.0",
+    "hp3478a-async~=2.1.0",
+    "labnode-async~=1.1.0",
+    "prologix-gpib-async~=1.8.1",
+    "pydantic~=2.14.4",
+    "python-decouple~=3.8",
+    "simplejson~=4.3.0",
+    "tinkerforge-async~=3.2.0",
+]
 
 [project.urls]
 "Homepage" = "https://github.com/TU-Darmstadt-APQ/lab_temperature-Backend"
@@ -102,6 +116,10 @@ lint = [
     "pylint~=4.1.5",
     "pylint-pydantic~=0.4.1",
 ]
+# Regenerates the hash-pinned requirements.txt, see scripts/update-requirements.sh
+lock = [
+    "uv>=0.13,<0.14",
+]
 # Writes _version.py from the git tag, see [tool.setuptools_scm]
 version = [
     "setuptools-scm~=10.3.4",
@@ -112,10 +130,6 @@ test = [
     "pytest-asyncio~=1.5.0",
     "pytest-cov~=7.1.0",
 ]
-
-[tool.setuptools.dynamic]
-# requirements.txt pins every package with its hashes, which setuptools cannot read
-dependencies = { file = ["requirements.in"] }
 
 [tool.setuptools_scm]
 # The version is taken from the git tag of the release, e.g. 4.7.0. Commits after a tag get a development version
