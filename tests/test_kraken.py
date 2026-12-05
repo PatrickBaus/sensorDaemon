@@ -279,7 +279,7 @@ def test_the_details_of_a_node(environment):
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"), details={"extra": provider})
 
     details = status._NodeStatus__details  # pylint: disable=protected-access
-    assert set(details) == {"statistics/load", "sensors", "extra"}
+    assert set(details) == {"statistics/load", "statistics/sensors", "extra"}
     assert status._NodeStatus__interval == 30  # pylint: disable=protected-access
 
 
@@ -295,5 +295,5 @@ def test_the_statistics_of_the_datagrams_are_published():
     # The logs are published again, when a client asks for the status via nodes/announce
     assert status._NodeStatus__announce_handlers == (log_handler.republish,)  # pylint: disable=protected-access
     details = status._NodeStatus__details  # pylint: disable=protected-access
-    assert set(details) == {"statistics/load", "sensors", "statistics/datagrams"}
+    assert set(details) == {"statistics/load", "statistics/sensors", "statistics/datagrams"}
     assert details["statistics/datagrams"].__self__ is statistics
