@@ -173,24 +173,25 @@ def test_the_topics_and_payloads(broker_params):
     manager = managers.PresenceManager(status, broker_params)
     assert manager.host_topic(HOST, "info") == f"nodes/{NODE_ID}/hosts/{HOST}/info"
     assert manager.host_topic(HOST, "online") == f"nodes/{NODE_ID}/hosts/{HOST}/online"
-    assert json.loads(manager.host_info(host_state(connected=True))) == {
-        "node_started": status.started,
-        "driver": "tinkerforge2",
-        "address": "192.0.2.1:4223",
-        "enabled": True,
-        "label": "Stack",
-        "started": 1700000000.0,
-    }
+    # The keys keep the same order in all info payloads: label first, the start of the node last
+    assert list(json.loads(manager.host_info(host_state(connected=True))).items()) == [
+        ("label", "Stack"),
+        ("driver", "tinkerforge2"),
+        ("address", "192.0.2.1:4223"),
+        ("enabled", True),
+        ("started", 1700000000.0),
+        ("node_started", status.started),
+    ]
     assert manager.device_topic(HOST, dev(1), "info") == f"nodes/{NODE_ID}/hosts/{HOST}/devices/{dev(1)}/info"
     assert manager.device_topic(HOST, dev(1), "online") == f"nodes/{NODE_ID}/hosts/{HOST}/devices/{dev(1)}/online"
     event = found()
-    assert json.loads(manager.device_info(event)) == {
-        "node_started": status.started,
-        "driver": "tinkerforge2",
-        "label": "Lab temperature",
-        "enabled": True,
-        "started": event.timestamp,
-    }
+    assert list(json.loads(manager.device_info(event)).items()) == [
+        ("label", "Lab temperature"),
+        ("driver", "tinkerforge2"),
+        ("enabled", True),
+        ("started", event.timestamp),
+        ("node_started", status.started),
+    ]
 
 
 def test_the_client_id(broker_params):

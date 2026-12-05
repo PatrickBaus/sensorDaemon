@@ -625,12 +625,12 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         """
         return json.dumps(
             {
-                "node_started": self.__node_status.started,
+                "label": event.label,
                 "driver": event.driver,
                 "address": event.address,
                 "enabled": event.enabled,
-                "label": event.label,
                 "started": event.since,
+                "node_started": self.__node_status.started,
             }
         )
 
@@ -668,11 +668,11 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         """
         return json.dumps(
             {
-                "node_started": self.__node_status.started,
-                "driver": event.driver,
                 "label": event.label,
+                "driver": event.driver,
                 "enabled": event.enabled,
                 "started": event.timestamp,
+                "node_started": self.__node_status.started,
             }
         )
 

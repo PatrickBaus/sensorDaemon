@@ -158,7 +158,7 @@ A node serves the hosts assigned to it and the hosts not assigned to any node.
 
 `nodes/<NODE_ID>/hosts/<host_uuid>/info` describes the host:
 ```json
-{"node_started": 1700000000.0, "driver": "tinkerforge2", "address": "192.168.1.50:4223", "enabled": true, "label": "Lab", "started": 1700000002.1}
+{"label": "Lab", "driver": "tinkerforge2", "address": "192.168.1.50:4223", "enabled": true, "started": 1700000002.1, "node_started": 1700000000.0}
 ```
 * `driver` is the driver of the host and `label` the label of the host config.
 * `address` is the address of the host as the transport uses it: `hostname:port` for Ethernet hosts and the board name
@@ -182,7 +182,7 @@ deleted or assigned to another node. The messages of its devices are deleted wit
 #### Devices
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
 ```json
-{"node_started": 1700000000.0, "driver": "tinkerforge2", "label": "Lab humidity", "enabled": true, "started": 1700000005.2}
+{"label": "Lab humidity", "driver": "tinkerforge2", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
 ```
 * `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
   can be changed in the device.
