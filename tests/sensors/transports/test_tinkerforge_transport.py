@@ -641,7 +641,14 @@ class FakeHost:
 
     async def _read_enumeration(self):
         while True:
-            yield await self.enumerations.get()
+            item = await self.enumerations.get()
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+    def fail(self, error: Exception) -> None:
+        """Lose the connection to the host with an error"""
+        self.enumerations.put_nowait(error)
 
     def send(self, enumeration_type: EnumerationType, device=None) -> None:
         """Send an enumeration of the bricklet or another device"""
@@ -730,3 +737,45 @@ async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, 
         await asyncio.gather(*tasks, return_exceptions=True)
         collector.cancel()
     assert not [record for record in caplog.records if "Restarting the transport" in record.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_a_device_with_the_same_uid_takes_over_after_a_connection_error(tinkerforge_database, monkeypatch):
+    """
+    When the connection to the host of the serving sensor fails, its device is only offline. A waiting sensor of another
+    host takes over and announces the device. The presence manager then removes the device from the old host, because
+    it moved to another host of this node.
+    """
+    device_uuid = uuid4()
+    tinkerforge_database[12345] = tinkerforge_config(12345, device_uuid)
+    first, second = FakeHost(monkeypatch, "192.0.2.1"), FakeHost(monkeypatch, "192.0.2.2")
+    collector, events = await collect_presence_events()
+    tasks = [asyncio.create_task(host.run()) for host in (first, second)]
+    try:
+        first.send(EnumerationType.CONNECTED)
+        await wait_until(lambda: served() == {(first.uuid, 12345)})
+        second.send(EnumerationType.CONNECTED)
+        await asyncio.sleep(0.05)
+        first.fail(ConnectionResetError("Connection reset by peer"))
+        await wait_until(lambda: served() == {(second.uuid, 12345)})
+        await asyncio.sleep(0.05)
+        # The events until the takeover. Cancelling the transports below closes their connections without an error.
+        device_events = [event for event in events if isinstance(event, (DeviceFoundEvent, DeviceLostEvent))]
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        collector.cancel()
+
+    # The device went offline on the first host, it was not removed
+    assert DeviceLostEvent(host_uuid=first.uuid, device_uuid=device_uuid) in device_events
+    assert not [event for event in device_events if isinstance(event, DeviceLostEvent) and event.removed]
+    node_info = NodeInfo(node_id=uuid4(), label="Lab", hostname="lab", address=None, version="5.1.0")
+    manager = PresenceManager(
+        NodeStatus(node_info), MQTTParams(hosts="broker.example:1883", username="user", password="secret")
+    )
+    for event in device_events:
+        manager.handle_event(event)
+    assert manager.online == {(second.uuid, device_uuid): True}
+    assert manager.pending[manager.device_topic(first.uuid, device_uuid, "info")] == ""
+    assert manager.pending[manager.device_topic(first.uuid, device_uuid, "online")] == ""
