@@ -20,7 +20,7 @@ from tinkerforge_async.ip_connection import EnumerationType
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
-from sensors.drivers.tinkerforge import TinkerforgeSensor
+from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 
 
 class TinkerforgeTransport(IPConnectionAsync):
@@ -110,14 +110,14 @@ class TinkerforgeTransport(IPConnectionAsync):
         )
         event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
 
-    @staticmethod
-    async def notify_device(enumeration: tuple[EnumerationType, Device]) -> None:
+    async def notify_device(self, enumeration: tuple[EnumerationType, Device]) -> None:
         """
-        Tell the sensor of a device about its enumeration via the event bus. The topic
-        "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the sensor shuts
-        down. The topic "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is AVAILABLE:
-        The device answered an enumeration, so a sensor, that was stopped because the device rejected a function, tries
-        again. A CONNECTED enumeration replaces the sensor, see route_enumeration().
+        Tell the sensor of a device on this host about its enumeration via the event bus. The event is the uuid of this
+        host, so another host of this node with a device of the same uid is not affected, see `enumeration_topic()`.
+        The topic "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the
+        sensor shuts down. The topic "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is
+        AVAILABLE: The device answered an enumeration, so a sensor, that was stopped because the device rejected a
+        function, tries again. A CONNECTED enumeration replaces the sensor, see route_enumeration().
 
         Parameters
         ----------
@@ -125,9 +125,9 @@ class TinkerforgeTransport(IPConnectionAsync):
         """
         enumeration_type, device = enumeration
         if enumeration_type is EnumerationType.DISCONNECTED:
-            event_bus.publish(f"nodes/tinkerforge/{device.uid}/remove", None)
+            event_bus.publish(enumeration_topic(device.uid, "remove"), self.uuid)
         elif enumeration_type is EnumerationType.AVAILABLE:
-            event_bus.publish(f"nodes/tinkerforge/{device.uid}/available", None)
+            event_bus.publish(enumeration_topic(device.uid, "available"), self.uuid)
 
     @staticmethod
     def route_enumeration(

@@ -13,7 +13,9 @@ from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
-from sensors.drivers.tinkerforge import TinkerforgeSensor
+from sensor_registry import sensor_registry
+from sensors.drivers.shared import DeviceStatus
+from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from sensors.transports.tinkerforge import TinkerforgeTransport
 from sensors.transports.transport_factory import transport_factory
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
@@ -47,19 +49,38 @@ def test_only_the_first_enumeration_of_a_device_creates_a_sensor():
     assert queues[12345].qsize() == 2
 
 
+def stack(host: str = "192.0.2.1") -> TinkerforgeTransport:
+    """A transport of a brick daemon"""
+    return TinkerforgeTransport(host, 4223, reconnect_interval=0, label=f"Stack {host}", uuid=uuid4())
+
+
 @pytest.mark.asyncio
-async def test_disconnected_devices_are_notified():
-    """When a device is disconnected, its sensor is told to stop."""
+@pytest.mark.parametrize(
+    "enumeration_type, kind",
+    [(EnumerationType.DISCONNECTED, "remove"), (EnumerationType.AVAILABLE, "available")],
+    ids=["disconnected", "available"],
+)
+async def test_the_sensor_of_the_host_is_notified(enumeration_type, kind):
+    """
+    When a device is disconnected, its sensor is told to stop. When it answers an enumeration, its sensor is told, that
+    it is available. The event is the uuid of the host, that sent the enumeration, so only its sensor acts on it, not
+    the sensor of a device with the same uid on another host. A CONNECTED enumeration replaces the sensor, so it is not
+    notified.
+    """
     device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
-    removed = event_bus.subscribe("nodes/tinkerforge/12345/remove")
-    waiting = asyncio.ensure_future(anext(removed))
+    transport = stack()
+    notified = event_bus.subscribe(enumeration_topic(12345, kind))
+    waiting = asyncio.ensure_future(anext(notified))
     await asyncio.sleep(0)
 
-    await TinkerforgeTransport.notify_device((EnumerationType.CONNECTED, device))  # no notification
-    await TinkerforgeTransport.notify_device((EnumerationType.DISCONNECTED, device))
+    await transport.notify_device((EnumerationType.CONNECTED, device))  # no notification
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    await transport.notify_device((enumeration_type, device))
 
-    assert await asyncio.wait_for(waiting, timeout=1) is None
-    await removed.aclose()
+    # The event is the uuid of the host, so the sensors of other hosts with the same uid ignore it
+    assert await asyncio.wait_for(waiting, timeout=1) == transport.uuid
+    await notified.aclose()
 
 
 @pytest.mark.asyncio
@@ -377,23 +398,6 @@ async def test_the_devices_are_enumerated_again_when_the_connection_is_lost(tink
 
 
 @pytest.mark.asyncio
-async def test_an_enumerated_device_is_announced_to_its_sensor():
-    """A sensor, that was stopped, is told when its device answers an enumeration, but not when it is replaced."""
-    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
-    available = event_bus.subscribe("nodes/tinkerforge/12345/available")
-    waiting = asyncio.ensure_future(anext(available))
-    await asyncio.sleep(0)
-
-    await TinkerforgeTransport.notify_device((EnumerationType.CONNECTED, device))  # no notification
-    await asyncio.sleep(0)
-    assert not waiting.done()
-    await TinkerforgeTransport.notify_device((EnumerationType.AVAILABLE, device))
-
-    assert await asyncio.wait_for(waiting, timeout=1) is None
-    await available.aclose()
-
-
-@pytest.mark.asyncio
 async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_answers_an_enumeration(
     tinkerforge_database, monkeypatch, caplog
 ):
@@ -531,3 +535,124 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
         DeviceLostEvent(host_uuid=host_uuid),
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
     }
+
+
+async def wait_until(condition, timeout: float = 3) -> None:
+    """Wait until the condition is true"""
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+class FakeHost:
+    """A brick daemon with a bricklet of uid 12345. The test sends its enumerations."""
+
+    def __init__(self, monkeypatch, address):
+        self.transport = stack(address)
+        self.device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+        self.enumerations: asyncio.Queue = asyncio.Queue()
+        for name in ("connect", "disconnect", "enumerate"):
+            monkeypatch.setattr(self.transport, name, AsyncMock())
+        monkeypatch.setattr(self.transport, "read_enumeration", self._read_enumeration)
+
+    @property
+    def uuid(self):
+        """The uuid of the host"""
+        return self.transport.uuid
+
+    async def _read_enumeration(self):
+        while True:
+            yield await self.enumerations.get()
+
+    def send(self, enumeration_type: EnumerationType, device=None) -> None:
+        """Send an enumeration of the bricklet or another device"""
+        self.enumerations.put_nowait((enumeration_type, self.device if device is None else device))
+
+    async def run(self) -> None:
+        """Serve the host like the host manager does, which restarts the transport after an unexpected error"""
+        # pylint: disable-next=import-outside-toplevel,protected-access
+        from managers import HostManager
+
+        # pylint: disable-next=protected-access
+        async with HostManager._stream_transport(self.transport, restart_interval=0.05).stream() as streamer:
+            async for _ in streamer:
+                pass
+
+
+def served() -> set:
+    """The hosts and uids of the sensors, that are registered as connected"""
+    return {(entry.host, entry.uid) for entry in sensor_registry.sensors}
+
+
+@pytest.mark.asyncio
+async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, caplog):
+    """
+    Several hosts of one node each have a bricklet with the same uid. The first sensor serves the uid. The others log a
+    warning once and wait, without registering or announcing the device and without disturbing the other devices of
+    their host. Their transports are not restarted. A DISCONNECTED enumeration of a waiting host only stops its own
+    sensor. When the serving sensor stops, a waiting sensor takes over.
+    """
+    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
+    tinkerforge_database[777] = tinkerforge_config(777, uuid4())
+    hosts = [FakeHost(monkeypatch, address) for address in ("192.0.2.1", "192.0.2.2", "192.0.2.3")]
+    events: list = []
+    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
+
+    async def collect():
+        async for event in subscription:
+            events.append(event)
+
+    def warnings():
+        return [record.getMessage() for record in caplog.records if "is already served by host" in record.getMessage()]
+
+    def found_on():
+        return [(event.host_uuid, event.uid) for event in events if isinstance(event, DeviceFoundEvent)]
+
+    collector = asyncio.create_task(collect())
+    tasks = [asyncio.create_task(host.run()) for host in hosts]
+    try:
+        with caplog.at_level("WARNING"):
+            hosts[0].send(EnumerationType.CONNECTED)
+            await wait_until(lambda: found_on() == [(hosts[0].uuid, 12345)])
+            hosts[1].send(EnumerationType.CONNECTED, BrickletTemperatureV2(777, FakeTinkerforgeConnection()))
+            hosts[1].send(EnumerationType.CONNECTED)
+            hosts[2].send(EnumerationType.CONNECTED)
+            await wait_until(lambda: len(warnings()) == 2 and (hosts[1].uuid, 777) in served())
+            await asyncio.sleep(0.05)
+            # The waiting sensors are not registered, the other device of the second host is served
+            assert served() == {(hosts[0].uuid, 12345), (hosts[1].uuid, 777)}
+            assert await event_bus.call("nodes/tinkerforge/12345/status") == DeviceStatus()
+            assert sorted(warnings()) == [
+                f"The Tinkerforge device with uid 12345 on host {host.uuid} ({host.transport.label}) is already served"
+                f" by host {hosts[0].uuid} ({hosts[0].transport.label}) of this node. Two devices with the same uid"
+                " cannot be served at the same time. It is served, when the other device is gone."
+                for host in sorted(hosts[1:], key=lambda host: str(host.uuid))
+            ]
+
+            # The bricklet of the first host is unplugged: a waiting sensor takes over, the other one keeps waiting
+            hosts[0].send(EnumerationType.DISCONNECTED)
+            await wait_until(lambda: len(served()) == 2 and (hosts[0].uuid, 12345) not in served())
+            await asyncio.sleep(0.05)
+            (holder,) = [host for host in hosts[1:] if (host.uuid, 12345) in served()]
+            (waiting,) = [host for host in hosts[1:] if host is not holder]
+            assert found_on()[-1] == (holder.uuid, 12345)  # Only the sensor, that took over, announced the device
+
+            # The bricklet of the waiting host is unplugged: only its waiting sensor stops
+            waiting.send(EnumerationType.DISCONNECTED)
+            await asyncio.sleep(0.05)
+            assert served() == {(holder.uuid, 12345), (hosts[1].uuid, 777)}
+            assert await event_bus.call("nodes/tinkerforge/12345/status") == DeviceStatus()
+
+            # The bricklet of the serving host is unplugged as well: the stopped sensor does not take over
+            holder.send(EnumerationType.DISCONNECTED)
+            await wait_until(lambda: served() == {(hosts[1].uuid, 777)})
+            await asyncio.sleep(0.05)
+            assert served() == {(hosts[1].uuid, 777)}
+            assert (waiting.uuid, 12345) not in found_on()
+            assert len(warnings()) == 2  # Each waiting sensor warned once
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        collector.cancel()
+    assert not [record for record in caplog.records if "Restarting the transport" in record.getMessage()]

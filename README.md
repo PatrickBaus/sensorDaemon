@@ -159,6 +159,11 @@ them. Each device found is published as a retained message to
   * Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them on every host of
     their driver. A LabNode uses its own uuid as the id of its sensor config. A Tinkerforge bricklet is published once
     its sensor config is found by its uid. Bricklets without a sensor config are not published.
+  * The sensor config of a Tinkerforge bricklet is found by its uid, so a node serves each uid only once. If several
+    hosts of a node have a brick or bricklet with the same uid, e.g. because a uid was changed, the device found first
+    is served. The others are not served or published, and a warning naming the uid and the hosts is logged once. When
+    the served device is gone, e.g. because it was unplugged or its host disconnected, a waiting device of another host
+    is served instead.
 * `driver` is the driver of the host. `uid` is informational only: the uid of a Tinkerforge bricklet in decimal or the
   serial number of a LabNode.
 * `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated

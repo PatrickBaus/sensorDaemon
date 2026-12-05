@@ -25,7 +25,7 @@ from async_event_bus import TopicNotRegisteredError, event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
 from sensor_registry import sensor_registry
 from sensors.drivers.shared import DeviceStatus
-from sensors.drivers.tinkerforge import TinkerforgeSensor
+from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
 
 
@@ -177,7 +177,7 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
         # The bricklet is disconnected
         reading = asyncio.ensure_future(anext(data))
         await asyncio.sleep(0.01)
-        event_bus.publish("nodes/tinkerforge/12345/remove", None)
+        event_bus.publish(enumeration_topic(12345, "remove"), host_uuid)
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(reading, timeout=3)
 
@@ -446,20 +446,24 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enum
     def warnings():
         return [record for record in caplog.records if "bootloader mode" in record.getMessage()]
 
+    host = uuid4()
     with caplog.at_level("WARNING"):
-        async with streamcontext(TinkerforgeSensor(device, host=uuid4()).stream_data()) as data:
+        async with streamcontext(TinkerforgeSensor(device, host=host).stream_data()) as data:
             reading = asyncio.ensure_future(anext(data))
             await wait_for(lambda: len(warnings()) == 1)
             await asyncio.sleep(0.05)
             assert attempts() == 1  # The sensor waits, it does not try again on its own
 
-            event_bus.publish("nodes/tinkerforge/5555/available", None)  # Enumerated, but still in bootloader mode
+            event_bus.publish(enumeration_topic(5555, "available"), uuid4())  # Another host: ignored
+            await asyncio.sleep(0.05)
+            assert attempts() == 1
+            event_bus.publish(enumeration_topic(5555, "available"), host)  # Enumerated, but still in bootloader
             await wait_for(lambda: len(warnings()) == 2)
             assert attempts() == 2
             assert "SET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests()
 
             connection.unsupported.clear()  # The bricklet runs its firmware again
-            event_bus.publish("nodes/tinkerforge/5555/available", None)
+            event_bus.publish(enumeration_topic(5555, "available"), host)
             await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
             assert not reading.done()
             reading.cancel()
