@@ -344,12 +344,14 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
         sensor._announce({"uuid": first})  # pylint: disable=protected-access
         sensor._announce({"uuid": str(first)})  # pylint: disable=protected-access  # An update of the same config
         sensor._announce({"uuid": second})  # pylint: disable=protected-access  # Another config
+        # pylint: disable-next=protected-access  # The label and the enabled flag of the config changed
+        sensor._announce({"uuid": second, "label": "Lab", "enabled": False})
         sensor._announce(None)  # pylint: disable=protected-access  # The config was removed
         sensor._announce({"uuid": first})  # pylint: disable=protected-access
     await asyncio.sleep(0)
     collector.cancel()
 
-    def found(device_uuid, event):
+    def found(device_uuid, event, label=None, enabled=True):
         return DeviceFoundEvent(
             host_uuid=host,
             host_label="Stack",
@@ -357,6 +359,8 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
             device_uuid=device_uuid,
             uid=12345,
             device_type="Temperature Bricklet 2.0",
+            label=label,
+            enabled=enabled,
             timestamp=event.timestamp,
         )
 
@@ -364,8 +368,9 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
         found(first, events[0]),
         DeviceLostEvent(host_uuid=host, device_uuid=first),
         found(second, events[2]),
+        found(second, events[3], label="Lab", enabled=False),  # Announced again, the device is not lost
         DeviceLostEvent(host_uuid=host, device_uuid=second),
-        found(first, events[4]),
+        found(first, events[5]),
         DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped
     ]
 

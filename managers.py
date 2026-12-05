@@ -5,6 +5,7 @@ hosts and extract the data stream from them.
 """
 
 import asyncio
+import dataclasses
 import ipaddress
 import itertools
 import logging
@@ -20,7 +21,14 @@ from paho.mqtt.reasoncodes import ReasonCode
 from pydantic import BaseModel, field_validator
 
 from async_event_bus import TopicNotRegisteredError, event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
+from data_types import (
+    PRESENCE_EVENT_TOPIC,
+    DataEvent,
+    DeviceFoundEvent,
+    DeviceLostEvent,
+    HostReleasedEvent,
+    HostStateEvent,
+)
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
@@ -35,6 +43,7 @@ EVENT_BUS_DATA = "sensor_data/all"
 UNASSIGNED_NODE_IDS = (None, UUID(int=0))
 MQTT_DATA_TOPIC = "sensors/{driver}/{uid}/{sid}"
 MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}"
+MQTT_HOST_STATUS_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/status"
 
 
 # A host with an optional port: Either "[IPv6 address]:port" or "hostname:port". The port is optional.
@@ -486,17 +495,20 @@ class MqttManager:
 
 class PresenceManager:  # pylint: disable=too-many-instance-attributes
     """
-    Publishes the devices discovered by the hosts of this node, e.g. Tinkerforge bricklets, as retained MQTT messages to
-    ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The device uuid is the id of the sensor config of the
-    device, because its uid can be changed. A device that is gone is removed from the broker by publishing an empty
-    retained message. Every time the connection to the broker is (re)established, all present devices are published
-    again. Changes made while the broker is unreachable are published after reconnecting. All present devices are also
-    published again, when a client asks for it via ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not
-    deliver retained messages to subscriptions with wildcards. These requests are answered at most once per
-    `announce_interval`.
+    Publishes the hosts served by this node and the devices discovered by them, e.g. Tinkerforge bricklets, as retained
+    MQTT messages. The state of each host is published to ``nodes/<node_id>/hosts/<host_uuid>/status`` and each device
+    to ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The host uuid is the id of the host config, the
+    device uuid is the id of the sensor config of the device, because its uid can be changed. A host, that is no longer
+    served, or a device that is gone, is removed from the broker by publishing an empty retained message. When a host is
+    released, its devices are removed as well. Every time the connection to the broker is (re)established, all hosts and
+    present devices are published again. Changes made while the broker is unreachable are published after reconnecting.
+    All hosts and present devices are also published again, when a client asks for it via ``nodes/announce``, because
+    some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards. These requests are
+    answered at most once per `announce_interval`.
 
-    The payload carries ``started`` of the node status. Device messages are only current while the node is online and
-    their ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an earlier run.
+    The host and device payloads carry ``started`` of the node status. A message is only current while the node is
+    online and its ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an
+    earlier run, e.g. of a node that crashed.
 
     Parameters
     ----------
@@ -507,7 +519,8 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
     reconnect_interval: float, default=5
         The time in seconds to wait between connection attempts.
     announce_interval: float, default=ANNOUNCE_INTERVAL
-        The minimum time in seconds between two answers to the requests of clients to publish the devices again
+        The minimum time in seconds between two answers to the requests of clients to publish the hosts and devices
+        again
     """
 
     def __init__(
@@ -525,7 +538,8 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         self.__announce_interval = announce_interval
         self.__logger = logging.getLogger(__name__)
         self.__devices: dict[tuple[UUID, UUID], DeviceFoundEvent] = {}
-        # The latest message of each topic, that is not published yet. An empty payload removes the device.
+        self.__hosts: dict[UUID, HostStateEvent] = {}
+        # The latest message of each topic, that is not published yet. An empty payload removes the host or device.
         self.__pending: dict[str, str] = {}
         self.__changed = asyncio.Event()
 
@@ -540,6 +554,16 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         return dict(self.__devices)
 
     @property
+    def hosts(self) -> dict[UUID, HostStateEvent]:
+        """
+        Returns
+        -------
+        dict of UUID and HostStateEvent
+            The state of the hosts served by this node by host uuid
+        """
+        return dict(self.__hosts)
+
+    @property
     def pending(self) -> dict[str, str]:
         """
         Returns
@@ -548,6 +572,44 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             The messages not published yet by topic
         """
         return dict(self.__pending)
+
+    def host_topic(self, host_uuid: UUID) -> str:
+        """
+        Parameters
+        ----------
+        host_uuid: UUID
+            The uuid of the host config
+
+        Returns
+        -------
+        str
+            The MQTT topic of the status of the host
+        """
+        return MQTT_HOST_STATUS_TOPIC.format(node_id=self.__node_status.info.node_id, host_uuid=host_uuid)
+
+    def host_payload(self, event: HostStateEvent) -> str:
+        """
+        Parameters
+        ----------
+        event: HostStateEvent
+            The state of the host
+
+        Returns
+        -------
+        str
+            The JSON encoded status of a host
+        """
+        return json.dumps(
+            {
+                "started": self.__node_status.started,
+                "connected": event.connected,
+                "driver": event.driver,
+                "address": event.address,
+                "enabled": event.enabled,
+                "label": event.label,
+                "since": event.since,
+            }
+        )
 
     def device_topic(self, host_uuid: UUID, device_uuid: UUID) -> str:
         """
@@ -586,58 +648,71 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 "uid": event.uid,
                 "device_type": event.device_type,
                 "host_label": event.host_label,
+                "label": event.label,
+                "enabled": event.enabled,
                 "seen_since": event.timestamp,
             }
         )
 
     def handle_event(self, event: Any) -> None:
         """
-        Update the registry of present devices and queue the messages to publish.
+        Update the registry of hosts and present devices and queue the messages to publish.
 
         Parameters
         ----------
-        event: DeviceFoundEvent or DeviceLostEvent
-            The event sent by a transport
+        event: DeviceFoundEvent or DeviceLostEvent or HostStateEvent or HostReleasedEvent
+            The event sent by a transport or the sensor registry
         """
         if isinstance(event, DeviceFoundEvent):
             key = (event.host_uuid, event.device_uuid)
-            if key in self.__devices:
-                return  # The device was enumerated again. Keep the time it was found first.
+            previous = self.__devices.get(key)
+            if previous is not None:
+                # The device was enumerated again or its config changed. Keep the time it was found first.
+                event = dataclasses.replace(event, timestamp=previous.timestamp)
+                if event == previous:
+                    return
             self.__devices[key] = event
             self.__pending[self.device_topic(*key)] = self.device_payload(event)
-        elif isinstance(event, DeviceLostEvent):
-            for key in [
-                key for key in self.__devices if key[0] == event.host_uuid and event.device_uuid in (None, key[1])
-            ]:
+        elif isinstance(event, (DeviceLostEvent, HostReleasedEvent)):
+            # A released host has no devices anymore
+            device_uuid = event.device_uuid if isinstance(event, DeviceLostEvent) else None
+            for key in [key for key in self.__devices if key[0] == event.host_uuid and device_uuid in (None, key[1])]:
                 del self.__devices[key]
                 self.__pending[self.device_topic(*key)] = ""
+            if isinstance(event, HostReleasedEvent) and self.__hosts.pop(event.host_uuid, None) is not None:
+                self.__pending[self.host_topic(event.host_uuid)] = ""
+        elif isinstance(event, HostStateEvent):
+            self.__hosts[event.host_uuid] = event
+            self.__pending[self.host_topic(event.host_uuid)] = self.host_payload(event)
         else:
             self.__logger.error("Dropping malformed presence event: %s", event)
             return
         self.__changed.set()
 
     def _queue_all(self) -> None:
-        """Queue all present devices to be published again."""
+        """Queue all hosts and present devices to be published again."""
+        for host_uuid, host in self.__hosts.items():
+            self.__pending[self.host_topic(host_uuid)] = self.host_payload(host)
         for key, event in self.__devices.items():
             self.__pending[self.device_topic(*key)] = self.device_payload(event)
 
     async def _announce(self) -> None:
-        """Publish all present devices again."""
+        """Publish all hosts and present devices again."""
         self._queue_all()
         self.__changed.set()
 
     @staticmethod
     async def _receive_requests(mqtt_client: aiomqtt.Client, throttle: RequestThrottle) -> None:
         """
-        Pass the requests of clients to publish the devices again to the throttle. Return or raise, when the connection
-        is lost.
+        Pass the requests of clients to publish the hosts and devices again to the throttle. Return or raise, when the
+        connection is lost.
 
         Parameters
         ----------
         mqtt_client: aiomqtt.Client
             The client connected to the broker
         throttle: RequestThrottle
-            The throttle, that publishes the devices again
+            The throttle, that publishes the hosts and devices again
         """
         # Iterating the messages raises an MqttError, when the connection is lost.
         async for message in mqtt_client.messages:
@@ -645,13 +720,14 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 throttle.request()
 
     async def _session(self, mqtt_client: aiomqtt.Client) -> None:
-        """Publish all present devices, then every change, until the connection fails."""
+        """Publish all hosts and present devices, then every change, until the connection fails."""
         self._queue_all()
         await mqtt_client.subscribe(ANNOUNCE_TOPIC, qos=1)
         throttle = RequestThrottle(self.__announce_interval)
         announcer = asyncio.create_task(throttle.run(self._announce))
         # Watch the connection while waiting for changes. Otherwise, a lost connection would only be noticed by the
-        # next publish and the devices would not be published again after a broker restart without persistence.
+        # next publish and the hosts and devices would not be published again after a broker restart without
+        # persistence.
         watcher = asyncio.create_task(self._receive_requests(mqtt_client, throttle))
         try:
             while "connected":
@@ -674,7 +750,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             announcer.cancel()
 
     async def _publisher(self) -> None:
-        """Connect to the brokers in turn and publish the devices. Reconnect, if the connection fails."""
+        """Connect to the brokers in turn and publish the hosts and devices. Reconnect, if the connection fails."""
         worker_name = "presence"
         error_code: str | int = 0  # 0 = success
         previous_reconnect_attempt = asyncio.get_running_loop().time() - self.__reconnect_interval
@@ -690,7 +766,9 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                     **self.__broker.model_dump(exclude={"hosts"}),
                 ) as mqtt_client:
                     self.__logger.info(
-                        "Worker (%s): Publishing the devices of this node to MQTT broker (%s:%i).", worker_name, *host
+                        "Worker (%s): Publishing the hosts and devices of this node to MQTT broker (%s:%i).",
+                        worker_name,
+                        *host,
                     )
                     error_code = 0
                     await self._session(mqtt_client)
@@ -698,7 +776,8 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 mqtt_error_code = MqttManager._mqtt_error_code(exc)
                 if mqtt_error_code is None:
                     self.__logger.exception(
-                        "Worker (%s): Error while publishing the devices to MQTT broker (%s:%i). Reconnecting.",
+                        "Worker (%s): Error while publishing the hosts and devices to MQTT broker (%s:%i). "
+                        "Reconnecting.",
                         worker_name,
                         *host,
                     )
@@ -847,11 +926,35 @@ class HostManager:  # pylint: disable=too-few-public-methods
             | tracked_host.pipe(HostEntry.from_transport(transport))
         )
 
-    @staticmethod
-    def _is_config_valid(node_id: UUID | None, config: dict[str, Any]) -> bool:
+    @classmethod
+    def _serve_host(cls, transport: Any, enabled: bool):
         """
-        A config is valid if it is enabled and assigned to this logger node. The latter is the case if either this node
-        has no uuid, the config has no node id (served by loggers) or the config matches this node id.
+        Serve a host assigned to this node. The transport of an enabled host streams its data. A disabled host is only
+        registered, so that its state is published, until its config changes.
+
+        Parameters
+        ----------
+        transport: Any
+            The transport of the host
+        enabled: bool
+            True if the host config is enabled
+
+        Returns
+        -------
+        Stream
+            The data stream of the transport, or a stream without data for a disabled host
+        """
+        if enabled:
+            return cls._stream_transport(transport)
+        return stream.never() | tracked_host.pipe(HostEntry.from_transport(transport, enabled=False))
+
+    @staticmethod
+    def _is_served(node_id: UUID | None, config: dict[str, Any] | None) -> bool:
+        """
+        A host is served by this node, if it is assigned to this logger node, whether it is enabled or not. This is the
+        case if either this node has no uuid, the config has no node id (served by all nodes) or the config matches this
+        node id. A disabled host is served, but not connected.
+
         Parameters
         ----------
         node_id: UUID
@@ -862,12 +965,10 @@ class HostManager:  # pylint: disable=too-few-public-methods
         Returns
         -------
         bool
-            True if the configuration is valid and served by this node.
+            True if the host is served by this node.
         """
-        return (
-            config is not None
-            and config["enabled"]
-            and (config["node_id"] in UNASSIGNED_NODE_IDS or node_id is None or config["node_id"] == node_id)
+        return config is not None and (
+            config["node_id"] in UNASSIGNED_NODE_IDS or node_id is None or config["node_id"] == node_id
         )
 
     async def run(self) -> None:
@@ -884,11 +985,10 @@ class HostManager:  # pylint: disable=too-few-public-methods
                 stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{item}/update")),
             )
             | pipe.until(lambda config: config is None)
-            | pipe.map(lambda config: config if self._is_config_valid(self.__node_id, config) else None)
-            | pipe.map(self._create_transport)
-            | pipe.switchmap(
-                lambda transport: stream.empty() if transport is None else self._stream_transport(transport)
-            )
+            # A disabled host is still served, so that its state is published
+            | pipe.map(lambda config: config if self._is_served(self.__node_id, config) else None)
+            | pipe.map(lambda config: (self._create_transport(config), config is not None and config["enabled"]))
+            | pipe.switchmap(lambda item: stream.empty() if item[0] is None else self._serve_host(*item))
             | pipe.action(lambda data: event_bus.publish("wamp/publish", data))
         )
 

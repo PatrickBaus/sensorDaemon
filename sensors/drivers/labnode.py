@@ -14,6 +14,7 @@ from labnode_async.labnode import Labnode
 
 from async_event_bus import event_bus
 from data_types import DataEvent
+from device_presence import DevicePresence
 from errors import ConfigurationError, SensorNotReady
 from helper_functions import call_safely, create_device_function
 from sensor_registry import SensorEntry, tracked
@@ -90,10 +91,17 @@ class LabnodeSensor:
         self.__entry.uuid = self.__uuid
         self.__uid = await self._device.get_serial()
 
-    def stream_data(self) -> Stream[DataEvent]:
+    def stream_data(self, presence: DevicePresence | None = None) -> Stream[DataEvent]:
         """
         Generate the initial configuration of the sensor, configure it, and finally stream the data from the sensor.
         If there is a configuration update, reconfigure the sensor and start streaming again.
+
+        Parameters
+        ----------
+        presence: DevicePresence or None
+            The presence of the LabNode on its host. The label and enabled flag of each new config are announced with
+            it. None, if the LabNode is not announced.
+
         Returns
         -------
         Stream of DataEvent
@@ -121,6 +129,7 @@ class LabnodeSensor:
                     self._device,
                 )
             )
+            | pipe.action(lambda config: self._announce(presence, config))
             | pipe.map(self._create_config)
             | pipe.action(self.__entry.configure)
             | pipe.switchmap(
@@ -132,6 +141,21 @@ class LabnodeSensor:
         )
 
         return data_stream
+
+    def _announce(self, presence: DevicePresence | None, config: Any) -> None:
+        """
+        Announce the label and the enabled flag of the config of the LabNode. A LabNode without a config is still
+        present, because it uses its own uuid as the id of its config.
+
+        Parameters
+        ----------
+        presence: DevicePresence or None
+            The presence of the LabNode. None, if it is not announced.
+        config: dict or None
+            The config of the LabNode. None, if it has none (anymore).
+        """
+        if presence is not None:
+            presence.update(self.__uuid, config)
 
     def _create_config(self, config: dict[str, Any] | None) -> dict[str, Any] | None:
         if config is None:

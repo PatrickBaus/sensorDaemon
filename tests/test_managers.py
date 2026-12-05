@@ -4,6 +4,7 @@
 # pylint: disable=protected-access,redefined-outer-name,too-many-public-methods
 
 import asyncio
+import dataclasses
 import errno
 from datetime import datetime
 from decimal import Decimal
@@ -12,6 +13,7 @@ from uuid import UUID, uuid4
 
 import aiomqtt
 import pytest
+from aiostream import stream
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 from pydantic import ValidationError
@@ -453,26 +455,26 @@ class TestHostManager:
             (None, {"enabled": True, "node_id": None}, True),
             (uuid4(), {"enabled": True, "node_id": None}, True),
             (None, {"enabled": True, "node_id": uuid4()}, True),
-            (uuid4(), {"enabled": False, "node_id": None}, False),
+            (uuid4(), {"enabled": False, "node_id": None}, True),  # A disabled host is served, but not connected
         ],
     )
-    def test_is_config_valid(self, node_id, config, expected):
-        """Validate enabled and node-assigned configurations."""
-        assert managers.HostManager._is_config_valid(node_id, config) is expected
+    def test_is_served(self, node_id, config, expected):
+        """A host is served if it is assigned to this node, enabled or not."""
+        assert managers.HostManager._is_served(node_id, config) is expected
 
-    def test_is_config_valid_accepts_default_node_id(self):
+    def test_is_served_accepts_default_node_id(self):
         """A host saved without a node id gets the nil UUID from the model and is served by every node."""
         default_node_id = HostBaseModel.model_construct().node_id
 
-        assert managers.HostManager._is_config_valid(uuid4(), {"enabled": True, "node_id": default_node_id})
+        assert managers.HostManager._is_served(uuid4(), {"enabled": True, "node_id": default_node_id})
 
-    def test_is_config_valid_rejects_different_node(self):
+    def test_is_served_rejects_different_node(self):
         """Reject a configuration assigned to another node."""
-        assert not managers.HostManager._is_config_valid(uuid4(), {"enabled": True, "node_id": uuid4()})
+        assert not managers.HostManager._is_served(uuid4(), {"enabled": True, "node_id": uuid4()})
 
-    def test_is_config_valid_rejects_none(self):
+    def test_is_served_rejects_none(self):
         """Reject a missing configuration."""
-        assert not managers.HostManager._is_config_valid(uuid4(), None)
+        assert not managers.HostManager._is_served(uuid4(), None)
 
     def test_create_transport_returns_none_for_none(self):
         """Return no transport for an absent configuration."""
@@ -530,6 +532,7 @@ class TestHostManager:
             """A transport that fails with an error the transports do not retry, then delivers data."""
 
             label = "flaky host"
+            uuid = uuid4()
 
             def stream_data(self):
                 """Fail on the first call, then yield one value."""
@@ -743,6 +746,109 @@ async def test_host_manager_streams_the_data_of_the_hosts(monkeypatch):
             await task
     finally:
         await data.aclose()
+        managers.event_bus.unregister("db_autodiscovery_sensors/get")
+        managers.event_bus.unregister("db_autodiscovery_sensors/get_config")
+
+
+@pytest.mark.asyncio
+async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
+    """
+    A host assigned to this node is announced when it is served, again when its transport connects or its config
+    changes, and released when it is no longer served by this node. A disabled host is announced as disabled.
+    """
+    node_id, host = uuid4(), uuid4()
+    config = {"driver": "fake", "enabled": True, "node_id": node_id, "uuid": host, "label": "Lab"}
+
+    class FakeTransport:  # pylint: disable=too-few-public-methods
+        """A transport that connects, then waits until it is stopped."""
+
+        def __init__(self, uuid, label, **_kwargs):
+            self.uuid = uuid
+            self.label = label
+            self.uri = "192.0.2.1:4223"
+
+        @staticmethod
+        def driver():
+            """The driver of the transport"""
+            return "fake"
+
+        def stream_data(self):
+            """Connect, then wait. Disconnect when stopped."""
+
+            async def generate():
+                sensor_registry.set_host_connected(self.uuid, True)
+                try:
+                    await asyncio.Event().wait()
+                    yield  # pragma: no cover  # Never reached, but makes this a generator
+                finally:
+                    sensor_registry.set_host_connected(self.uuid, False)
+
+            return generate()
+
+    async def get_hosts():
+        yield host
+
+    async def get_config(_uuid):
+        return config
+
+    monkeypatch.setattr(managers, "transport_factory", Mock(get=FakeTransport))
+    managers.event_bus.register("db_autodiscovery_sensors/get", get_hosts)
+    managers.event_bus.register("db_autodiscovery_sensors/get_config", get_config)
+    presence = managers.event_bus.subscribe(managers.PRESENCE_EVENT_TOPIC)
+    task = asyncio.create_task(managers.HostManager(node_id=node_id).run())
+
+    async def next_events(count):
+        """The next events without the time of the state"""
+        events = [await asyncio.wait_for(anext(presence), timeout=1) for _ in range(count)]
+        return [dataclasses.replace(event, since=0.0) if hasattr(event, "since") else event for event in events]
+
+    def state(enabled=True, connected=False, label="Lab"):
+        return managers.HostStateEvent(
+            host_uuid=host,
+            driver="fake",
+            label=label,
+            address="192.0.2.1:4223",
+            enabled=enabled,
+            connected=connected,
+            since=0.0,
+        )
+
+    released = managers.HostReleasedEvent(host_uuid=host)
+    try:
+        # Served, then connected
+        assert await next_events(2) == [state(), state(connected=True)]
+        assert sensor_registry.counts()["unconnected"] == 0
+        # The label changed: The old transport disconnects and is released, before the new one is served
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"label": "New lab"})
+        assert await next_events(4) == [
+            state(connected=False),
+            released,
+            state(label="New lab"),
+            state(label="New lab", connected=True),
+        ]
+        # Disabled: The host is still served, but not connected. It does not count as unconnected.
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"enabled": False})
+        assert await next_events(3) == [state(label="New lab", connected=False), released, state(enabled=False)]
+        assert sensor_registry.counts()["unconnected"] == 0
+        # Enabled again, the transport cannot connect yet: it counts as unconnected
+        monkeypatch.setattr(FakeTransport, "stream_data", lambda self: stream.never())
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config)
+        assert await next_events(2) == [released, state()]
+        assert sensor_registry.counts()["unconnected"] == 1
+        # Assigned to another node: released
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"node_id": uuid4()})
+        assert await next_events(1) == [released]
+        assert not sensor_registry.hosts
+        # Assigned to this node again, then deleted from the database
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config)
+        assert await next_events(1) == [state()]
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", None)
+        assert await next_events(1) == [released]
+        assert not sensor_registry.hosts
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await presence.aclose()
         managers.event_bus.unregister("db_autodiscovery_sensors/get")
         managers.event_bus.unregister("db_autodiscovery_sensors/get_config")
 

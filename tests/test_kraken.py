@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import signal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
@@ -303,3 +303,18 @@ def test_the_statistics_of_the_datagrams_are_published():
     details = status._NodeStatus__details  # pylint: disable=protected-access
     assert set(details) == {"statistics/load", "statistics/sensors", "statistics/datagrams"}
     assert details["statistics/datagrams"].__self__ is statistics
+
+
+@pytest.mark.asyncio
+async def test_only_a_node_with_an_id_publishes_its_hosts_and_devices(monkeypatch):
+    """
+    The hosts and devices are published below the node id by the presence manager. Without a NODE_ID, there is no node
+    status and the presence manager is not started, so nothing is published.
+    """
+    monkeypatch.setattr(kraken_ethernet, "PresenceManager", FakeManager)
+    params = kraken_ethernet.MQTTParams(hosts="localhost", username=None, password=None)
+    assert not Kraken._start_presence_manager(None, params)  # pylint: disable=protected-access
+    tasks = Kraken._start_presence_manager(Mock(), params)  # pylint: disable=protected-access
+    assert len(tasks) == 1 and tasks[0].get_name() == "MQTT presence manager"
+    tasks[0].cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

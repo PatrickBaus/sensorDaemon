@@ -61,7 +61,8 @@ class DataEvent:
         return f"Data event from {self.sender}: {self.value} {self.unit}"
 
 
-# The event bus topic of the DeviceFoundEvents and DeviceLostEvents sent by the transports
+# The event bus topic of the presence events: The DeviceFoundEvents and DeviceLostEvents sent by the transports and the
+# HostStateEvents and HostReleasedEvents sent by the sensor registry
 PRESENCE_EVENT_TOPIC = "presence/devices"
 
 
@@ -71,7 +72,7 @@ def _now() -> float:
 
 
 @dataclass(frozen=True)
-class DeviceFoundEvent:
+class DeviceFoundEvent:  # pylint: disable=too-many-instance-attributes  # All describe the device
     """
     Sent when a host has discovered a device, e.g. when a LabNode was enumerated or a Tinkerforge bricklet got its
     config. The device is identified by its uuid, because the uid of a device can be changed.
@@ -83,6 +84,8 @@ class DeviceFoundEvent:
     device_uuid: UUID  # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id.
     uid: int | None  # The uid of the device, e.g. the serial number of a LabNode, if it has one. Informational only.
     device_type: str  # A human-readable name of the type of device
+    label: str | None = None  # The label of the sensor config of the device
+    enabled: bool = False  # True if the sensor config of the device is enabled
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
 
 
@@ -95,6 +98,32 @@ class DeviceLostEvent:
 
     host_uuid: UUID  # The uuid of the host config of the transport
     device_uuid: UUID | None = None  # The uuid of the device or None for all devices of the host
+
+
+@dataclass(frozen=True)
+class HostStateEvent:
+    """
+    Sent when this node starts to serve a host (transport), and when the state of the host changes, e.g. when its
+    transport connects or disconnects.
+    """
+
+    host_uuid: UUID  # The uuid of the host config
+    driver: str  # The driver of the transport, e.g. tinkerforge2
+    label: str | None  # The label of the host config
+    address: str | None  # The address of the host as given by the uri of its transport, e.g. 192.168.1.50:4223
+    enabled: bool  # True if the host config is enabled. A disabled host is served, but never connected.
+    connected: bool  # True while the transport is connected to the host
+    since: float  # The time, when the host entered its current connected or unconnected state
+
+
+@dataclass(frozen=True)
+class HostReleasedEvent:
+    """
+    Sent when this node stops serving a host, e.g. because its config was removed or assigned to another node. All
+    devices of the host are gone as well.
+    """
+
+    host_uuid: UUID  # The uuid of the host config
 
 
 class ChangeType(Enum):

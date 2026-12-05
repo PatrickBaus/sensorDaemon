@@ -20,6 +20,7 @@ from tinkerforge_async.ip_connection import EnumerationType
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
+from sensor_registry import sensor_registry
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 
 
@@ -108,7 +109,13 @@ class TinkerforgeTransport(IPConnectionAsync):
             self.label,
             describe_exit(exit_code),
         )
+        sensor_registry.set_host_connected(self.uuid, False)
         event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
+
+    def on_connect(self) -> None:
+        """Called when the connection to the host is established."""
+        logging.getLogger(__name__).info("Connected to Tinkerforge host at %s (%s).", self.uri, self.label)
+        sensor_registry.set_host_connected(self.uuid, True)
 
     async def notify_device(self, enumeration: tuple[EnumerationType, Device]) -> None:
         """
@@ -243,9 +250,7 @@ class TinkerforgeTransport(IPConnectionAsync):
             | pipe.flatten()
             | context.pipe(
                 transport,
-                on_enter=lambda: logging.getLogger(__name__).info(
-                    "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
-                ),
+                on_enter=transport.on_connect,
                 on_exit=transport.on_disconnect,
                 on_error=lambda exc: logging.getLogger(__name__).warning(
                     "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",

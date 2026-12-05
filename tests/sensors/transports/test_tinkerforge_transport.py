@@ -12,8 +12,8 @@ from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, Cal
 from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
-from sensor_registry import sensor_registry
+from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
+from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from sensors.transports.tinkerforge import TinkerforgeTransport
@@ -517,9 +517,19 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
     await asyncio.sleep(0)
 
     connection.callback(device, CallbackID.TEMPERATURE, "h", 2315)
-    await asyncio.wait_for(transport.stream_data()[:1] | pipe.list(), timeout=3)
+    connected = []
+    with sensor_registry.track_host(HostEntry.from_transport(transport)) as host:
+        await asyncio.wait_for(
+            transport.stream_data()[:1] | pipe.action(lambda _: connected.append(host.connected)) | pipe.list(),
+            timeout=3,
+        )
+        # The transport reported, that it was connected while streaming, and disconnected when it was closed
+        assert connected == [True] and not host.connected
     await asyncio.sleep(0)
     collector.cancel()
+    host_events = [event for event in events if isinstance(event, (HostStateEvent, HostReleasedEvent))]
+    assert [getattr(event, "connected", None) for event in host_events] == [False, True, False, None]
+    events = [event for event in events if event not in host_events]
 
     # The device is announced by the id of its config, not by its uid, because the uid can be changed
     assert events[0] == DeviceFoundEvent(
@@ -529,6 +539,8 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
         device_uuid=sensor_uuid,
         uid=12345,
         device_type="Temperature Bricklet 2.0",
+        label="Test bricklet",
+        enabled=True,
         timestamp=events[0].timestamp,
     )
     assert set(events[1:]) == {

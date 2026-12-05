@@ -6,14 +6,14 @@
 import asyncio
 import json
 import logging
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import aiomqtt
 import pytest
 
 import managers
 from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
+from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
 from node_status import NodeInfo, NodeStatus
 
 NODE_ID = UUID("12345678-1234-5678-1234-567812345678")
@@ -125,6 +125,19 @@ def found(uid=12345, host=HOST, **kwargs):
     return DeviceFoundEvent(host_uuid=host, device_uuid=dev(uid), uid=uid, **values)
 
 
+def host_state(host=HOST, **kwargs):
+    """A HostStateEvent of a host"""
+    values = {
+        "driver": "tinkerforge2",
+        "label": "Stack",
+        "address": "192.0.2.1:4223",
+        "enabled": True,
+        "connected": False,
+        "since": 1700000000.0,
+    } | kwargs
+    return HostStateEvent(host_uuid=host, **values)
+
+
 def message(topic):
     """A message received from the broker"""
     return aiomqtt.Message(topic, b"", qos=1, retain=False, mid=1, properties=None)
@@ -148,14 +161,26 @@ def test_the_topics_and_payloads(broker_params):
     status = node_status()
     manager = managers.PresenceManager(status, broker_params)
     assert manager.device_topic(HOST, dev(12345)) == f"nodes/{NODE_ID}/hosts/{HOST}/devices/{dev(12345)}"
-    event = found()
+    event = found(label="Lab temperature", enabled=True)
     assert json.loads(manager.device_payload(event)) == {
         "started": status.started,
         "driver": "tinkerforge2",
         "uid": 12345,
         "device_type": "Temperature Bricklet 2.0",
         "host_label": "Stack",
+        "label": "Lab temperature",
+        "enabled": True,
         "seen_since": event.timestamp,
+    }
+    assert manager.host_topic(HOST) == f"nodes/{NODE_ID}/hosts/{HOST}/status"
+    assert json.loads(manager.host_payload(host_state(connected=True))) == {
+        "started": status.started,
+        "connected": True,
+        "driver": "tinkerforge2",
+        "address": "192.0.2.1:4223",
+        "enabled": True,
+        "label": "Stack",
+        "since": 1700000000.0,
     }
 
 
@@ -170,7 +195,8 @@ def test_the_registry(broker_params, caplog):
     manager = managers.PresenceManager(node_status(), broker_params)
     first = found()
     manager.handle_event(first)
-    manager.handle_event(found())  # Enumerated again: seen_since is kept
+    manager.handle_event(found())  # Enumerated again: seen_since is kept and nothing is published again
+    assert manager.devices[(HOST, dev(12345))] is first
     manager.handle_event(found(uid=2))
     manager.handle_event(found(uid=3, host=OTHER_HOST))
     assert manager.devices == {
@@ -186,6 +212,12 @@ def test_the_registry(broker_params, caplog):
     manager.handle_event(DeviceLostEvent(host_uuid=HOST))
     assert set(manager.devices) == {(OTHER_HOST, dev(3))}
     assert manager.pending[manager.device_topic(HOST, dev(12345))] == ""
+
+    # The config changed: the device is published again, but keeps the time, when it was found
+    manager.handle_event(found(uid=3, host=OTHER_HOST, label="Renamed", enabled=True))
+    renamed = manager.devices[(OTHER_HOST, dev(3))]
+    assert (renamed.label, renamed.enabled) == ("Renamed", True)
+    assert json.loads(manager.pending[manager.device_topic(OTHER_HOST, dev(3))])["label"] == "Renamed"
 
     with caplog.at_level(logging.ERROR):
         manager.handle_event("garbage")
@@ -269,7 +301,7 @@ async def test_reconnect_republishes_everything(broker_params, broker, caplog):
     assert [message[0][-1:] for message in broker.clients[4].published] == ["3", "4", "1"]
     assert sorted(topic[-1:] for topic in broker.retained) == ["1", "3", "4"]
     assert caplog.text.count("Error 111 of MQTT broker") == 1  # Repeated errors are logged once
-    assert "Error while publishing the devices" in caplog.text  # Unknown errors are logged with a traceback
+    assert "Error while publishing the hosts and devices" in caplog.text  # Unknown errors are logged with a traceback
     assert "Error 7 of MQTT broker (other.example:1884)" in caplog.text
 
 
@@ -350,3 +382,69 @@ async def test_the_publisher_without_brokers():
     """Without brokers, there is nothing to connect to."""
     params = managers.MQTTParams.model_construct(hosts=[], username=None, password=None)
     await managers.PresenceManager(node_status(), params)._publisher()
+
+
+def test_the_hosts(broker_params):
+    """
+    The state of a host is published when it is served and when it changes. When it is released, its status and its
+    devices are deleted. A host, that is not served, is not deleted again.
+    """
+    manager = managers.PresenceManager(node_status(), broker_params)
+    manager.handle_event(host_state())
+    manager.handle_event(host_state(host=OTHER_HOST, enabled=False))
+    manager.handle_event(found(uid=1))
+    manager.handle_event(found(uid=2, host=OTHER_HOST))
+    assert manager.pending[manager.host_topic(HOST)] == manager.host_payload(host_state())
+
+    manager.handle_event(host_state(connected=True, since=1700000001.0))  # Connected
+    assert manager.hosts[HOST] == host_state(connected=True, since=1700000001.0)
+    assert json.loads(manager.pending[manager.host_topic(HOST)])["connected"] is True
+
+    manager.handle_event(HostReleasedEvent(host_uuid=HOST))
+    assert set(manager.hosts) == {OTHER_HOST}
+    assert set(manager.devices) == {(OTHER_HOST, dev(2))}
+    assert manager.pending[manager.host_topic(HOST)] == ""
+    assert manager.pending[manager.device_topic(HOST, dev(1))] == ""
+
+    manager.handle_event(HostReleasedEvent(host_uuid=uuid4()))  # Not served
+    assert len(manager.pending) == 4
+
+
+@pytest.mark.asyncio
+async def test_the_hosts_are_published_updated_and_deleted(broker_params, broker):
+    """The host status is a retained message with QoS 1. It is updated on change and deleted, when it is released."""
+    manager = managers.PresenceManager(node_status(), broker_params)
+    task = asyncio.create_task(manager.run())
+    await asyncio.sleep(0)  # Subscribe to the event bus
+    topic = manager.host_topic(HOST)
+    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state())
+    await wait_until(lambda: topic in broker.retained and not manager.pending)
+    assert json.loads(broker.retained[topic])["connected"] is False
+
+    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state(connected=True, since=1700000001.0))
+    await wait_until(lambda: json.loads(broker.retained[topic])["connected"])
+    assert json.loads(broker.retained[topic])["since"] == 1700000001.0
+
+    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state(enabled=False))  # Disabled: still published
+    await wait_until(lambda: not json.loads(broker.retained[topic])["enabled"])
+
+    event_bus.publish(PRESENCE_EVENT_TOPIC, HostReleasedEvent(host_uuid=HOST))
+    await wait_until(lambda: topic not in broker.retained)
+    assert broker.clients[0].published[-1] == (topic, None, 1, True)
+    await stop(task)
+
+
+@pytest.mark.asyncio
+async def test_the_hosts_are_published_again_when_a_client_asks_for_them(broker_params, broker):
+    """A request on nodes/announce publishes the hosts again, like the devices."""
+    manager = managers.PresenceManager(node_status(), broker_params)
+    manager.handle_event(host_state())
+    manager.handle_event(found(uid=1))
+    task = asyncio.create_task(manager._publisher())
+    await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 2)
+    client = broker.clients[0]
+    client.requests.put_nowait(message("nodes/announce"))
+    await wait_until(lambda: len(client.published) == 4)
+    await stop(task)
+    assert client.published[2:] == client.published[:2]
+    assert client.published[2][0] == manager.host_topic(HOST)

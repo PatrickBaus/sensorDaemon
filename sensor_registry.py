@@ -1,37 +1,18 @@
 """
 The registry of the sensors this Kraken node is currently connected to and of the sensor hosts it serves. The sensor
 drivers add themselves while they are streaming and update their entry, when their configuration changes. The host
-manager adds the hosts assigned to this node while it serves them. The sensors are published periodically to
-``nodes/<node_id>/statistics/sensors`` as::
+manager adds the hosts assigned to this node while it serves them, and the transports report, whether they are
+connected. The numbers are published periodically to ``nodes/<node_id>/statistics/sensors`` as::
 
-    {
-        "connected": 12,
-        "disabled": 1,
-        "unconfigured": 2,
-        "unconnected": 1,
-        "connected_sensors": [
-            {
-                "uuid": "…",
-                "label": "Lab temperature",
-                "driver": "tinkerforge",
-                "host": "…",
-                "uid": 12345,
-                "configured": true,
-                "enabled": true,
-                "since": 1700000000.0
-            }
-        ],
-        "unconnected_hosts": [
-            {"host": "…", "label": "Lab DMM", "driver": "generic_ethernet2", "uri": "192.168.1.50:5025"}
-        ]
-    }
+    {"connected": 12, "disabled": 1, "unconfigured": 2, "unconnected": 1}
 
 ``connected`` counts the sensors, that are streaming data, ``disabled`` those, whose configuration is disabled and
 ``unconfigured`` those, that were found, but have no configuration, e.g. a Tinkerforge bricklet without a config in
-the database. The list of connected sensors contains all of them. ``unconnected`` are the hosts served by this node,
-that have no sensor connected, e.g. because the host is unreachable. Sensors, that are discovered by their uid, like
-Tinkerforge bricklets, can be connected to any host of any node. Therefore, a missing bricklet can only be found by
-comparing the configured bricklets with the connected sensors of all nodes.
+the database. ``unconnected`` counts the enabled hosts served by this node, whose transport is not connected, e.g.
+because the host is unreachable.
+
+The registry announces the state of each host on the event bus with HostStateEvents and HostReleasedEvents. The
+PresenceManager publishes them to ``nodes/<node_id>/hosts/<host_uuid>/status``.
 """
 
 from __future__ import annotations
@@ -43,6 +24,9 @@ from typing import Any, AsyncGenerator, AsyncIterable, Iterator
 from uuid import UUID
 
 from aiostream import pipable_operator, streamcontext
+
+from async_event_bus import event_bus
+from data_types import PRESENCE_EVENT_TOPIC, HostReleasedEvent, HostStateEvent
 
 
 @dataclass(eq=False)
@@ -92,24 +76,6 @@ class SensorEntry:  # pylint: disable=too-many-instance-attributes
             self.uuid = config.get("uuid", self.uuid)
             self.label = config.get("label", self.label)
 
-    def as_dict(self) -> dict[str, Any]:
-        """
-        Returns
-        -------
-        dict
-            The entry as it is published in the status of the node
-        """
-        return {
-            "uuid": None if self.uuid is None else str(self.uuid),
-            "label": self.label,
-            "driver": self.driver,
-            "host": None if self.host is None else str(self.host),
-            "uid": self.uid,
-            "configured": self.configured,
-            "enabled": self.enabled,
-            "since": self.since,
-        }
-
 
 @dataclass(eq=False)
 class HostEntry:
@@ -118,23 +84,33 @@ class HostEntry:
 
     Parameters
     ----------
-    uuid: UUID or None
-        The id of the host
+    uuid: UUID
+        The id of the host config
     driver: str
         The driver of the host
     label: str or None
-        The label of the host
-    uri: str or None
-        The address of the host, e.g. "192.168.1.50:5025"
+        The label of the host config
+    address: str or None
+        The address of the host as given by the uri of its transport, e.g. "192.168.1.50:5025"
+    enabled: bool
+        True if the host config is enabled. A disabled host is served, but its transport is never connected.
+    connected: bool
+        True while the transport is connected to the host
+    since: float
+        The time, when the host entered its current connected or unconnected state, i.e. when it was connected,
+        disconnected, or when this node started to serve it.
     """
 
-    uuid: UUID | None
+    uuid: UUID
     driver: str
     label: str | None = None
-    uri: str | None = None
+    address: str | None = None
+    enabled: bool = True
+    connected: bool = False
+    since: float = field(default_factory=time.time)
 
     @classmethod
-    def from_transport(cls, transport: Any) -> HostEntry:
+    def from_transport(cls, transport: Any, enabled: bool = True) -> HostEntry:
         """
         Create the entry of a transport.
 
@@ -142,6 +118,8 @@ class HostEntry:
         ----------
         transport: Any
             The transport of the host
+        enabled: bool, default=True
+            True if the host config is enabled
 
         Returns
         -------
@@ -150,25 +128,29 @@ class HostEntry:
         """
         driver = transport.driver() if hasattr(transport, "driver") else type(transport).__name__
         return cls(
-            uuid=getattr(transport, "uuid", None),
+            uuid=transport.uuid,
             driver=driver,
             label=getattr(transport, "label", None),
-            uri=getattr(transport, "uri", None),
+            address=getattr(transport, "uri", None),
+            enabled=enabled,
         )
 
-    def as_dict(self) -> dict[str, Any]:
+    def state(self) -> HostStateEvent:
         """
         Returns
         -------
-        dict
-            The entry as it is published in the status of the node
+        HostStateEvent
+            The current state of the host
         """
-        return {
-            "host": None if self.uuid is None else str(self.uuid),
-            "label": self.label,
-            "driver": self.driver,
-            "uri": self.uri,
-        }
+        return HostStateEvent(
+            host_uuid=self.uuid,
+            driver=self.driver,
+            label=self.label,
+            address=self.address,
+            enabled=self.enabled,
+            connected=self.connected,
+            since=self.since,
+        )
 
 
 class SensorRegistry:
@@ -176,7 +158,7 @@ class SensorRegistry:
 
     def __init__(self) -> None:
         self.__sensors: dict[int, SensorEntry] = {}
-        self.__hosts: dict[int, HostEntry] = {}
+        self.__hosts: dict[UUID, HostEntry] = {}
 
     @property
     def sensors(self) -> list[SensorEntry]:
@@ -201,7 +183,8 @@ class SensorRegistry:
     @contextmanager
     def track_host(self, entry: HostEntry) -> Iterator[HostEntry]:
         """
-        Add a host to the registry while the context is active.
+        Add a host to the registry while the context is active. Its state is announced, when it is added, and it is
+        released, when it is removed.
 
         Parameters
         ----------
@@ -213,21 +196,35 @@ class SensorRegistry:
         HostEntry
             The host
         """
-        self.__hosts[id(entry)] = entry
+        entry.since = time.time()
+        self.__hosts[entry.uuid] = entry
+        event_bus.publish(PRESENCE_EVENT_TOPIC, entry.state())
         try:
             yield entry
         finally:
-            self.__hosts.pop(id(entry), None)
+            # The host manager serves a host by one entry at a time, but never release the entry of another server
+            if self.__hosts.get(entry.uuid) is entry:
+                del self.__hosts[entry.uuid]
+                event_bus.publish(PRESENCE_EVENT_TOPIC, HostReleasedEvent(host_uuid=entry.uuid))
 
-    def unconnected_hosts(self) -> list[HostEntry]:
+    def set_host_connected(self, host_uuid: UUID, connected: bool) -> None:
         """
-        Returns
-        -------
-        list of HostEntry
-            The hosts served by this node, that have no sensor connected
+        Called by the transports, when they connect to or disconnect from their host. A change is announced. Does
+        nothing, if the host is not served by this node, e.g. if the transport is not run by the host manager.
+
+        Parameters
+        ----------
+        host_uuid: UUID
+            The id of the host config of the transport
+        connected: bool
+            True if the transport is connected
         """
-        hosts_with_sensors = {sensor.host for sensor in self.sensors}
-        return [host for host in self.hosts if host.uuid not in hosts_with_sensors]
+        entry = self.__hosts.get(host_uuid)
+        if entry is None or entry.connected == connected:
+            return
+        entry.connected = connected
+        entry.since = time.time()
+        event_bus.publish(PRESENCE_EVENT_TOPIC, entry.state())
 
     @contextmanager
     def track(self, entry: SensorEntry) -> Iterator[SensorEntry]:
@@ -277,35 +274,26 @@ class SensorRegistry:
         Returns
         -------
         dict of str and int
-            The number of connected, disabled and unconfigured sensors and of the hosts without a connected sensor
+            The number of connected, disabled and unconfigured sensors and of the enabled hosts, that are not connected
         """
         sensors = self.sensors
         return {
             "connected": sum(1 for sensor in sensors if sensor.configured and sensor.enabled),
             "disabled": sum(1 for sensor in sensors if sensor.configured and not sensor.enabled),
             "unconfigured": sum(1 for sensor in sensors if not sensor.configured),
-            "unconnected": len(self.unconnected_hosts()),
+            "unconnected": sum(1 for host in self.hosts if host.enabled and not host.connected),
         }
 
-    async def status(self) -> dict[str, Any]:
+    async def status(self) -> dict[str, int]:
         """
-        A detail provider, that reports the sensors.
+        A detail provider, that reports the number of sensors and unconnected hosts.
 
         Returns
         -------
         dict
-            The number of sensors and the lists of the connected sensors and the unconnected hosts, see the module
-            documentation
+            The numbers, see the module documentation
         """
-        sensors = sorted(
-            self.sensors, key=lambda sensor: (sensor.driver, sensor.label or "", sensor.uid or 0, str(sensor.uuid))
-        )
-        hosts = sorted(self.unconnected_hosts(), key=lambda host: (host.driver, host.label or "", str(host.uuid)))
-        return {
-            **self.counts(),
-            "connected_sensors": [sensor.as_dict() for sensor in sensors],
-            "unconnected_hosts": [host.as_dict() for host in hosts],
-        }
+        return self.counts()
 
 
 sensor_registry = SensorRegistry()
@@ -337,7 +325,7 @@ async def tracked(source: AsyncIterable[Any], entry: SensorEntry) -> AsyncGenera
 @pipable_operator
 async def tracked_host(source: AsyncIterable[Any], entry: HostEntry) -> AsyncGenerator[Any, None]:
     """
-    Add a host to the registry while its data is streamed.
+    Add a host to the registry while it is served, i.e. while the stream of its transport runs.
 
     Parameters
     ----------

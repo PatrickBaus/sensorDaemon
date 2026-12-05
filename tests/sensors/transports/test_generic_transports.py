@@ -14,9 +14,16 @@ from aiostream import operator, pipe
 from async_gpib import GpibError
 
 from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceFoundEvent, DeviceLostEvent
+from data_types import (
+    PRESENCE_EVENT_TOPIC,
+    DataEvent,
+    DeviceFoundEvent,
+    DeviceLostEvent,
+    HostReleasedEvent,
+    HostStateEvent,
+)
 from errors import UnknownDriverError
-from sensor_registry import sensor_registry
+from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.hp3478a_driver import Hp3478ADriver
 from sensors.factories.sensor_factory import sensor_factory
 from sensors.transports.ethernet import EthernetTransport
@@ -123,17 +130,23 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
 
         collector = asyncio.create_task(collect())
         await asyncio.sleep(0)
-        events = await asyncio.wait_for(
-            transport.stream_data()[:2]
-            | pipe.action(lambda _: registered.extend(sensor_registry.sensors))
-            | pipe.list(),
-            timeout=5,
-        )
+        connected = []
+        with sensor_registry.track_host(HostEntry.from_transport(transport)) as host:
+            events = await asyncio.wait_for(
+                transport.stream_data()[:2]
+                | pipe.action(lambda _: registered.extend(sensor_registry.sensors))
+                | pipe.action(lambda _: connected.append(host.connected))
+                | pipe.list(),
+                timeout=5,
+            )
+            # The transport reported, that it was connected while streaming, and disconnected when it was closed
+            assert connected == [True, True] and not host.connected
         await asyncio.sleep(0)
         collector.cancel()
         port = instrument.port
 
     # The sensor was announced as found by its host with the id of its config, and was gone when it stopped
+    presence = [event for event in presence if not isinstance(event, (HostStateEvent, HostReleasedEvent))]
     assert presence == [
         DeviceFoundEvent(
             host_uuid=host_uuid,
@@ -142,6 +155,8 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
             device_uuid=sensor_uuid,
             uid=None,
             device_type="generic_scpi2",
+            label="Test sensor",
+            enabled=True,
             timestamp=presence[0].timestamp,
         ),
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),

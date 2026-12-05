@@ -314,4 +314,4 @@ class GenericDriverMixin:
             The config of the sensor. None, if it has none (anymore).
         """
         if presence is not None:
-            presence.update(None if config is None else self.__uuid)
+            presence.update(None if config is None else self.__uuid, config)

@@ -239,7 +239,7 @@ class TinkerforgeSensor:
             The config of the device. None, if it has none (anymore).
         """
         if self.__presence is not None:
-            self.__presence.update(None if config is None else config["uuid"])
+            self.__presence.update(None if config is None else config["uuid"], config)
 
     async def __get_sensor_status(self) -> DeviceStatus:
         """

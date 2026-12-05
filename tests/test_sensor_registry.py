@@ -1,10 +1,13 @@
 """Tests for the registry of the sensors, that the node is connected to."""
 
+import asyncio
 from uuid import uuid4
 
 import pytest
 from aiostream import pipe, stream
 
+from async_event_bus import event_bus
+from data_types import PRESENCE_EVENT_TOPIC, HostStateEvent
 from sensor_registry import HostEntry, SensorEntry, SensorRegistry, sensor_registry, tracked, tracked_host
 
 
@@ -41,6 +44,7 @@ async def test_the_number_of_sensors():
             "unconfigured": 1,
             "unconnected": 0,
         }
+        assert await registry.status() == registry.counts()
         registry.remove(unconfigured)
         registry.remove(unconfigured)  # removing twice is fine
         assert registry.sensors == [connected, disabled]
@@ -75,78 +79,83 @@ class FakeTransport:  # pylint: disable=too-few-public-methods
         return "generic_ethernet2"
 
 
+class Transport:  # pylint: disable=too-few-public-methods
+    """A transport with only an id"""
+
+    def __init__(self, uuid):
+        self.uuid = uuid
+
+
 def test_the_entry_of_a_host():
     """The entry is created from the transport. Transports without a driver name use their class name."""
     host_uuid = uuid4()
-    assert HostEntry.from_transport(FakeTransport(host_uuid)).as_dict() == {
-        "host": str(host_uuid),
-        "label": "Lab DMM",
-        "driver": "generic_ethernet2",
-        "uri": "192.168.1.50:5025",
-    }
-    assert HostEntry.from_transport(object()).as_dict() == {
-        "host": None,
-        "label": None,
-        "driver": "object",
-        "uri": None,
-    }
+    entry = HostEntry.from_transport(FakeTransport(host_uuid), enabled=False)
+    assert entry.state() == HostStateEvent(
+        host_uuid=host_uuid,
+        driver="generic_ethernet2",
+        label="Lab DMM",
+        address="192.168.1.50:5025",
+        enabled=False,
+        connected=False,
+        since=entry.since,
+    )
+    entry = HostEntry.from_transport(Transport(host_uuid))
+    assert (entry.driver, entry.label, entry.address, entry.enabled) == ("Transport", None, None, True)
 
 
 @pytest.mark.asyncio
-async def test_the_lists_of_connected_sensors_and_unconnected_hosts():
-    """Hosts without any sensor are unconnected. The lists are sorted, so that the status does not jump around."""
+async def test_the_state_of_a_host_is_announced():
+    """
+    A host is announced when it is tracked and when it connects or disconnects. It is released, when it is no longer
+    tracked. Enabled hosts, that are not connected, are counted as unconnected.
+    """
     registry = SensorRegistry()
-    reachable, unreachable, empty = uuid4(), uuid4(), uuid4()
-    sensor_uuid = uuid4()
-    bricklet = SensorEntry(driver="tinkerforge", host=reachable, uid=2, since=1.0)
-    dmm = SensorEntry(
-        driver="generic_scpi2", host=reachable, uuid=sensor_uuid, label="DMM", configured=True, enabled=True, since=2.0
-    )
-    hosts = [
-        HostEntry(uuid=reachable, driver="tinkerforge2", label="Brick daemon"),
-        HostEntry(uuid=unreachable, driver="generic_ethernet2", label="Scope", uri="192.168.1.51:5025"),
-        HostEntry(uuid=empty, driver="tinkerforge2", label="Another brick daemon"),
-    ]
-    registry.add(bricklet)
-    registry.add(dmm)
-    with registry.track_host(hosts[0]), registry.track_host(hosts[1]), registry.track_host(hosts[2]):
-        status = await registry.status()
-        assert registry.hosts == hosts
+    host, other_host = uuid4(), uuid4()
+    presence = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
+    events = []
+
+    async def collect():
+        async for event in presence:
+            events.append(event)
+
+    collector = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    entry = HostEntry(uuid=host, driver="tinkerforge2", label="Brick daemon", since=0.0)
+    disabled = HostEntry(uuid=other_host, driver="generic_ethernet2", enabled=False)
+    with registry.track_host(entry), registry.track_host(disabled):
+        first_state = entry.state()
+        assert registry.hosts == [entry, disabled]
+        assert registry.counts()["unconnected"] == 1  # The disabled host does not count
+        registry.set_host_connected(host, True)
+        registry.set_host_connected(host, True)  # No change, not announced again
+        connected_state = entry.state()
+        assert registry.counts()["unconnected"] == 0
+        registry.set_host_connected(uuid4(), True)  # Not served by this node: ignored
+        # Another entry of the same host replaces the entry. The old entry does not release it.
+        replacement = HostEntry(uuid=host, driver="tinkerforge2")
+        with registry.track_host(replacement):
+            pass
+        with registry.track_host(entry):
+            pass  # The entry is tracked again and released
+    await asyncio.sleep(0)
+    collector.cancel()
+    await asyncio.gather(collector, return_exceptions=True)
 
     assert not registry.hosts
-    assert status == {
-        "connected": 1,
-        "disabled": 0,
-        "unconfigured": 1,
-        "unconnected": 2,
-        "connected_sensors": [
-            {
-                "uuid": str(sensor_uuid),
-                "label": "DMM",
-                "driver": "generic_scpi2",
-                "host": str(reachable),
-                "uid": None,
-                "configured": True,
-                "enabled": True,
-                "since": 2.0,
-            },
-            {
-                "uuid": None,
-                "label": None,
-                "driver": "tinkerforge",
-                "host": str(reachable),
-                "uid": 2,
-                "configured": False,
-                "enabled": False,
-                "since": 1.0,
-            },
-        ],
-        "unconnected_hosts": [
-            {"host": str(unreachable), "label": "Scope", "driver": "generic_ethernet2", "uri": "192.168.1.51:5025"},
-            {"host": str(empty), "label": "Another brick daemon", "driver": "tinkerforge2", "uri": None},
-        ],
-    }
-    assert SensorEntry(driver="labnode", host=None).as_dict()["host"] is None
+    assert first_state.since > 0  # The time, when the host was served
+    assert connected_state.connected and connected_state.since >= first_state.since
+    assert events[0] == first_state
+    assert events[2] == connected_state
+    assert [type(event).__name__ for event in events] == [
+        "HostStateEvent",  # served
+        "HostStateEvent",  # the disabled host is served
+        "HostStateEvent",  # connected
+        "HostStateEvent",  # the replacement
+        "HostReleasedEvent",
+        "HostStateEvent",
+        "HostReleasedEvent",
+        "HostReleasedEvent",  # the disabled host
+    ]
 
 
 @pytest.mark.asyncio

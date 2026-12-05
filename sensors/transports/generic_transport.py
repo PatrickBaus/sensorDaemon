@@ -13,6 +13,7 @@ from async_event_bus import event_bus
 from device_presence import DevicePresence
 from errors import UnknownDriverError
 from helper_functions import call_safely, context, describe_exit
+from sensor_registry import sensor_registry
 from sensors.factories.sensor_factory import sensor_factory
 
 
@@ -134,6 +135,40 @@ class GenericTransport:
             device_type=config["driver"],
         )
 
+    @staticmethod
+    def _on_connect(transport: Any) -> None:
+        """
+        Called when the connection to the host is established.
+
+        Parameters
+        ----------
+        transport: GenericTransport
+            The connected transport
+        """
+        logging.getLogger(__name__).info("Connected to %s at %s (%s).", transport.name, transport.uri, transport.label)
+        sensor_registry.set_host_connected(transport.uuid, True)
+
+    @staticmethod
+    def _on_disconnect(transport: Any, exit_code: BaseException | None) -> None:
+        """
+        Called when the connection to the host is closed for whatever reason.
+
+        Parameters
+        ----------
+        transport: GenericTransport
+            The transport
+        exit_code: Exception or None
+            The error, that closed the connection, or None if it was closed on purpose
+        """
+        logging.getLogger(__name__).info(
+            "Disconnected from %s at %s (%s). Reason: %s.",
+            transport.name,
+            transport.uri,
+            transport.label,
+            describe_exit(exit_code),
+        )
+        sensor_registry.set_host_connected(transport.uuid, False)
+
     def _stream_data(self, transport):
         config_stream = (
             stream.chain(
@@ -154,16 +189,8 @@ class GenericTransport:
             | pipe.switch()
             | context.pipe(
                 transport,
-                on_enter=lambda: logging.getLogger(__name__).info(
-                    "Connected to %s at %s (%s).", transport.name, transport.uri, transport.label
-                ),
-                on_exit=lambda exit_code: logging.getLogger(__name__).info(
-                    "Disconnected from %s at %s (%s). Reason: %s.",
-                    transport.name,
-                    transport.uri,
-                    transport.label,
-                    describe_exit(exit_code),
-                ),
+                on_enter=lambda: self._on_connect(transport),
+                on_exit=lambda exit_code: self._on_disconnect(transport, exit_code),
                 on_error=lambda exc: logging.getLogger(__name__).warning(
                     "Failed to connect to %s at %s (%s). Retrying in %.0f s. Reason: %s",
                     transport.name,
