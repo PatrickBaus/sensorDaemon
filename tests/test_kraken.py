@@ -13,7 +13,7 @@ from decouple import UndefinedValueError
 import kraken_ethernet
 from datagram_statistics import DatagramStatistics
 from kraken_ethernet import Kraken, load_secret, parse_log_level
-from node_logs import NodeLogHandler
+from node_logs import NodeLogHandler, not_published_below_info
 
 
 @pytest.fixture(name="environment")
@@ -254,18 +254,24 @@ def test_the_status_of_a_node_is_configured_by_the_environment(environment):
 
 @pytest.mark.asyncio
 async def test_the_logs_of_a_node_are_published_while_it_runs(environment):
-    """The log handler is attached to the root logger while Kraken runs."""
+    """
+    The log handler is attached to the root logger while Kraken runs. The debug messages of the MQTT client are not
+    published meanwhile.
+    """
     environment.setenv("NODE_ID", "12345678-1234-5678-1234-567812345678")
     attached = []
+    mqtt_logger = logging.getLogger("mqtt")
 
     async def check_handler():
         attached.extend(handler for handler in logging.getLogger().handlers if isinstance(handler, NodeLogHandler))
+        attached.extend(mqtt_logger.filters)
 
     fake_managers(environment, check_handler)
     assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
 
-    assert len(attached) == 1
+    assert len(attached) == 2 and attached[1] is not_published_below_info
     assert attached[0] not in logging.getLogger().handlers
+    assert not_published_below_info not in mqtt_logger.filters
 
 
 def test_the_details_of_a_node(environment):

@@ -48,9 +48,6 @@ LEVELS = {
     INFO: logging.INFO,
     DEBUG: logging.DEBUG,
 }
-# The debug messages of these loggers are not published. The MQTT client logs every packet it sends at the debug level,
-# so publishing its messages would publish the debug list again and again.
-QUIET_LOGGERS = ("mqtt",)
 # The number of entries kept per topic
 MAX_ENTRIES = 5
 # Long messages and tracebacks are cut to this number of characters
@@ -66,6 +63,28 @@ RESTORE_TIMEOUT = 1.0
 # warning only to be shown at every log level.
 PUBLISH_ATTRIBUTE = "publish_to_node_log"
 NOT_PUBLISHED = {PUBLISH_ATTRIBUTE: False}
+
+
+def not_published_below_info(record: logging.LogRecord) -> bool:
+    """
+    A logging filter, that marks the records below the info level as `NOT_PUBLISHED`. It is added to the logger of the
+    MQTT client, which logs every packet it sends at the debug level. aiomqtt sets this logger to WARNING, but if its
+    level is lowered, publishing these records would publish the debug list again and again. The records are still
+    logged.
+
+    Parameters
+    ----------
+    record: logging.LogRecord
+        The log record
+
+    Returns
+    -------
+    bool
+        Always True, the record is logged
+    """
+    if record.levelno < logging.INFO:
+        setattr(record, PUBLISH_ATTRIBUTE, False)
+    return True
 
 
 def level_kind(levelno: int) -> str:
@@ -176,8 +195,6 @@ class NodeLogHandler(logging.Handler):
             The log record
         """
         if getattr(record, PUBLISH_ATTRIBUTE, True) is False:
-            return
-        if record.levelno < logging.INFO and record.name.split(".")[0] in QUIET_LOGGERS:
             return
         try:
             entry = self._to_entry(record)

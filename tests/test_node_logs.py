@@ -12,7 +12,17 @@ import pytest
 import simplejson as json
 
 import node_logs
-from node_logs import CRITICAL, DEBUG, ERROR, INFO, NOT_PUBLISHED, WARNING, NodeLogHandler, level_kind
+from node_logs import (
+    CRITICAL,
+    DEBUG,
+    ERROR,
+    INFO,
+    NOT_PUBLISHED,
+    WARNING,
+    NodeLogHandler,
+    level_kind,
+    not_published_below_info,
+)
 
 NODE_ID = UUID("a4777632-3de5-4682-a0a7-3f86d879c74d")
 ERROR_TOPIC = f"nodes/{NODE_ID}/logs/error"
@@ -112,15 +122,21 @@ def test_each_level_has_its_own_list(handler):
     ]
 
 
-def test_the_debug_messages_of_the_mqtt_client_are_not_published(handler):
-    """The MQTT client logs every packet it sends at the debug level. Publishing them would never end."""
-    record = logging.LogRecord("mqtt", logging.DEBUG, __file__, 1, "Sending PUBLISH", (), None)
-    handler.emit(record)
-    handler.emit(logging.LogRecord("mqtt.client", logging.DEBUG, __file__, 1, "Sending PUBLISH", (), None))
-    handler.emit(logging.LogRecord("mqtt", logging.WARNING, __file__, 1, "Message queue is full", (), None))
-    handler.emit(logging.LogRecord("mqttlike", logging.DEBUG, __file__, 1, "Another logger", (), None))
+def test_the_debug_messages_of_a_filtered_logger_are_not_published(handler):
+    """
+    The filter added to the logger of the MQTT client marks its debug messages as not published. They are still logged.
+    Its warnings are published.
+    """
+    logger = logging.getLogger("test_node_logs.mqtt")
+    logger.addFilter(not_published_below_info)
+    try:
+        logger.debug("Sending PUBLISH")
+        logger.warning("Message queue is full")
+    finally:
+        logger.removeFilter(not_published_below_info)
+    logger.debug("Another debug message")
 
-    assert handler.entries(DEBUG) == [handler.entries(DEBUG)[0]] and handler.entries(DEBUG)[0]["logger"] == "mqttlike"
+    assert [entry["message"] for entry in handler.entries(DEBUG)] == ["Another debug message"]
     assert [entry["message"] for entry in handler.entries(WARNING)] == ["Message queue is full"]
 
 

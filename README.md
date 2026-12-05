@@ -140,7 +140,7 @@ Subscribe to `nodes/<NODE_ID>/logs/#` to get all of them. Each entry names its l
 ]
 ```
 `exception` is `null` if there is none. Long messages and tracebacks are shortened. The debug messages of the MQTT
-client are not published, because it logs every message it sends. The lists survive a restart of the node, because the
+client are never published, because it logs every message it sends. The lists survive a restart of the node, because the
 node reads them back from the broker when it starts. To clear a list, stop the node, delete the retained message, e.g.
 using `mosquitto_pub -t nodes/<NODE_ID>/logs/error -r -n`, then start the node again. Like the status, the lists are
 published again, when a client asks for it via `nodes/announce`.
