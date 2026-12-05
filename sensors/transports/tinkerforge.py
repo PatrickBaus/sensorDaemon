@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing
 from functools import partial
-from typing import Any, cast
+from typing import Any, AsyncGenerator, cast
 from uuid import UUID
 
-from aiostream import Stream, async_, pipe, stream
+from aiostream import Stream, pipe, stream
 from tinkerforge_async import IPConnectionAsync
 from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
@@ -20,11 +21,6 @@ from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
 from sensors.drivers.tinkerforge import TinkerforgeSensor
-
-# The time in seconds between two enumerations of the devices of a host. The host is enumerated when the connection is
-# established, but a device may miss it, e.g. a bricklet that is rebooting after it was flashed. Enumerating again finds
-# those devices. The devices already known ignore the repeated enumeration.
-ENUMERATION_INTERVAL = 60.0
 
 
 class TinkerforgeTransport(IPConnectionAsync):
@@ -117,8 +113,11 @@ class TinkerforgeTransport(IPConnectionAsync):
     @staticmethod
     async def notify_device(enumeration: tuple[EnumerationType, Device]) -> None:
         """
-        Call the "nodes/tinkerforge/{device.uid}/remove" event bus topic if the
-        enumeration type is DISCONNECTED.
+        Tell the sensor of a device about its enumeration via the event bus. The topic
+        "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the sensor shuts
+        down. The topic "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is AVAILABLE:
+        The device answered an enumeration, so a sensor, that was stopped because the device rejected a function, tries
+        again. A CONNECTED enumeration replaces the sensor, see route_enumeration().
 
         Parameters
         ----------
@@ -127,6 +126,8 @@ class TinkerforgeTransport(IPConnectionAsync):
         enumeration_type, device = enumeration
         if enumeration_type is EnumerationType.DISCONNECTED:
             event_bus.publish(f"nodes/tinkerforge/{device.uid}/remove", None)
+        elif enumeration_type is EnumerationType.AVAILABLE:
+            event_bus.publish(f"nodes/tinkerforge/{device.uid}/available", None)
 
     @staticmethod
     def route_enumeration(
@@ -183,46 +184,77 @@ class TinkerforgeTransport(IPConnectionAsync):
         )
 
     @staticmethod
+    async def _read_enumerations(
+        transport: TinkerforgeTransport, enumerations: AsyncGenerator[tuple[EnumerationType, Device], None]
+    ) -> AsyncGenerator[tuple[EnumerationType, Device], None]:
+        """
+        Enumerate the devices of the host, and read their enumerations. The host must be connected.
+
+        A device is only enumerated on request (AVAILABLE) or once on its own, when it has started (CONNECTED). An
+        enumeration that is received while nobody reads it, is dropped by the transport, and the device is never found.
+        So the order matters: The reader listens first, then the enumeration is requested. A device, that is up,
+        answers the request. A device, that is not ready yet, e.g. a bricklet that is rebooting after it was flashed,
+        announces itself later. Either way its enumeration arrives after the reader started to listen. This is done for
+        each connection, because the enumerations received with the previous connection are gone with its sensors.
+
+        The reader fails with a ConnectionError, when the transport loses the connection (tinkerforge_async > 3.1.0).
+        This restarts the transport, even if no sensor is sending requests, that would fail as well. The devices are
+        then enumerated again.
+
+        Parameters
+        ----------
+        transport: TinkerforgeTransport
+            The transport of the host
+        enumerations: AsyncGenerator of tuple of EnumerationType and Device
+            The reader created by transport.read_enumeration()
+
+        Yields
+        ------
+        tuple of EnumerationType and Device
+            The enumerations of the devices
+        """
+        # The reader listens since it was created, before the connection was established (tinkerforge_async > 3.1.0).
+        # Up to tinkerforge_async 3.1.0, it only starts to listen when it is iterated for the first time below. This is
+        # still before the answers are processed, because there is no await between sending the request and the first
+        # iteration, so the event loop does not run in between. There must not be anything else between these two steps.
+        async with aclosing(enumerations):
+            await transport.enumerate()
+            async for enumeration in enumerations:
+                yield enumeration
+
+    @staticmethod
     def _stream_transport(transport: TinkerforgeTransport):
-        # The type hints of call() cannot infer the result of a coroutine function. It needs the type from the context.
-        enumeration: Stream[None] = stream.call(transport.enumerate)
-        # Enumerate again every ENUMERATION_INTERVAL seconds to find the devices, that missed an enumeration. repeat()
-        # yields its first item at once, which is dropped, because the host was just enumerated.
-        enumerate_again: Stream[None] = (
-            stream.repeat(None, interval=ENUMERATION_INTERVAL)[1:]
-            | pipe.map(async_(lambda _: transport.enumerate()))
-            | pipe.filter(lambda x: False)
+        # Listen for the enumerations before the connection is established by context() below, so that every
+        # enumeration received with this connection is processed, see _read_enumerations().
+        enumerations = transport.read_enumeration()
+        # filter() cannot narrow the item type, so the type hints do not know that the None items were removed
+        sensor_streams = cast(
+            Stream[Stream[DataEvent]],
+            stream.iterate(transport._read_enumerations(transport, enumerations))
+            | pipe.action(transport.notify_device)  # Notify the sensors of the devices
+            # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
+            # that keeps the device queues of this connection between the enumerations. They are discarded when
+            # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
+            | pipe.map(partial(transport.route_enumeration, {}, host=transport.uuid, host_label=transport.label or ""))
+            | pipe.filter(lambda sensor_stream: sensor_stream is not None),
         )
-        sensor_stream = stream.chain(
-            enumeration | pipe.filter(lambda x: False),  # drop the result, because we don't care
-            # filter() cannot narrow the item type, so the type hints do not know that the None items were removed
-            cast(
-                Stream[Stream[DataEvent]],
-                stream.iterate(transport.read_enumeration())
-                | pipe.action(transport.notify_device)  # Notify clients to shut down if necessary
-                # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
-                # that keeps the device queues of this connection between the enumerations. They are discarded when
-                # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
-                | pipe.map(
-                    partial(transport.route_enumeration, {}, host=transport.uuid, host_label=transport.label or "")
-                )
-                | pipe.filter(lambda sensor_stream: sensor_stream is not None),
+        sensor_stream = (
+            sensor_streams
+            | pipe.flatten()
+            | context.pipe(
+                transport,
+                on_enter=lambda: logging.getLogger(__name__).info(
+                    "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
+                ),
+                on_exit=transport.on_disconnect,
+                on_error=lambda exc: logging.getLogger(__name__).warning(
+                    "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",
+                    transport.uri,
+                    transport.label,
+                    transport.reconnect_interval,
+                    describe_exit(exc),
+                ),
             )
-            | pipe.flatten(),
-        )
-        sensor_stream = stream.merge(sensor_stream, enumerate_again) | context.pipe(
-            transport,
-            on_enter=lambda: logging.getLogger(__name__).info(
-                "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
-            ),
-            on_exit=transport.on_disconnect,
-            on_error=lambda exc: logging.getLogger(__name__).warning(
-                "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",
-                transport.uri,
-                transport.label,
-                transport.reconnect_interval,
-                describe_exit(exc),
-            ),
         )
         return sensor_stream
 

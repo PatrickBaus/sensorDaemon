@@ -11,7 +11,6 @@ from tinkerforge_async.bricklet_ptc_v2 import BrickletPtcV2
 from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, CallbackID
 from tinkerforge_async.ip_connection import EnumerationType
 
-import sensors.transports.tinkerforge as tinkerforge_transport
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
 from sensors.drivers.tinkerforge import TinkerforgeSensor
@@ -205,37 +204,59 @@ async def test_flashing_a_bricklet_does_not_restart_the_transport(tinkerforge_da
             await task
 
 
+class LazyEnumerations:
+    """
+    The enumerations of a fake transport, that behaves like tinkerforge_async up to 3.1.0: A reader only listens once
+    it is iterated for the first time, and an enumeration that is received while nobody listens, is dropped.
+    """
+
+    def __init__(self) -> None:
+        self.listeners: set[asyncio.Queue] = set()
+        self.dropped: list = []
+
+    def publish(self, enumeration) -> None:
+        """Deliver an enumeration to the readers that listen right now."""
+        if not self.listeners:
+            self.dropped.append(enumeration)
+        for queue in self.listeners:
+            queue.put_nowait(enumeration)
+
+    async def read(self):
+        """The reader, like IPConnectionAsync.read_enumeration()."""
+        queue: asyncio.Queue = asyncio.Queue()
+        self.listeners.add(queue)
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            self.listeners.remove(queue)
+
+
 @pytest.mark.asyncio
-async def test_a_device_that_missed_the_enumeration_is_found_later(tinkerforge_database, monkeypatch):
+async def test_the_transport_listens_before_it_requests_the_enumeration(tinkerforge_database, monkeypatch):
     """
-    A device may miss the enumeration after the connection is established, e.g. a bricklet that is rebooting after it
-    was flashed. The host is enumerated again, so the device is found and configured. The known devices ignore the
-    repeated enumeration.
+    A device is enumerated only once per connection. If its enumeration arrives before the transport listens, it is
+    dropped, and the device is never configured. So the transport must listen, before it requests the enumeration: Here
+    the devices answer as fast as possible, i.e. the answer is processed by the next iteration of the event loop after
+    the request was sent, and a bricklet that has just finished booting announces itself at the same time.
     """
-    monkeypatch.setattr(tinkerforge_transport, "ENUMERATION_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
-    known, missed = BrickletTemperatureV2(1111, connection), BrickletTemperatureV2(2222, connection)
+    known, booted = BrickletTemperatureV2(1111, connection), BrickletTemperatureV2(2222, connection)
     tinkerforge_database[1111] = tinkerforge_config(1111, uuid4())
     tinkerforge_database[2222] = tinkerforge_config(2222, uuid4())
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
-    connect = AsyncMock()
-    monkeypatch.setattr(transport, "connect", connect)
+    monkeypatch.setattr(transport, "connect", AsyncMock())
     monkeypatch.setattr(transport, "disconnect", AsyncMock())
-    enumerations: asyncio.Queue = asyncio.Queue()
+    enumerations = LazyEnumerations()
 
     async def enumerate_devices():
-        enumerations.put_nowait((EnumerationType.AVAILABLE, known))
-        if enumerate_.await_count >= 3:  # The missed device has finished rebooting
-            enumerations.put_nowait((EnumerationType.AVAILABLE, missed))
+        loop = asyncio.get_running_loop()
+        loop.call_soon(enumerations.publish, (EnumerationType.AVAILABLE, known))
+        loop.call_soon(enumerations.publish, (EnumerationType.CONNECTED, booted))  # It missed the request
 
     enumerate_ = AsyncMock(side_effect=enumerate_devices)
     monkeypatch.setattr(transport, "enumerate", enumerate_)
-
-    async def read_enumeration():
-        while True:
-            yield await enumerations.get()
-
-    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+    monkeypatch.setattr(transport, "read_enumeration", enumerations.read)
     configured = []
     original_configure = TinkerforgeSensor._configure  # pylint: disable=protected-access
 
@@ -253,10 +274,168 @@ async def test_a_device_that_missed_the_enumeration_is_found_later(tinkerforge_d
     task = asyncio.create_task(run())
     try:
         async with asyncio.timeout(3):
-            while 2222 not in configured:
+            while sorted(configured) != [1111, 2222] and not enumerations.dropped:
                 await asyncio.sleep(0.01)
+        assert not enumerations.dropped
         await asyncio.sleep(0.05)
-        assert configured.count(1111) == 1  # the known device ignores the repeated enumerations
+        enumerate_.assert_awaited_once()  # The devices are not enumerated again and again
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_the_transport_listens_before_it_connects(tinkerforge_database, monkeypatch):
+    """
+    Every enumeration received with a connection must be processed, so the transport listens before it connects. The
+    reader listens from its creation on (tinkerforge_async > 3.1.0). Here a bricklet announces itself as soon as the
+    connection is established, and does not answer the enumeration that is requested afterwards.
+    """
+    connection = FakeTinkerforgeConnection()
+    device = BrickletTemperatureV2(12345, connection)
+    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
+    listeners: list[asyncio.Queue] = []
+
+    async def connect():
+        assert listeners, "The enumeration is lost, because nobody listens"
+        listeners[-1].put_nowait((EnumerationType.CONNECTED, device))
+
+    def read_enumeration():
+        queue: asyncio.Queue = asyncio.Queue()
+        listeners.append(queue)  # The reader listens from now on
+
+        async def read():
+            while True:
+                yield await queue.get()
+
+        return read()
+
+    monkeypatch.setattr(transport, "connect", connect)
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    monkeypatch.setattr(transport, "enumerate", AsyncMock())
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+
+    async with asyncio.timeout(3):
+        async with transport.stream_data().stream() as streamer:
+            reading = asyncio.ensure_future(anext(streamer))
+            while "SET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests():
+                await asyncio.sleep(0.01)
+            reading.cancel()
+
+
+@pytest.mark.asyncio
+async def test_the_devices_are_enumerated_again_when_the_connection_is_lost(tinkerforge_database, monkeypatch):
+    """
+    The reader of the enumerations fails, when the transport loses the connection. The transport connects again, even
+    if no sensor is running, that would notice the lost connection by its requests. It listens and enumerates again,
+    so a device, that announced itself while there was no connection, is found.
+    """
+    connection = FakeTinkerforgeConnection()
+    device = BrickletTemperatureV2(12345, connection)
+    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
+    connect = AsyncMock()
+    monkeypatch.setattr(transport, "connect", connect)
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    enumerations = LazyEnumerations()
+    lost = asyncio.Event()
+
+    async def enumerate_devices():
+        if connect.await_count == 2:  # The device was plugged in, while there was no connection
+            asyncio.get_running_loop().call_soon(enumerations.publish, (EnumerationType.AVAILABLE, device))
+
+    async def read_enumeration():
+        if connect.await_count == 1:
+            await lost.wait()  # No device answers on the first connection
+            raise ConnectionError("Tinkerforge IP Connection lost.")
+        async for enumeration in enumerations.read():
+            yield enumeration
+
+    monkeypatch.setattr(transport, "enumerate", AsyncMock(side_effect=enumerate_devices))
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+
+    async def run():
+        async with transport.stream_data().stream() as streamer:
+            async for _ in streamer:
+                pass
+
+    task = asyncio.create_task(run())
+    try:
+        async with asyncio.timeout(3):
+            while connect.await_count < 1:
+                await asyncio.sleep(0.01)
+            lost.set()
+            while "SET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests():
+                await asyncio.sleep(0.01)
+        assert connect.await_count == 2
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_an_enumerated_device_is_announced_to_its_sensor():
+    """A sensor, that was stopped, is told when its device answers an enumeration, but not when it is replaced."""
+    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+    available = event_bus.subscribe("nodes/tinkerforge/12345/available")
+    waiting = asyncio.ensure_future(anext(available))
+    await asyncio.sleep(0)
+
+    await TinkerforgeTransport.notify_device((EnumerationType.CONNECTED, device))  # no notification
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    await TinkerforgeTransport.notify_device((EnumerationType.AVAILABLE, device))
+
+    assert await asyncio.wait_for(waiting, timeout=1) is None
+    await available.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_answers_an_enumeration(
+    tinkerforge_database, monkeypatch, caplog
+):
+    """
+    A bricklet in bootloader mode is found by the enumeration, but it rejects the functions of its firmware, so its
+    sensor stops. If the CONNECTED enumeration, that it sends once when its firmware starts, never arrives, the sensor
+    is configured again, when the bricklet answers the next enumeration of its host, e.g. requested by another client.
+    The connection to the host is not restarted.
+    """
+    connection = FakeTinkerforgeConnection()
+    connection.unsupported = {"SET_TEMPERATURE_CALLBACK_CONFIGURATION"}
+    device = BrickletTemperatureV2(12345, connection)
+    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
+    connect = AsyncMock()
+    monkeypatch.setattr(transport, "connect", connect)
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    monkeypatch.setattr(transport, "enumerate", AsyncMock())
+    enumerations: asyncio.Queue = asyncio.Queue()
+
+    async def read_enumeration():
+        while True:
+            yield await enumerations.get()
+
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+
+    async def run():
+        async with transport.stream_data().stream() as streamer:
+            async for _ in streamer:
+                pass
+
+    enumerations.put_nowait((EnumerationType.AVAILABLE, device))
+    task = asyncio.create_task(run())
+    try:
+        async with asyncio.timeout(3):
+            while "bootloader mode" not in caplog.text:
+                await asyncio.sleep(0.01)
+            connection.unsupported.clear()  # The firmware has started, but its CONNECTED enumeration is lost
+            enumerations.put_nowait((EnumerationType.AVAILABLE, device))
+            while "GET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests():
+                await asyncio.sleep(0.01)
+        assert not task.done()
         connect.assert_awaited_once()
     finally:
         task.cancel()
