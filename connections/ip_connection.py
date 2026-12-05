@@ -46,6 +46,12 @@ def enable_tcp_keepalive(sock: Any, idle: float, interval: float, count: int) ->
     forever. The connection is declared dead after `idle` + `count` * `interval` seconds without an answer and the
     socket fails with ETIMEDOUT.
 
+    Keepalive only probes an idle connection. If data was sent, but is not acknowledged, because the host vanished in
+    the meantime, the operating system retransmits it instead, for about 15 minutes on Linux. TCP_USER_TIMEOUT limits
+    the time data may remain unacknowledged to the same `idle` + `count` * `interval` seconds. On Linux, it also
+    decides when keepalive gives up, once it is set, so both give up at the same time. It also applies to a host that
+    accepts no more data, because it stopped reading.
+
     Parameters
     ----------
     sock: socket.socket or asyncio.trsock.TransportSocket
@@ -60,18 +66,22 @@ def enable_tcp_keepalive(sock: Any, idle: float, interval: float, count: int) ->
     Returns
     -------
     bool
-        True, if keepalive was enabled and the idle time, the interval and the count were all set. If False, the
-        operating system does not detect a dead peer in time on its own.
+        True, if keepalive was enabled and the idle time, the interval, the count and the user timeout were all set.
+        If False, the operating system does not detect a dead peer in time on its own, whether the connection is idle
+        or not.
     """
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     except OSError:
         return False
-    # macOS calls the idle time TCP_KEEPALIVE. The values are whole seconds.
+    # macOS calls the idle time TCP_KEEPALIVE. The values are whole seconds, the user timeout is in milliseconds.
+    idle_seconds, interval_seconds, count = max(1, round(idle)), max(1, round(interval)), max(1, count)
     options = (
-        (getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None)), max(1, round(idle))),
-        (getattr(socket, "TCP_KEEPINTVL", None), max(1, round(interval))),
-        (getattr(socket, "TCP_KEEPCNT", None), max(1, count)),
+        (getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None)), idle_seconds),
+        (getattr(socket, "TCP_KEEPINTVL", None), interval_seconds),
+        (getattr(socket, "TCP_KEEPCNT", None), count),
+        # Only available on Linux. Without it, unacknowledged data is only detected by the probe of the application.
+        (getattr(socket, "TCP_USER_TIMEOUT", None), (idle_seconds + interval_seconds * count) * 1000),
     )
     configured = True
     for option, value in options:
@@ -190,7 +200,8 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
             The time in seconds without data, before the operating system probes the host with TCP keepalive. A host
             that vanished without closing the connection, e.g. after a power loss, is detected after `keepalive_idle`
             + `keepalive_interval` * `keepalive_count` seconds. The connection is then lost, like a connection closed
-            by the host.
+            by the host. The same limit applies to data, that was sent, but not acknowledged by the host, so a query
+            without timeout fails as well.
         keepalive_interval: float
             The time in seconds between two unanswered keepalive probes
         keepalive_count: int
@@ -258,8 +269,8 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         sock = writer.get_extra_info("socket")
         if sock is None or not enable_tcp_keepalive(sock, *self.__keepalive):
             self.__logger.warning(
-                "TCP keepalive is not supported for host %s. A host, that vanishes while the connection is idle, is "
-                "only detected by the next request.",
+                "TCP keepalive cannot be fully configured for host %s. A host, that vanishes, is only detected by a "
+                "request with a timeout.",
                 self.uri,
             )
 
