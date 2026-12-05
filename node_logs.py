@@ -1,9 +1,11 @@
 """
-The last warnings and errors of this Kraken node. They are published to the MQTT broker as retained messages, so that
-clients, like the web interface, can show what went wrong on a node, even if they were not connected at the time.
+The last log entries of this Kraken node. They are published to the MQTT broker as retained messages, so that clients,
+like the web interface, can show what went wrong on a node, even if they were not connected at the time.
 
-The errors are published to ``nodes/<node_id>/logs/errors`` and the warnings to ``nodes/<node_id>/logs/warnings``.
-Each topic holds a JSON list of the last entries, the oldest first::
+The entries are published per log level to ``nodes/<node_id>/logs/<level>``, where ``<level>`` is ``critical``,
+``error``, ``warning``, ``info`` or ``debug``. A client subscribes to ``nodes/<node_id>/logs/#`` to get all of them.
+Every log level, that is logged by the node (``APPLICATION_LOG_LEVEL``), is published. Each topic holds a JSON list of
+the last entries of its level, the oldest first::
 
     [
         {
@@ -15,9 +17,10 @@ Each topic holds a JSON list of the last entries, the oldest first::
         }
     ]
 
-``exception`` is ``null`` if the entry has no exception. The lists survive a restart of the node, because the node reads
-the retained lists from the broker when it connects for the first time. The lists are published again, when a client
-asks for it via ``nodes/announce``, see `republish()`.
+``level`` is the name of the level of the entry, also in the topic, so that the entries received via ``logs/#`` can be
+told apart. ``exception`` is ``null`` if the entry has no exception. The lists survive a restart of the node, because
+the node reads the retained lists from the broker when it connects for the first time. The lists are published again,
+when a client asks for it via ``nodes/announce``, see `republish()`.
 """
 
 from __future__ import annotations
@@ -32,8 +35,22 @@ import aiomqtt
 import simplejson as json
 
 LOG_TOPIC = "nodes/{node_id}/logs/{kind}"
-ERRORS = "errors"
-WARNINGS = "warnings"
+CRITICAL = "critical"
+ERROR = "error"
+WARNING = "warning"
+INFO = "info"
+DEBUG = "debug"
+# The lists, one per log level, from the highest level to the lowest
+LEVELS = {
+    CRITICAL: logging.CRITICAL,
+    ERROR: logging.ERROR,
+    WARNING: logging.WARNING,
+    INFO: logging.INFO,
+    DEBUG: logging.DEBUG,
+}
+# The debug messages of these loggers are not published. The MQTT client logs every packet it sends at the debug level,
+# so publishing its messages would publish the debug list again and again.
+QUIET_LOGGERS = ("mqtt",)
 # The number of entries kept per topic
 MAX_ENTRIES = 5
 # Long messages and tracebacks are cut to this number of characters
@@ -51,6 +68,21 @@ PUBLISH_ATTRIBUTE = "publish_to_node_log"
 NOT_PUBLISHED = {PUBLISH_ATTRIBUTE: False}
 
 
+def level_kind(levelno: int) -> str:
+    """
+    Parameters
+    ----------
+    levelno: int
+        A log level, e.g. ``logging.ERROR``
+
+    Returns
+    -------
+    str
+        The list of the level: the list of the highest standard level not above it. Levels below debug are debug.
+    """
+    return next((kind for kind, level in LEVELS.items() if levelno >= level), DEBUG)
+
+
 def _shorten(text: str, max_length: int) -> str:
     """Cut a text to max_length characters. The end is kept, because the end of a traceback names the error."""
     return text if len(text) <= max_length else "…" + text[-(max_length - 1) :]
@@ -58,7 +90,8 @@ def _shorten(text: str, max_length: int) -> str:
 
 class NodeLogHandler(logging.Handler):
     """
-    A logging handler, that keeps the last warnings and errors of this node and publishes them to the MQTT broker.
+    A logging handler, that keeps the last log entries of this node per log level and publishes them to the MQTT
+    broker. It handles every record, that is logged, so the log level of the loggers decides what is published.
 
     Parameters
     ----------
@@ -69,15 +102,12 @@ class NodeLogHandler(logging.Handler):
     """
 
     def __init__(self, node_id: UUID, max_entries: int = MAX_ENTRIES) -> None:
-        super().__init__(level=logging.WARNING)
+        super().__init__()
         self.__node_id = node_id
-        self.__entries: dict[str, deque[dict[str, Any]]] = {
-            ERRORS: deque(maxlen=max_entries),
-            WARNINGS: deque(maxlen=max_entries),
-        }
+        self.__entries: dict[str, deque[dict[str, Any]]] = {kind: deque(maxlen=max_entries) for kind in LEVELS}
         self.__changed: set[str] = set()
-        # While the lists are restored from the broker, the topics not received yet. The event is set, when the lists
-        # have been restored.
+        # While the lists are restored from the broker, the topics not received yet and their lists. The event is set,
+        # when the lists have been restored.
         self.__restoring: dict[str, str] = {}
         self.__restored = asyncio.Event()
         self.__loop: asyncio.AbstractEventLoop | None = None
@@ -88,7 +118,7 @@ class NodeLogHandler(logging.Handler):
         Parameters
         ----------
         kind: str
-            Either "errors" or "warnings"
+            The name of the list: a log level, e.g. "error"
 
         Returns
         -------
@@ -102,7 +132,7 @@ class NodeLogHandler(logging.Handler):
         Parameters
         ----------
         kind: str
-            Either "errors" or "warnings"
+            The name of the list: a log level, e.g. "error"
 
         Returns
         -------
@@ -138,7 +168,7 @@ class NodeLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         """
-        Add a warning or an error to its list. This may be called from any thread.
+        Add a log entry to the list of its level. This may be called from any thread.
 
         Parameters
         ----------
@@ -147,12 +177,14 @@ class NodeLogHandler(logging.Handler):
         """
         if getattr(record, PUBLISH_ATTRIBUTE, True) is False:
             return
+        if record.levelno < logging.INFO and record.name.split(".")[0] in QUIET_LOGGERS:
+            return
         try:
             entry = self._to_entry(record)
         except Exception:  # pylint: disable=broad-except
             self.handleError(record)
             return
-        kind = ERRORS if record.levelno >= logging.ERROR else WARNINGS
+        kind = level_kind(record.levelno)
         with self.lock:  # type: ignore[union-attr]  # The lock is created by the constructor of the Handler
             self.__entries[kind].append(entry)
             self.__changed.add(kind)
@@ -187,7 +219,7 @@ class NodeLogHandler(logging.Handler):
         Parameters
         ----------
         kind: str
-            Either "errors" or "warnings"
+            The name of the list: a log level, e.g. "error"
         payload: bytes or bytearray or str
             The JSON encoded list
         """

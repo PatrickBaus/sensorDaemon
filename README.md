@@ -123,8 +123,11 @@ e.g. because they could not be serialized, all since the start of the node. `que
 waiting to be sent. It grows while the broker is unreachable.
 
 ### Logs
-The last 5 errors and the last 5 warnings of a node are published as retained JSON lists to
-`nodes/<NODE_ID>/logs/errors` and `nodes/<NODE_ID>/logs/warnings`, the oldest entry first:
+The last 5 log entries of each log level are published as a retained JSON list to `nodes/<NODE_ID>/logs/<level>`, the
+oldest entry first. `<level>` is `critical`, `error`, `warning`, `info` or `debug`. Every level, that the node logs, is
+published, so `APPLICATION_LOG_LEVEL` (default `INFO`) decides, whether the `info` and `debug` lists are filled.
+Subscribe to `nodes/<NODE_ID>/logs/#` to get all of them. Each entry names its level, e.g. in
+`nodes/<NODE_ID>/logs/error`:
 ```json
 [
   {
@@ -136,10 +139,11 @@ The last 5 errors and the last 5 warnings of a node are published as retained JS
   }
 ]
 ```
-`exception` is `null` if there is none. Long messages and tracebacks are shortened. The lists survive a restart of the
-node, because the node reads them back from the broker when it starts. To clear a list, stop the node, delete the
-retained message, e.g. using `mosquitto_pub -t nodes/<NODE_ID>/logs/errors -r -n`, then start the node again. Like the
-status, the lists are published again, when a client asks for it via `nodes/announce`.
+`exception` is `null` if there is none. Long messages and tracebacks are shortened. The debug messages of the MQTT
+client are not published, because it logs every message it sends. The lists survive a restart of the node, because the
+node reads them back from the broker when it starts. To clear a list, stop the node, delete the retained message, e.g.
+using `mosquitto_pub -t nodes/<NODE_ID>/logs/error -r -n`, then start the node again. Like the status, the lists are
+published again, when a client asks for it via `nodes/announce`.
 
 ### Discovered devices
 Each node with a `NODE_ID` publishes, which of its hosts found which device. A node without a `NODE_ID` does not publish

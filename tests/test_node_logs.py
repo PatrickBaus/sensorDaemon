@@ -1,4 +1,4 @@
-"""Tests for the last warnings and errors of the Kraken node, that are published to the MQTT broker."""
+"""Tests for the last log entries of the Kraken node, that are published to the MQTT broker per log level."""
 
 # pylint: disable=protected-access
 
@@ -12,11 +12,13 @@ import pytest
 import simplejson as json
 
 import node_logs
-from node_logs import ERRORS, NOT_PUBLISHED, WARNINGS, NodeLogHandler
+from node_logs import CRITICAL, DEBUG, ERROR, INFO, NOT_PUBLISHED, WARNING, NodeLogHandler, level_kind
 
 NODE_ID = UUID("a4777632-3de5-4682-a0a7-3f86d879c74d")
-ERRORS_TOPIC = f"nodes/{NODE_ID}/logs/errors"
-WARNINGS_TOPIC = f"nodes/{NODE_ID}/logs/warnings"
+ERROR_TOPIC = f"nodes/{NODE_ID}/logs/error"
+WARNING_TOPIC = f"nodes/{NODE_ID}/logs/warning"
+KINDS = (CRITICAL, DEBUG, ERROR, INFO, WARNING)  # sorted like the topics
+TOPICS = [f"nodes/{NODE_ID}/logs/{kind}" for kind in KINDS]
 
 
 @pytest.fixture(name="handler")
@@ -71,23 +73,55 @@ class FakeClient:
             await asyncio.wait_for(self.publish_event.wait(), timeout=1)
 
 
-def test_warnings_and_errors_are_kept_separately(handler):
-    """Warnings go to the warnings, errors and critical errors to the errors. Other levels are ignored."""
+def lists(handler):
+    """The lists of all levels, as published"""
+    return sorted((handler.topic(kind), handler.entries(kind)) for kind in KINDS)
+
+
+def test_each_level_has_its_own_list(handler):
+    """Every level is kept in its own list. Each entry names its level, so that all levels can be read via logs/#."""
     logger = logging.getLogger("test_node_logs")
+    logger.debug("debug")
     logger.info("info")
     logger.warning("a %s", "warning")
     logger.error("an error")
     logger.critical("a critical error")
+    logger.log(25, "a custom level between info and warning")
+    handler.emit(logging.LogRecord("test_node_logs", 5, __file__, 1, "below debug", (), None))
     logger.warning("the start-up banner", extra=NOT_PUBLISHED)
 
-    assert [entry["message"] for entry in handler.entries(WARNINGS)] == ["a warning"]
-    assert [(entry["level"], entry["message"]) for entry in handler.entries(ERRORS)] == [
-        ("ERROR", "an error"),
-        ("CRITICAL", "a critical error"),
-    ]
-    entry = handler.entries(ERRORS)[0]
+    assert {kind: [(entry["level"], entry["message"]) for entry in handler.entries(kind)] for kind in KINDS} == {
+        CRITICAL: [("CRITICAL", "a critical error")],
+        ERROR: [("ERROR", "an error")],
+        WARNING: [("WARNING", "a warning")],
+        INFO: [("INFO", "info"), ("Level 25", "a custom level between info and warning")],
+        DEBUG: [("DEBUG", "debug"), ("Level 5", "below debug")],
+    }
+    entry = handler.entries(ERROR)[0]
     assert entry["logger"] == "test_node_logs" and entry["exception"] is None and entry["timestamp"] > 0
-    assert (handler.topic(ERRORS), handler.topic(WARNINGS)) == (ERRORS_TOPIC, WARNINGS_TOPIC)
+    assert (handler.topic(ERROR), handler.topic(WARNING)) == (ERROR_TOPIC, WARNING_TOPIC)
+    assert [level_kind(level) for level in (60, 50, 45, 40, 30, 20, 10, 0)] == [
+        CRITICAL,
+        CRITICAL,
+        ERROR,
+        ERROR,
+        WARNING,
+        INFO,
+        DEBUG,
+        DEBUG,
+    ]
+
+
+def test_the_debug_messages_of_the_mqtt_client_are_not_published(handler):
+    """The MQTT client logs every packet it sends at the debug level. Publishing them would never end."""
+    record = logging.LogRecord("mqtt", logging.DEBUG, __file__, 1, "Sending PUBLISH", (), None)
+    handler.emit(record)
+    handler.emit(logging.LogRecord("mqtt.client", logging.DEBUG, __file__, 1, "Sending PUBLISH", (), None))
+    handler.emit(logging.LogRecord("mqtt", logging.WARNING, __file__, 1, "Message queue is full", (), None))
+    handler.emit(logging.LogRecord("mqttlike", logging.DEBUG, __file__, 1, "Another logger", (), None))
+
+    assert handler.entries(DEBUG) == [handler.entries(DEBUG)[0]] and handler.entries(DEBUG)[0]["logger"] == "mqttlike"
+    assert [entry["message"] for entry in handler.entries(WARNING)] == ["Message queue is full"]
 
 
 def test_only_the_last_entries_are_kept(handler):
@@ -96,7 +130,7 @@ def test_only_the_last_entries_are_kept(handler):
     for i in range(7):
         logger.error("error %i", i)
 
-    assert [entry["message"] for entry in handler.entries(ERRORS)] == [f"error {i}" for i in range(2, 7)]
+    assert [entry["message"] for entry in handler.entries(ERROR)] == [f"error {i}" for i in range(2, 7)]
 
 
 def test_long_messages_and_exceptions_are_shortened(handler):
@@ -107,7 +141,7 @@ def test_long_messages_and_exceptions_are_shortened(handler):
     except ValueError:
         logger.exception("y" * 2000)
 
-    entry = handler.entries(ERRORS)[0]
+    entry = handler.entries(ERROR)[0]
     assert len(entry["message"]) == node_logs.MAX_MESSAGE_LENGTH and entry["message"].startswith("…")
     assert len(entry["exception"]) == node_logs.MAX_EXCEPTION_LENGTH and entry["exception"].endswith("x")
 
@@ -119,57 +153,56 @@ def test_a_broken_log_record_is_handled_by_logging(handler, monkeypatch):
     record = logging.LogRecord("test_node_logs", logging.ERROR, __file__, 1, "%i", ("not a number",), None)
     handler.emit(record)
 
-    assert handler.entries(ERRORS) == [] and len(handle_error) == 1
+    assert handler.entries(ERROR) == [] and len(handle_error) == 1
 
 
 def test_lists_from_before_a_restart_are_merged(handler, caplog):
     """The entries stored by the broker are older and merged with the new ones. Invalid lists are ignored."""
     logging.getLogger("test_node_logs").error("new")
-    old = [{"timestamp": i, "message": f"old {i}"} for i in range(5)]
+    old = [{"timestamp": i, "level": "ERROR", "message": f"old {i}"} for i in range(5)]
 
-    handler.restore(ERRORS, json.dumps(old))
+    handler.restore(ERROR, json.dumps(old))
     with caplog.at_level("INFO"):
-        handler.restore(WARNINGS, b"not json")
-        handler.restore(WARNINGS, b'{"timestamp": 1}')
-        handler.restore(WARNINGS, b'[{"message": "no timestamp"}]')
+        handler.restore(WARNING, b"not json")
+        handler.restore(WARNING, b'{"timestamp": 1}')
+        handler.restore(WARNING, b'[{"message": "no timestamp"}]')
 
-    assert [entry["message"] for entry in handler.entries(ERRORS)] == ["old 1", "old 2", "old 3", "old 4", "new"]
-    assert handler.entries(WARNINGS) == []
-    assert caplog.text.count("Ignoring the invalid list of warnings") == 3
+    assert [entry["message"] for entry in handler.entries(ERROR)] == ["old 1", "old 2", "old 3", "old 4", "new"]
+    assert handler.entries(WARNING) == []
+    assert caplog.text.count("Ignoring the invalid list of warning") == 3
 
 
 @pytest.mark.asyncio
-async def test_the_lists_are_restored_and_published(handler):
+async def test_the_lists_are_restored_and_published(handler, monkeypatch):
     """
     When connected for the first time, the lists are read from the broker, then published. New entries are published
     when they are logged. After reconnecting, the lists are published again, but not restored.
     """
+    monkeypatch.setattr(node_logs, "RESTORE_TIMEOUT", 0.01)  # The broker has no lists of the other levels
     logger = logging.getLogger("test_node_logs")
     logger.error("new error")
     client = FakeClient(
         handler,
         [
             message("nodes/other/topic", b"[]"),
-            message(ERRORS_TOPIC, json.dumps([{"timestamp": 1, "message": "old error"}])),
-            message(ERRORS_TOPIC, b"[]"),  # the same topic again is ignored
-            message(WARNINGS_TOPIC, b""),  # a deleted list
+            message(ERROR_TOPIC, json.dumps([{"timestamp": 1, "level": "ERROR", "message": "old error"}])),
+            message(ERROR_TOPIC, b"[]"),  # the same topic again is ignored
+            message(WARNING_TOPIC, b""),  # a deleted list
         ],
     )
 
     publisher = asyncio.create_task(handler.publish(client))
-    await client.wait_for_messages(2)
-    assert sorted(client.published) == [
-        (ERRORS_TOPIC, handler.entries(ERRORS)),
-        (WARNINGS_TOPIC, []),
-    ]
-    assert [entry["message"] for entry in handler.entries(ERRORS)] == ["old error", "new error"]
-    assert client.subscribe.await_count == 2 and client.unsubscribe.await_count == 2
-    handler.handle_message(message(ERRORS_TOPIC, b"[]"))  # messages after the restore are ignored
-    assert len(handler.entries(ERRORS)) == 2
+    await client.wait_for_messages(len(KINDS))
+    assert sorted(client.published) == lists(handler)
+    assert [entry["message"] for entry in handler.entries(ERROR)] == ["old error", "new error"]
+    # The lists of all levels are read, then nothing is subscribed anymore
+    assert client.subscribe.await_count == len(KINDS) and client.unsubscribe.await_count == len(KINDS)
+    handler.handle_message(message(ERROR_TOPIC, b"[]"))  # messages after the restore are ignored
+    assert len(handler.entries(ERROR)) == 2
 
     logger.warning("new warning")
-    await client.wait_for_messages(3)
-    assert client.published[-1][0] == WARNINGS_TOPIC
+    await client.wait_for_messages(len(KINDS) + 1)
+    assert client.published[-1][0] == WARNING_TOPIC
     assert [entry["message"] for entry in client.published[-1][1]] == ["new warning"]
     publisher.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -177,11 +210,26 @@ async def test_the_lists_are_restored_and_published(handler):
 
     reconnected = FakeClient(handler)
     publisher = asyncio.create_task(handler.publish(reconnected))
-    await reconnected.wait_for_messages(2)
+    await reconnected.wait_for_messages(len(KINDS))
     publisher.cancel()
     with pytest.raises(asyncio.CancelledError):
         await publisher
     reconnected.subscribe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_restore_ends_when_all_lists_are_received(handler, monkeypatch):
+    """If the broker has all lists stored, the node does not wait for the timeout."""
+    monkeypatch.setattr(node_logs, "RESTORE_TIMEOUT", 60)
+    client = FakeClient(handler, [message(topic, b"[]") for topic in TOPICS])
+
+    publisher = asyncio.create_task(handler.publish(client))
+    await client.wait_for_messages(len(KINDS))  # times out after 1 s, if the restore waits for the timeout
+    publisher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+
+    assert client.published == [(topic, []) for topic in TOPICS]
 
 
 @pytest.mark.asyncio
@@ -191,12 +239,12 @@ async def test_the_restore_does_not_wait_forever(handler, monkeypatch):
     client = FakeClient(handler)
 
     publisher = asyncio.create_task(handler.publish(client))
-    await client.wait_for_messages(2)
+    await client.wait_for_messages(len(KINDS))
     publisher.cancel()
     with pytest.raises(asyncio.CancelledError):
         await publisher
 
-    assert client.published == [(ERRORS_TOPIC, []), (WARNINGS_TOPIC, [])]
+    assert client.published == [(topic, []) for topic in TOPICS]
 
 
 def test_entries_logged_after_the_event_loop_closed_are_kept(handler):
@@ -208,7 +256,7 @@ def test_entries_logged_after_the_event_loop_closed_are_kept(handler):
 
     logging.getLogger("test_node_logs").error("late error")
 
-    assert [entry["message"] for entry in handler.entries(ERRORS)] == ["late error"]
+    assert [entry["message"] for entry in handler.entries(ERROR)] == ["late error"]
 
 
 @pytest.mark.asyncio
@@ -223,12 +271,12 @@ async def test_the_lists_are_published_again_on_request(handler, monkeypatch):
     client = FakeClient(handler)
 
     publisher = asyncio.create_task(handler.publish(client))
-    await client.wait_for_messages(2)
+    await client.wait_for_messages(len(KINDS))
     handler.republish()
-    await client.wait_for_messages(4)
+    await client.wait_for_messages(2 * len(KINDS))
     publisher.cancel()
     with pytest.raises(asyncio.CancelledError):
         await publisher
 
-    assert sorted(client.published[2:]) == sorted(client.published[:2])
-    assert sorted(client.published[2:]) == [(ERRORS_TOPIC, handler.entries(ERRORS)), (WARNINGS_TOPIC, [])]
+    first, again = client.published[: len(KINDS)], client.published[len(KINDS) :]
+    assert sorted(again) == sorted(first) == lists(handler)
