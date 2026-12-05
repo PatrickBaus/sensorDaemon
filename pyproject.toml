@@ -114,7 +114,8 @@ test = [
 ]
 
 [tool.setuptools.dynamic]
-dependencies = { file = ["requirements.txt"] }
+# requirements.txt pins every package with its hashes, which setuptools cannot read
+dependencies = { file = ["requirements.in"] }
 
 [tool.setuptools_scm]
 # The version is taken from the git tag of the release, e.g. 4.7.0. Commits after a tag get a development version
