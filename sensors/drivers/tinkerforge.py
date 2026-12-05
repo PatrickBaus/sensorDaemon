@@ -8,13 +8,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from functools import partial
 from types import TracebackType
-from typing import Any, AsyncGenerator, Never, Self, TypeAlias, cast
+from typing import Any, AsyncGenerator, AsyncIterable, AsyncIterator, Never, Self, TypeAlias, cast
 from uuid import UUID
 
-from aiostream import Stream, async_, pipe, stream, streamcontext
+from aiostream import Stream, async_, pipable_operator, pipe, stream, streamcontext
 from tinkerforge_async import FunctionNotSupportedError
 from tinkerforge_async.devices import (
     AdvancedCallbackConfiguration,
@@ -48,8 +48,111 @@ def error_name(exc: BaseException) -> str:
 CallbackConfiguration: TypeAlias = AdvancedCallbackConfiguration | SimpleCallbackConfiguration
 
 
+def enumeration_topic(host: UUID | None, uid: int, kind: str) -> str:
+    """
+    The event bus topic, on which the transport of a host tells the sensor of a device about its enumerations. It
+    includes the host, so that an enumeration only affects the sensor of the host, that sent it, even if another host
+    of this node has a device with the same uid.
+
+    Parameters
+    ----------
+    host: UUID or None
+        The uuid of the host config of the transport
+    uid: int
+        The uid of the device
+    kind: str
+        "remove" for a DISCONNECTED enumeration or "available" for an AVAILABLE enumeration
+
+    Returns
+    -------
+    str
+        The topic, e.g. "nodes/tinkerforge/<host_uuid>/<uid>/remove"
+    """
+    return f"nodes/tinkerforge/{host}/{uid}/{kind}"
+
+
+class UidClaims:  # pylint: disable=too-few-public-methods  # A registry with a single operation
+    """
+    The uids of the Tinkerforge devices served by this node. Only one sensor per uid is served at a time, even if
+    several hosts of this node have a device with the same uid, e.g. because a uid was changed. The sensor, that claims
+    a uid first, serves it. Another sensor with the same uid logs a warning once and waits, without registering itself,
+    streaming data or announcing the device, until the uid is released. Then it takes over.
+    """
+
+    def __init__(self) -> None:
+        self.__holders: dict[int, TinkerforgeSensor] = {}
+        # Set, when the uid is released. A new event is created for each claim.
+        self.__released: dict[int, asyncio.Event] = {}
+
+    @asynccontextmanager
+    async def claim(self, sensor: TinkerforgeSensor) -> AsyncIterator[None]:
+        """
+        Claim the uid of the sensor while the context is active. If it is claimed by another sensor, wait until it is
+        released.
+
+        Parameters
+        ----------
+        sensor: TinkerforgeSensor
+            The sensor of the device
+        """
+        uid = sensor.device.uid
+        warned = False
+        while (holder := self.__holders.get(uid)) is not None:
+            if not warned:
+                logging.getLogger(__name__).warning(
+                    "The Tinkerforge device with uid %i on host %s (%s) is already served by host %s (%s) of this "
+                    "node. Two devices with the same uid cannot be served at the same time. It is served, when the "
+                    "other device is gone.",
+                    uid,
+                    sensor.host,
+                    sensor.host_label,
+                    holder.host,
+                    holder.host_label,
+                )
+                warned = True
+            await self.__released[uid].wait()
+        self.__holders[uid] = sensor
+        self.__released[uid] = released = asyncio.Event()
+        try:
+            yield
+        finally:
+            del self.__holders[uid]
+            del self.__released[uid]
+            released.set()  # Wake up the sensors waiting for the uid. The first one to run claims it.
+
+
+uid_claims = UidClaims()
+
+
+@pipable_operator
+async def claimed(source: AsyncIterable[Any], sensor: TinkerforgeSensor) -> AsyncGenerator[Any, None]:
+    """
+    Stream the source while the sensor holds the claim of its uid, see `UidClaims`.
+
+    Parameters
+    ----------
+    source: AsyncIterable
+        The data stream of the sensor. It is only started, once the uid is claimed.
+    sensor: TinkerforgeSensor
+        The sensor
+
+    Yields
+    ------
+    Any
+        The items of the source
+    """
+    async with uid_claims.claim(sensor):
+        async with streamcontext(source) as streamer:
+            async for item in streamer:
+                yield item
+
+
 class TinkerforgeSensor:
-    """The sensor driver for a Tinkerforge brick or bricklet. It configures the device and streams its data."""
+    """
+    The sensor driver for a Tinkerforge brick or bricklet. It configures the device and streams its data. Only one
+    sensor per uid is served by this node, see `UidClaims`. A sensor, whose uid is served by the sensor of another host,
+    waits until it is released. Its host can still stop it while it waits, e.g. when the device is disconnected.
+    """
 
     @classmethod
     def driver(cls) -> str:
@@ -71,8 +174,30 @@ class TinkerforgeSensor:
         """
         return self.__device
 
+    @property
+    def host(self) -> UUID | None:
+        """
+        Returns
+        -------
+        UUID or None
+            The uuid of the host config of the transport, that found the device
+        """
+        return self.__host
+
+    @property
+    def host_label(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The label of the host config of the transport, that found the device
+        """
+        return self.__host_label
+
     def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device
+        self.__host = host
+        self.__host_label = host_label
         # The bricklet is announced as found by its host, while it has a config. Without a host, it is not announced.
         self.__presence = (
             None
@@ -86,6 +211,7 @@ class TinkerforgeSensor:
             )
         )
         self._logger = logging.getLogger(__name__)
+        # The status is registered per uid by the sensor, that serves the uid, see UidClaims
         self.__topic = f"nodes/tinkerforge/{device.uid}"
         # The sensor is registered as connected while it is enumerated by its host
         self.__entry = SensorEntry(driver="tinkerforge", host=host, uid=device.uid)
@@ -164,48 +290,47 @@ class TinkerforgeSensor:
         # Generates the first configuration
         # Query the database and if it does not have a config for the sensor, wait until there is one
 
-        data_stream = (
-            stream.chain(
-                stream.just(self),
-                stream.iterate(event_bus.subscribe(f"nodes/tinkerforge/{self.device.uid}/remove"))[:1]
-                | pipe.map(lambda x: None),
-            )
-            | pipe.switchmap(
-                lambda sensor: (
-                    stream.empty()
-                    if sensor is None
-                    else (
-                        self._stream_config_updates(sensor)
-                        | pipe.switchmap(
-                            lambda config: stream.chain(
-                                # First inject the initial config into the stream,
-                                stream.just(config),
-                                # then listen for remove events and map those to None (no config) to unregister
-                                # the sensor
-                                stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{config['uuid']}/remove"))[:1]
-                                | pipe.map(lambda x: None),
-                            )
+        data_stream = stream.chain(
+            stream.just(self),
+            # The host reported the device as disconnected. A sensor, that waits for its uid, stops waiting.
+            stream.iterate(event_bus.subscribe(enumeration_topic(self.__host, self.device.uid, "remove")))[:1]
+            | pipe.map(lambda x: None),
+        ) | pipe.switchmap(
+            lambda sensor: (
+                stream.empty()
+                if sensor is None
+                else (
+                    self._stream_config_updates(sensor)
+                    | pipe.switchmap(
+                        lambda config: stream.chain(
+                            # First inject the initial config into the stream,
+                            stream.just(config),
+                            # then listen for remove events and map those to None (no config) to unregister
+                            # the sensor
+                            stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{config['uuid']}/remove"))[:1]
+                            | pipe.map(lambda x: None),
                         )
-                        | pipe.action(
-                            lambda config: logging.getLogger(__name__).info(
-                                "Got new configuration for: %s",
-                                sensor.device,
-                            )
+                    )
+                    | pipe.action(
+                        lambda config: logging.getLogger(__name__).info(
+                            "Got new configuration for: %s",
+                            sensor.device,
                         )
-                        | pipe.action(self._announce)
-                        | pipe.map(self._create_config)
-                        | pipe.action(self.__entry.configure)
-                        | pipe.switchmap(
-                            lambda config: (
-                                stream.empty()
-                                if config is None or not config["enabled"]
-                                else (self._configure_and_stream(config))
-                            )
+                    )
+                    | pipe.action(self._announce)
+                    | pipe.map(self._create_config)
+                    | pipe.action(self.__entry.configure)
+                    | pipe.switchmap(
+                        lambda config: (
+                            stream.empty()
+                            if config is None or not config["enabled"]
+                            else (self._configure_and_stream(config))
                         )
                     )
                 )
+                # The sensor is registered and the device announced, while the sensor serves the uid
+                | context.pipe(self) | claimed.pipe(self)
             )
-            | context.pipe(self)
         )
 
         return data_stream
@@ -432,7 +557,9 @@ class TinkerforgeSensor:
                 )
             # The subscription is registered by anext() without yielding to the event loop, so no enumeration received
             # after the rejection is missed. An enumeration received before it is older than the rejection.
-            async with aclosing(event_bus.subscribe(f"{self.__topic}/available")) as enumerations:
+            async with aclosing(
+                event_bus.subscribe(enumeration_topic(self.__host, self.device.uid, "available"))
+            ) as enumerations:
                 await anext(enumerations)
 
     def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
