@@ -34,11 +34,14 @@ RUN if [ "$TARGETPLATFORM" = "linux/arm/v6" ] || [ "$TARGETPLATFORM" = "linux/ar
 RUN python3 -m venv --without-pip $VIRTUAL_ENV
 
 # Install the runtime dependencies first, so this layer stays cached as long as
-# requirements.txt does not change.
+# requirements.txt does not change. They come from the hash-pinned requirements.txt,
+# so a build installs exactly the reviewed files. `pip check` fails the build if the
+# installed packages are inconsistent.
 COPY requirements.txt ${WORK_DIR}/
 WORKDIR ${WORK_DIR}
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
-    pip --python $VIRTUAL_ENV/bin/python install -r requirements.txt
+    pip --python $VIRTUAL_ENV/bin/python install --require-hashes -r requirements.txt \
+    && pip --python $VIRTUAL_ENV/bin/python check
 
 # Application code
 COPY . ${WORK_DIR}
