@@ -177,7 +177,7 @@ class Kraken:
             )
         info = NodeInfo(
             node_id=node_id,
-            name=config("NODE_NAME", default=None, cast=lambda value: value or None) or hostname,
+            label=config("NODE_LABEL", default=None, cast=lambda value: value or None) or hostname,
             hostname=hostname,
             address=address,
             version=__version__,
@@ -224,7 +224,7 @@ class Kraken:
         )
         assert node_status is not None
         self.__logger.info(
-            "Publishing the status of this node as '%s' to '%s'.", node_status.info.name, node_status.info_topic
+            "Publishing the status of this node as '%s' to '%s'.", node_status.info.label, node_status.info_topic
         )
         return node_status, log_handler
 

@@ -113,8 +113,8 @@ class NodeInfo(BaseModel):
     ----------
     node_id: UUID
         The unique id of the node
-    name: str
-        A human-readable name of the node
+    label: str
+        A human-readable label of the node, set by NODE_LABEL
     hostname: str
         The hostname of the machine the node is running on
     address: str or None
@@ -129,7 +129,7 @@ class NodeInfo(BaseModel):
     """
 
     node_id: UUID
-    name: str
+    label: str
     hostname: str
     address: str | None
     version: str
@@ -352,7 +352,7 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         """
         return json.dumps(
             {
-                "label": self.__info.name,
+                "label": self.__info.label,
                 "hostname": self.__info.hostname,
                 "address": self.__info.address or address,
                 "version": self.__info.version,

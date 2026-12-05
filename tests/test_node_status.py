@@ -28,7 +28,7 @@ ONLINE_TOPIC = f"nodes/{NODE_ID}/online"
 @pytest.fixture(name="info")
 def info_fixture():
     """The static information about a node, whose address is detected automatically."""
-    return NodeInfo(node_id=NODE_ID, name="Lab 1", hostname="lab1-pi", address=None, version="5.1.0")
+    return NodeInfo(node_id=NODE_ID, label="Lab 1", hostname="lab1-pi", address=None, version="5.1.0")
 
 
 class FakeClient:

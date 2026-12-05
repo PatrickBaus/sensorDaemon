@@ -439,7 +439,7 @@ class MqttManager:
                     self.__logger.info(
                         "Worker (%s): Publishing the status of node '%s' to MQTT broker (%s:%i).",
                         worker_name,
-                        node_status.info.name,
+                        node_status.info.label,
                         *host,
                     )
                     error_code = 0

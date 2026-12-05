@@ -607,7 +607,7 @@ async def test_a_disconnected_bricklet_is_removed(tinkerforge_database, monkeypa
 
     # The presence manager deletes the topics of the disconnected bricklet
     manager = PresenceManager(
-        NodeStatus(NodeInfo(node_id=uuid4(), name="Lab", hostname="lab", address=None, version="5.1.0")),
+        NodeStatus(NodeInfo(node_id=uuid4(), label="Lab", hostname="lab", address=None, version="5.1.0")),
         MQTTParams(hosts="broker.example:1883", username="user", password="secret"),
     )
     for event in events[:4]:

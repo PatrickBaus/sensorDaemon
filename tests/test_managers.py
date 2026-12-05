@@ -867,7 +867,7 @@ class TestMqttStatusWorker:
         """The status of a node."""
         info = NodeInfo(
             node_id=UUID("a4777632-3de5-4682-a0a7-3f86d879c74d"),
-            name="Lab 1",
+            label="Lab 1",
             hostname="lab1-pi",
             address=None,
             version="5.1.0",

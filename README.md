@@ -35,7 +35,7 @@ services:
       - SENSORS_DATABASE_HOST=mongodb://foo:bar@database-server:27017
       - MQTT_HOST=mqtt-broker
       - NODE_ID=a4777632-3de5-4682-a0a7-3f86d879c74d
-      - NODE_NAME=Lab 1
+      - NODE_LABEL=Lab 1
 ```
 
 ## Node status
@@ -46,7 +46,7 @@ to show a human-readable name instead of the node id and to see, which nodes are
 ```json
 {"label": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
 ```
-`label` is the human-readable name of the node, set by `NODE_NAME`. `started` is the Unix timestamp of the start of the
+`label` is the human-readable label of the node, set by `NODE_LABEL`. `started` is the Unix timestamp of the start of the
 node.
 
 `nodes/<NODE_ID>/online` is `true` or `false`. The node publishes `true` when it connects to the broker and `false` when
@@ -62,7 +62,7 @@ these 5 seconds.
 
 | Variable               | Default                       | Description                                                                        |
 |------------------------|-------------------------------|------------------------------------------------------------------------------------|
-| `NODE_NAME`            | the hostname                  | A human-readable name of the node, published as `label`                            |
+| `NODE_LABEL`           | the hostname                  | A human-readable label of the node, published as `label`                           |
 | `NODE_HOSTNAME`        | the hostname of the container | The hostname of the machine running the node                                       |
 | `NODE_ADDRESS`         | detected                      | The IP address of the node                                                         |
 | `NODE_STATUS_INTERVAL` | `10`                          | The time in seconds between two updates of the details of the node                 |
