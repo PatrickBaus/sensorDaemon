@@ -28,7 +28,7 @@ ONLINE_TOPIC = f"nodes/{NODE_ID}/online"
 @pytest.fixture(name="info")
 def info_fixture():
     """The static information about a node, whose address is detected automatically."""
-    return NodeInfo(node_id=NODE_ID, name="Lab 1", hostname="lab1-pi", address=None, version="5.1.0")
+    return NodeInfo(node_id=NODE_ID, label="Lab 1", hostname="lab1-pi", address=None, version="5.1.0")
 
 
 class FakeClient:
@@ -173,7 +173,7 @@ def test_the_info_and_the_last_will_of_a_node(info, monkeypatch):
     assert status.info is info
     assert (status.info_topic, status.online_topic) == (INFO_TOPIC, ONLINE_TOPIC)
     assert json.loads(status.info_payload("192.168.1.23")) == {
-        "name": "Lab 1",
+        "label": "Lab 1",
         "hostname": "lab1-pi",
         "address": "192.168.1.23",
         "version": "5.1.0",

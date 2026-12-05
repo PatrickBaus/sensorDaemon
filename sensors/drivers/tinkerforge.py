@@ -193,53 +193,63 @@ class TinkerforgeSensor:
         """
         return self.__host_label
 
+    @property
+    def device_type(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The human-readable type of the brick or bricklet, its display name, e.g. "Temperature Bricklet 2.0" or
+            "Master Brick"
+        """
+        # Every brick and bricklet class of tinkerforge-async defines it, but the base class Device does not declare it
+        return self.__device.DEVICE_DISPLAY_NAME  # type: ignore[attr-defined]
+
     def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device
         self.__host = host
         self.__host_label = host_label
         # The bricklet is announced as found by its host, while it has a config. Without a host, it is not announced.
-        self.__presence = (
-            None
-            if host is None
-            else DevicePresence(
-                host_uuid=host,
-                host_label=host_label,
-                driver=self.driver(),
-                device_type=getattr(device, "DEVICE_DISPLAY_NAME", type(device).__name__),
-                uid=device.uid,
-            )
-        )
+        self.__presence = None if host is None else DevicePresence(host_uuid=host, driver=self.device_type)
         self._logger = logging.getLogger(__name__)
-        # The status is registered per uid by the sensor, that serves the uid, see UidClaims
-        self.__topic = f"nodes/tinkerforge/{device.uid}"
         # The sensor is registered as connected while it is enumerated by its host
         self.__entry = SensorEntry(driver="tinkerforge", host=host, uid=device.uid)
+        # True once the host reported the device as disconnected, i.e. it was unplugged on purpose
+        self.__disconnected = False
 
     async def __aenter__(self) -> Self:
-        event_bus.register(self.__topic + "/status", self.__get_sensor_status)
+        # The status is registered per uid by the sensor, that serves the uid, see UidClaims
+        event_bus.register(f"nodes/tinkerforge/{self.__device.uid}/status", self.__get_sensor_status)
         sensor_registry.add(self.__entry)
         return self
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        event_bus.unregister(self.__topic + "/status")
+        event_bus.unregister(f"nodes/tinkerforge/{self.__device.uid}/status")
         sensor_registry.remove(self.__entry)
-        self._announce(None)
+        # A bricklet, that the host reported as disconnected, went away gracefully and is removed. Otherwise, e.g. after
+        # an error or when it is replaced by a new sensor, it is offline, but its info is kept.
+        if self.__presence is not None:
+            self.__presence.lost(removed=self.__disconnected)
+
+    def _disconnected(self) -> None:
+        """The host reported the device as disconnected (EnumerationType.DISCONNECTED). The sensor shuts down."""
+        self.__disconnected = True
 
     def _announce(self, config: dict[str, Any] | None) -> None:
         """
-        Tell the presence publisher via the event bus, that the host found this device or that it is gone. The device is
-        announced by the id of its config, because the uid of a bricklet can be changed. A device without a config is
-        not announced.
+        Tell the presence publisher via the event bus, that the host found this device or that its config was removed.
+        The device is announced by the id of its config, because the uid of a bricklet can be changed. A device without
+        a config is not announced.
 
         Parameters
         ----------
         config: dict or None
-            The config of the device. None, if it has none (anymore).
+            The config of the device. None, if it was removed.
         """
         if self.__presence is not None:
-            self.__presence.update(None if config is None else config["uuid"])
+            self.__presence.update(None if config is None else config["uuid"], config)
 
     async def __get_sensor_status(self) -> DeviceStatus:
         """
@@ -295,6 +305,7 @@ class TinkerforgeSensor:
             stream.iterate(event_bus.subscribe(enumeration_topic(self.device.uid, "remove")))
             | pipe.filter(lambda host: host == self.__host)
             | pipe.take(1)
+            | pipe.action(lambda _: self._disconnected())
             | pipe.map(lambda x: None),
         ) | pipe.switchmap(
             lambda sensor: (

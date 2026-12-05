@@ -61,7 +61,8 @@ class DataEvent:
         return f"Data event from {self.sender}: {self.value} {self.unit}"
 
 
-# The event bus topic of the DeviceFoundEvents and DeviceLostEvents sent by the transports
+# The event bus topic of the presence events: The DeviceFoundEvents and DeviceLostEvents sent by the transports and the
+# HostStateEvents and HostReleasedEvents sent by the sensor registry
 PRESENCE_EVENT_TOPIC = "presence/devices"
 
 
@@ -74,27 +75,65 @@ def _now() -> float:
 class DeviceFoundEvent:
     """
     Sent when a host has discovered a device, e.g. when a LabNode was enumerated or a Tinkerforge bricklet got its
-    config. The device is identified by its uuid, because the uid of a device can be changed.
+    config, and when the label or the enabled flag of its config changed. The device is identified by its uuid, because
+    the uid of a device can be changed.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport, that found the device
-    host_label: str  # The label of the host
-    driver: str  # The driver of the transport, e.g. tinkerforge2
+    # The human-readable type of the device, e.g. Temperature Bricklet 2.0, pid (LabNode) or the *IDN? reply of a SCPI
+    # device, e.g. HEWLETT-PACKARD,34401A,0,11-5-2
+    driver: str
     device_uuid: UUID  # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id.
-    uid: int | None  # The uid of the device, e.g. the serial number of a LabNode, if it has one. Informational only.
-    device_type: str  # A human-readable name of the type of device
+    label: str | None = None  # The label of the sensor config of the device
+    enabled: bool = False  # True if the sensor config of the device is enabled
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
 
 
 @dataclass(frozen=True)
 class DeviceLostEvent:
     """
-    Sent when a device is gone, e.g. when a Tinkerforge bricklet was disconnected. If the device uuid is None, all
-    devices of the host are gone, e.g. because the connection to the host was closed.
+    Sent when a device is gone. If the device uuid is None, all devices of the host are gone.
+
+    If `removed` is True, the device went away gracefully, or its sensor config was removed, and it is deleted: The info
+    and online topics are removed. This is the case, when
+      - its sensor config was removed or replaced by another one,
+      - a Tinkerforge brick or bricklet was reported as disconnected by its host (EnumerationType.DISCONNECTED),
+      - the connection to its host was closed without an error (host-wide), e.g. when the host is no longer served.
+
+    Otherwise, e.g. after an error, a timeout or a connection reset, or when a sensor is replaced by a new one, the
+    device is only offline. Its info is kept, so the device can still be seen. The connection to a LabNode is always
+    treated as lost, because its transport cannot tell a clean close from an error.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport
     device_uuid: UUID | None = None  # The uuid of the device or None for all devices of the host
+    removed: bool = False  # True if the device is deleted, not only offline
+
+
+@dataclass(frozen=True)
+class HostStateEvent:
+    """
+    Sent when this node starts to serve a host (transport), and when the state of the host changes, e.g. when its
+    transport connects or disconnects. `started` is fixed while the host is served.
+    """
+
+    host_uuid: UUID  # The uuid of the host config
+    driver: str  # The driver of the transport, e.g. tinkerforge2
+    label: str | None  # The label of the host config
+    address: str | None  # The address of the host as given by the uri of its transport, e.g. 192.168.1.50:4223
+    enabled: bool  # True if the host config is enabled. A disabled host is served, but never connected.
+    connected: bool  # True while the transport is connected to the host
+    started: float  # The time, when this node started to serve the host. It does not change on (dis)connects.
+
+
+@dataclass(frozen=True)
+class HostReleasedEvent:
+    """
+    Sent when this node stops serving a host, e.g. because its config was removed or assigned to another node. All
+    devices of the host are gone as well.
+    """
+
+    host_uuid: UUID  # The uuid of the host config
 
 
 class ChangeType(Enum):

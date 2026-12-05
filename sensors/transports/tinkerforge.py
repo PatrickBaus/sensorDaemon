@@ -20,6 +20,7 @@ from tinkerforge_async.ip_connection import EnumerationType
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DataEvent, DeviceLostEvent
 from helper_functions import IterableQueue, context, describe_exit, retry
+from sensor_registry import sensor_registry
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 
 
@@ -95,7 +96,10 @@ class TinkerforgeTransport(IPConnectionAsync):
 
     def on_disconnect(self, exit_code: Exception | None) -> None:
         """
-        Called when the connection to the host is closed for whatever reason. All devices of this host are gone.
+        Called when the connection to the host is closed for whatever reason, after the sensors of its devices have
+        shut down. All devices of this host are gone. If the connection was closed without an error, e.g. because the
+        host is no longer served, the devices are removed. After an error, e.g. a timeout or a connection reset, they
+        are only offline.
 
         Parameters
         ----------
@@ -108,16 +112,23 @@ class TinkerforgeTransport(IPConnectionAsync):
             self.label,
             describe_exit(exit_code),
         )
-        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
+        sensor_registry.set_host_connected(self.uuid, False)
+        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid, removed=exit_code is None))
+
+    def on_connect(self) -> None:
+        """Called when the connection to the host is established."""
+        logging.getLogger(__name__).info("Connected to Tinkerforge host at %s (%s).", self.uri, self.label)
+        sensor_registry.set_host_connected(self.uuid, True)
 
     async def notify_device(self, enumeration: tuple[EnumerationType, Device]) -> None:
         """
         Tell the sensor of a device on this host about its enumeration via the event bus. The event is the uuid of this
         host, so another host of this node with a device of the same uid is not affected, see `enumeration_topic()`.
         The topic "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the
-        sensor shuts down. The topic "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is
-        AVAILABLE: The device answered an enumeration, so a sensor, that was stopped because the device rejected a
-        function, tries again. A CONNECTED enumeration replaces the sensor, see route_enumeration().
+        sensor shuts down and the device is removed, because it was disconnected gracefully. The topic
+        "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is AVAILABLE: The device
+        answered an enumeration, so a sensor, that was stopped because the device rejected a function, tries again. A
+        CONNECTED enumeration replaces the sensor, see route_enumeration().
 
         Parameters
         ----------
@@ -243,9 +254,7 @@ class TinkerforgeTransport(IPConnectionAsync):
             | pipe.flatten()
             | context.pipe(
                 transport,
-                on_enter=lambda: logging.getLogger(__name__).info(
-                    "Connected to Tinkerforge host at %s (%s).", transport.uri, transport.label
-                ),
+                on_enter=transport.on_connect,
                 on_exit=transport.on_disconnect,
                 on_error=lambda exc: logging.getLogger(__name__).warning(
                     "Failed to connect to Tinkerforge host at %s (%s). Retrying in %.0f s. Reason: %s",

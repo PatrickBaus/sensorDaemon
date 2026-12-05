@@ -4,7 +4,7 @@ interface, learn which nodes exist, what they are called and whether they are on
 
 The status is split into two topics. ``nodes/<node_id>/info`` describes the node as a JSON object::
 
-    {"name": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
+    {"label": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
 
 ``started`` is the Unix timestamp of the start of the node. ``address`` is the configured address, the address of the
 configured hostname or the local address used to reach the broker, in this order. It is null, if the address is
@@ -18,9 +18,10 @@ Details, that change while the node is running, like its load, are published per
 own topic ``nodes/<node_id>/<name>``. The name may contain slashes, e.g. ``statistics/load``. They are not retained,
 because they are of no interest while the node is down.
 
-A client asks all nodes to publish their info, their online state, their devices and their logs again by publishing any
-message to ``nodes/announce``. Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with
-wildcards, so a client subscribed to ``nodes/#`` does not learn about the nodes, that are already running, otherwise.
+A client asks all nodes to publish their info, their online state, their hosts and devices and their logs again by
+publishing any message to ``nodes/announce``. Some brokers, e.g. RabbitMQ, do not deliver retained messages to
+subscriptions with wildcards, so a client subscribed to ``nodes/#`` does not learn about the nodes, that are already
+running, otherwise.
 The first request is answered at once. Further requests within ``ANNOUNCE_INTERVAL`` seconds are answered once, at the
 end of it.
 """
@@ -112,8 +113,8 @@ class NodeInfo(BaseModel):
     ----------
     node_id: UUID
         The unique id of the node
-    name: str
-        A human-readable name of the node
+    label: str
+        A human-readable label of the node, set by NODE_LABEL
     hostname: str
         The hostname of the machine the node is running on
     address: str or None
@@ -128,7 +129,7 @@ class NodeInfo(BaseModel):
     """
 
     node_id: UUID
-    name: str
+    label: str
     hostname: str
     address: str | None
     version: str
@@ -351,7 +352,7 @@ class NodeStatus:  # pylint: disable=too-many-instance-attributes  # The setting
         """
         return json.dumps(
             {
-                "name": self.__info.name,
+                "label": self.__info.label,
                 "hostname": self.__info.hostname,
                 "address": self.__info.address or address,
                 "version": self.__info.version,

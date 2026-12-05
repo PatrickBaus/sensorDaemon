@@ -7,9 +7,11 @@
 import asyncio
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
+from device_presence import DevicePresence
 from sensors.drivers.generic_scpi_driver import GenericScpiDriver, GenericScpiMixin, ScpiIoError
 
 
@@ -277,6 +279,38 @@ class TestGenericScpiDriver:
         driver.get_id.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "device_id, expected",
+        [
+            (("Acme", " 34401A ", "SN42", "1.0\n"), "Acme,34401A,SN42,1.0"),
+            (("Acme", "", "SN42", "1.0"), "Acme,,SN42,1.0"),
+            ((" ", "", " ", ""), None),
+        ],
+        ids=["stripped", "empty-model", "empty"],
+    )
+    async def test_enumerate_reads_the_identification(self, driver, device_id, expected):
+        """
+        The identification is the full *IDN? reply, its fields without surrounding whitespace. A reply without any
+        content is unknown.
+        """
+        assert driver.identification is None
+        driver.get_id = AsyncMock(return_value=device_id)
+        await driver.enumerate()
+        assert driver.identification == expected
+
+    @pytest.mark.asyncio
+    async def test_the_identification_is_announced_as_the_driver(self, driver):
+        """Once the *IDN? reply is known, it is announced as the driver of the device. Until then, it is kept."""
+        presence = DevicePresence(host_uuid=uuid4(), driver="generic_scpi2")
+        driver._announce_identification(None)  # Not announced
+        driver._announce_identification(presence)  # The identification is not known yet
+        assert presence.driver == "generic_scpi2"
+        driver.get_id = AsyncMock(return_value=("Acme", "SCPI-123", "SN42", "1.0"))
+        await driver.enumerate()
+        driver._announce_identification(presence)
+        assert presence.driver == "Acme,SCPI-123,SN42,1.0"
+
+    @pytest.mark.asyncio
     async def test_enumerate_retries_after_invalid_id(self, driver):
         """Test enumerate retries after invalid id."""
         driver.get_id = AsyncMock(side_effect=[ValueError("invalid ID"), ("Acme", "SCPI-123", "SN42", "1.0")])
@@ -292,6 +326,7 @@ class TestGenericScpiDriver:
             await driver.enumerate()
         assert driver.get_id.await_count == 2
         assert driver.device_name == "Generic SCPI device"
+        assert driver.identification is None  # The device is announced with the name of its driver
         assert "Could not query '*IDN?'" in caplog.text
 
     @pytest.mark.asyncio

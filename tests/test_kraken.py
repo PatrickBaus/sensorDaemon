@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import signal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
@@ -200,8 +200,8 @@ def test_the_status_of_a_node_without_an_id():
 
 
 def test_the_status_of_a_node_defaults_to_its_hostname(environment):
-    """Without a name, the node is named after its hostname. The address is detected when connecting to the broker."""
-    for name in ("NODE_NAME", "NODE_HOSTNAME", "NODE_ADDRESS"):
+    """Without a label, the node is labeled with its hostname. The address is detected when connecting to the broker."""
+    for name in ("NODE_LABEL", "NODE_HOSTNAME", "NODE_ADDRESS"):
         environment.delenv(name, raising=False)
     environment.setattr(kraken_ethernet.socket, "gethostname", lambda: "lab1-pi")
     node_id = UUID("12345678-1234-5678-1234-567812345678")
@@ -210,7 +210,7 @@ def test_the_status_of_a_node_defaults_to_its_hostname(environment):
 
     assert status.info.model_dump() == {
         "node_id": node_id,
-        "name": "lab1-pi",
+        "label": "lab1-pi",
         "hostname": "lab1-pi",
         "address": None,
         "version": kraken_ethernet.__version__,
@@ -239,14 +239,14 @@ def test_the_address_is_not_detected_in_a_container(environment, caplog):
 
 
 def test_the_status_of_a_node_is_configured_by_the_environment(environment):
-    """The name, hostname and address can be configured, e.g. because a container does not know them."""
-    environment.setenv("NODE_NAME", "Lab 1")
+    """The label, hostname and address can be configured, e.g. because a container does not know them."""
+    environment.setenv("NODE_LABEL", "Lab 1")
     environment.setenv("NODE_HOSTNAME", "lab1-pi")
     environment.setenv("NODE_ADDRESS", "")  # empty means detect it
 
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
 
-    assert (status.info.name, status.info.hostname, status.info.address) == ("Lab 1", "lab1-pi", None)
+    assert (status.info.label, status.info.hostname, status.info.address) == ("Lab 1", "lab1-pi", None)
     assert status.info.resolve_hostname  # the address of a configured hostname is published
     environment.setenv("NODE_ADDRESS", "10.0.0.5")
     assert Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678")).info.address == "10.0.0.5"
@@ -303,3 +303,18 @@ def test_the_statistics_of_the_datagrams_are_published():
     details = status._NodeStatus__details  # pylint: disable=protected-access
     assert set(details) == {"statistics/load", "statistics/sensors", "statistics/datagrams"}
     assert details["statistics/datagrams"].__self__ is statistics
+
+
+@pytest.mark.asyncio
+async def test_only_a_node_with_an_id_publishes_its_hosts_and_devices(monkeypatch):
+    """
+    The hosts and devices are published below the node id by the presence manager. Without a NODE_ID, there is no node
+    status and the presence manager is not started, so nothing is published.
+    """
+    monkeypatch.setattr(kraken_ethernet, "PresenceManager", FakeManager)
+    params = kraken_ethernet.MQTTParams(hosts="localhost", username=None, password=None)
+    assert not Kraken._start_presence_manager(None, params)  # pylint: disable=protected-access
+    tasks = Kraken._start_presence_manager(Mock(), params)  # pylint: disable=protected-access
+    assert len(tasks) == 1 and tasks[0].get_name() == "MQTT presence manager"
+    tasks[0].cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

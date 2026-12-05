@@ -22,11 +22,12 @@ from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallb
 from tinkerforge_async.ip_connection_helper import pack_payload
 
 from async_event_bus import TopicNotRegisteredError, event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
+from data_types import DeviceFoundEvent, DeviceLostEvent
 from sensor_registry import sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
+from tests.presence_events import collect_presence_events
 
 
 def fake_ip_connection():
@@ -329,44 +330,38 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     without a config is not announced. It is gone, when its config is removed or its sensor stops.
     """
     host, first, second = uuid4(), uuid4(), uuid4()
-    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host, host_label="Stack")
-    events: list = []
-    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-    async def collect():
-        async for event in subscription:
-            events.append(event)
-
-    collector = asyncio.create_task(collect())
-    await asyncio.sleep(0)
+    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host)
+    collector, events = await collect_presence_events()
     async with sensor:
         sensor._announce(None)  # pylint: disable=protected-access  # No config: not announced
         sensor._announce({"uuid": first})  # pylint: disable=protected-access
         sensor._announce({"uuid": str(first)})  # pylint: disable=protected-access  # An update of the same config
         sensor._announce({"uuid": second})  # pylint: disable=protected-access  # Another config
+        # pylint: disable-next=protected-access  # The label and the enabled flag of the config changed
+        sensor._announce({"uuid": second, "label": "Lab", "enabled": False})
         sensor._announce(None)  # pylint: disable=protected-access  # The config was removed
         sensor._announce({"uuid": first})  # pylint: disable=protected-access
     await asyncio.sleep(0)
     collector.cancel()
 
-    def found(device_uuid, event):
+    def found(device_uuid, event, label=None, enabled=True):
         return DeviceFoundEvent(
             host_uuid=host,
-            host_label="Stack",
-            driver="tinkerforge2",
+            driver="Temperature Bricklet 2.0",  # The type of the bricklet, not the driver of its host
             device_uuid=device_uuid,
-            uid=12345,
-            device_type="Temperature Bricklet 2.0",
+            label=label,
+            enabled=enabled,
             timestamp=event.timestamp,
         )
 
     assert events == [
         found(first, events[0]),
-        DeviceLostEvent(host_uuid=host, device_uuid=first),
+        DeviceLostEvent(host_uuid=host, device_uuid=first, removed=True),  # Replaced by another config
         found(second, events[2]),
-        DeviceLostEvent(host_uuid=host, device_uuid=second),
-        found(first, events[4]),
-        DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped
+        found(second, events[3], label="Lab", enabled=False),  # Announced again, the device is not lost
+        DeviceLostEvent(host_uuid=host, device_uuid=second, removed=True),  # The config was removed
+        found(first, events[5]),
+        DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped: offline, the config is kept
     ]
 
 
@@ -395,15 +390,7 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
     sensor_uuid = uuid4()
     on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
     tinkerforge_database[5555] = tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
-    events: list = []
-    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-    async def collect():
-        async for event in subscription:
-            events.append(event)
-
-    collector = asyncio.create_task(collect())
-    await asyncio.sleep(0)
+    collector, events = await collect_presence_events()
     with caplog.at_level("WARNING"):
         async with streamcontext(TinkerforgeSensor(device, host=uuid4()).stream_data()) as data:
             reading = asyncio.ensure_future(anext(data))

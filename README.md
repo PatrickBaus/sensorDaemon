@@ -35,7 +35,7 @@ services:
       - SENSORS_DATABASE_HOST=mongodb://foo:bar@database-server:27017
       - MQTT_HOST=mqtt-broker
       - NODE_ID=a4777632-3de5-4682-a0a7-3f86d879c74d
-      - NODE_NAME=Lab 1
+      - NODE_LABEL=Lab 1
 ```
 
 ## Node status
@@ -44,15 +44,16 @@ to show a human-readable name instead of the node id and to see, which nodes are
 
 `nodes/<NODE_ID>/info` describes the node:
 ```json
-{"name": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
+{"label": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
 ```
-`started` is the Unix timestamp of the start of the node.
+`label` is the human-readable label of the node, set by `NODE_LABEL`. `started` is the Unix timestamp of the start of the
+node.
 
 `nodes/<NODE_ID>/online` is `true` or `false`. The node publishes `true` when it connects to the broker and `false` when
 it shuts down. If the node loses its connection to the broker, the broker publishes `false` as the last will of the
 node.
 
-A client asks all nodes to publish their info, their online state, their [discovered devices](#discovered-devices) and
+A client asks all nodes to publish their info, their online state, their [hosts and devices](#hosts-and-devices) and
 their [logs](#logs) again by publishing any message to `nodes/announce`, e.g. `mosquitto_pub -t nodes/announce -n`. A
 client subscribed to `nodes/#` should do this after subscribing, because some brokers, e.g. RabbitMQ, do not deliver
 retained messages to subscriptions with wildcards. It would not learn about the nodes, that are already running,
@@ -61,7 +62,7 @@ these 5 seconds.
 
 | Variable               | Default                       | Description                                                                        |
 |------------------------|-------------------------------|------------------------------------------------------------------------------------|
-| `NODE_NAME`            | the hostname                  | A human-readable name of the node                                                  |
+| `NODE_LABEL`           | the hostname                  | A human-readable label of the node, published as `label`                           |
 | `NODE_HOSTNAME`        | the hostname of the container | The hostname of the machine running the node                                       |
 | `NODE_ADDRESS`         | detected                      | The IP address of the node                                                         |
 | `NODE_STATUS_INTERVAL` | `10`                          | The time in seconds between two updates of the details of the node                 |
@@ -106,11 +107,12 @@ available on the platform are `null`. Inside a container, the load average and t
 ### Sensors
 The number of sensors the node is connected to is published to `nodes/<NODE_ID>/statistics/sensors`:
 ```json
-{"connected": 12, "disabled": 1, "unconfigured": 2}
+{"connected": 12, "disabled": 1, "unconfigured": 2, "unconnected": 1}
 ```
 `connected` counts the sensors, that stream data, `disabled` the sensors, whose configuration is disabled, and
 `unconfigured` the sensors found without a valid configuration, e.g. a Tinkerforge bricklet that is not in the
-database.
+database. `unconnected` counts the enabled hosts served by this node, whose transport is not connected, e.g. because the
+host is unreachable. The hosts and the sensors themselves are published as [hosts and devices](#hosts-and-devices).
 
 ### Datagrams
 Statistics of the data sent to the broker are published to `nodes/<NODE_ID>/statistics/datagrams`:
@@ -145,33 +147,104 @@ node reads them back from the broker when it starts. To clear a list, stop the n
 using `mosquitto_pub -t nodes/<NODE_ID>/logs/error -r -n`, then start the node again. Like the status, the lists are
 published again, when a client asks for it via `nodes/announce`.
 
-### Discovered devices
-Each node with a `NODE_ID` publishes, which of its hosts found which device. A node without a `NODE_ID` does not publish
-them. Each device found is published as a retained message to
-`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>`:
+### Hosts and devices
+Each node with a `NODE_ID` publishes the hosts it serves and the devices its hosts found as retained messages below
+`nodes/<NODE_ID>/hosts/<host_uuid>/`. A node without a `NODE_ID` does not publish them. `<host_uuid>` is the id of the
+host config in the database. Each host and each device has two topics: `info` describes it and `online` is `true` or
+`false`.
+
+#### Hosts
+A node serves the hosts assigned to it and the hosts not assigned to any node.
+
+`nodes/<NODE_ID>/hosts/<host_uuid>/info` describes the host:
 ```json
-{"started": 1700000000.0, "driver": "tinkerforge2", "uid": 125633, "device_type": "Humidity Bricklet 2.0", "host_label": "Lab", "seen_since": 1700000005.2}
+{"label": "Lab", "driver": "tinkerforge2", "address": "192.168.1.50:4223", "enabled": true, "started": 1700000002.1, "node_started": 1700000000.0}
 ```
-* `<host_uuid>` is the id of the host config in the database and `<device_uuid>` the id of the sensor config of the
-  device. The uid is not used to identify a device, because it can be changed in the device.
-  * Generic sensors (Ethernet and GPIB) are published while their data is streamed, i.e. while their host is connected.
-    `device_type` is the driver of the sensor and `uid` is `null`.
+* `driver` is the driver of the host and `label` the label of the host config.
+* `address` is the address of the host as the transport uses it: `hostname:port` for Ethernet hosts and the board name
+  of a Linux-GPIB controller.
+* `enabled` is the enabled flag of the host config. A disabled host, that is assigned to the node, is published with
+  `"enabled": false`. It is never online.
+* `started` is the Unix timestamp, when the node started to serve the host. It does not change, when the host connects
+  or disconnects, only the `online` topic does. It is only reset, when the host is released and served again. This
+  happens whenever its host config changes, e.g. its label, see below.
+
+`nodes/<NODE_ID>/hosts/<host_uuid>/online` is `true` while the transport of the node is connected to the host, e.g.
+while the TCP connection to a brick daemon or an Ethernet instrument is open, and `false` otherwise. It does not tell,
+whether the host has any devices. These are published below the host.
+
+Both are published, when the node starts to serve the host. `online` is updated, when the host connects or
+disconnects. When its config changes, e.g. when it is disabled or its label or address are changed, the transport of
+the host is replaced: the host is released and served again, so its messages and the messages of its devices are
+deleted and published again with a new `started`. Both messages are deleted by publishing empty retained messages, when
+the node stops serving the host: when the host config is deleted or assigned to another node. The messages of its
+devices are deleted with them.
+
+#### Devices
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
+```json
+{"label": "Lab humidity", "driver": "Humidity Bricklet 2.0", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
+```
+* `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
+  can be changed in the device.
+  * Generic sensors (Ethernet and GPIB) are found, when their host is connected and they have a sensor config.
   * Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them on every host of
-    their driver. A LabNode uses its own uuid as the id of its sensor config. A Tinkerforge bricklet is published once
-    its sensor config is found by its uid. Bricklets without a sensor config are not published.
+    their driver. A LabNode uses its own uuid as the id of its sensor config. It is published, as soon as it is found,
+    even without a sensor config. A Tinkerforge bricklet is published once its sensor config is found by its uid.
+    Bricklets without a sensor config are not published.
   * The sensor config of a Tinkerforge bricklet is found by its uid, so a node serves each uid only once. If several
     hosts of a node have a brick or bricklet with the same uid, e.g. because a uid was changed, the device found first
     is served. The others are not served or published, and a warning naming the uid and the hosts is logged once. When
     the served device is gone, e.g. because it was unplugged or its host disconnected, a waiting device of another host
-    is served instead.
-* `driver` is the driver of the host. `uid` is informational only: the uid of a Tinkerforge bricklet in decimal or the
-  serial number of a LabNode.
-* `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
-  again.
-* When the device is disconnected, its sensor config is removed, or the connection to its host is closed for any reason,
-  the message is deleted by publishing an empty retained message.
-* `started` is the start of the node, see `nodes/<NODE_ID>/info`. A node that crashed cannot delete its devices.
-  A device is only current, while the node is online and the `started` of the device equals the `started` of the info.
+    is served instead. The device then moves to that host: its messages below the old host are deleted, see below.
+* `driver` is the human-readable type of the device, not the driver of its host:
+  * Tinkerforge bricks and bricklets: the display name of the device in tinkerforge-async, e.g.
+    `Humidity Bricklet 2.0`, `Temperature Bricklet 2.0` or `Master Brick`.
+  * APQ LabNodes: currently the lower case name of the device identifier of labnode-async, e.g. `pid`, because
+    labnode-async does not provide a human-readable name yet.
+  * Generic SCPI sensors (`generic_scpi2`): the full reply of the instrument to `*IDN?`, its manufacturer, model,
+    serial number and revision, e.g. `HEWLETT-PACKARD,34401A,0,11-5-2`. The device is published with `generic_scpi2`
+    first. Once the reply was read after connecting, the info is published again with it. After a reconnect, the
+    device is published with the reply read last right away, and only published again, if the reply changed. If the
+    reply cannot be read or is empty, the driver name, or the reply read on an earlier connection, is kept.
+  * Other generic sensors, that do not support `*IDN?`, e.g. the HP 3478A (`hp3478a2`): the sensor driver of their
+    sensor config.
+* `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is
+  published, but does not stream data. A LabNode without a sensor config is published with `"label": null` and
+  `"enabled": false`. The info is updated, when the label or the enabled flag change.
+* `started` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
+  again or its config changes, but when it is found again after it was offline.
+
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/online` is `true` while the host sees the device and `false`,
+after the device was lost ungracefully. The info of an offline device is kept, so that it can still be seen.
+
+A device that goes away gracefully, i.e. cleanly and on purpose, is deleted: both of its messages are deleted by
+publishing empty retained messages. A device that is lost because of an error only goes offline:
+
+| Event | Device |
+|-------|--------|
+| Its sensor config is removed. A Tinkerforge sensor config, that is changed in the database, is removed and added again, so its messages are deleted and published again. | deleted |
+| The same device is found by another host of this node, e.g. a bricklet, that was moved to another brick daemon, or a device with the same uid, that takes over. | deleted on the old host |
+| A Tinkerforge brick daemon reports the brick or bricklet as disconnected, e.g. because it was unplugged. | deleted |
+| The connection to a Tinkerforge or generic (Ethernet, GPIB) host is closed without an error. This happens when the node closes it itself, e.g. because the host config changed or was removed, or the transport was cancelled. | all devices of the host deleted |
+| The host is no longer served by this node, see above. | all devices of the host deleted |
+| The connection to the host fails, e.g. a timeout, a connection reset or a host that closed the connection. | offline |
+| A sensor stops because of an error, e.g. a timeout of the device or invalid data. | offline |
+| A Tinkerforge bricklet is reset and enumerated again. Its sensor is replaced by a new one. | offline, then online again |
+| The connection to an APQ LabNode is closed for whatever reason. Its transport cannot tell a clean close from an error. | offline |
+
+A device, that moved to a host of another node, is deleted on the old node, if the old host reported it as
+disconnected, e.g. an unplugged bricklet. Otherwise, e.g. if the old host was switched off, it stays offline on the old
+node, until the old node stops serving that host or is restarted.
+
+#### Stale messages
+`node_started` is the start of the node, see `started` in `nodes/<NODE_ID>/info`. A node that crashed or lost its
+connection to the broker cannot delete its hosts and devices. A shut-down node does not wait for them to be deleted
+either. A host or device is only current, while the node is online and its `node_started` equals the `started` of the
+node info. A client should ignore the `online` state of a host or device, whose info is not current.
+
+All hosts and devices are published again, when the node reconnects to the broker, and when a client asks for them via
+`nodes/announce`, see [Node status](#node-status).
 
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.

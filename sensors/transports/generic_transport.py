@@ -10,9 +10,11 @@ from uuid import UUID
 from aiostream import pipe, stream
 
 from async_event_bus import event_bus
+from data_types import PRESENCE_EVENT_TOPIC, DeviceLostEvent
 from device_presence import DevicePresence
 from errors import UnknownDriverError
 from helper_functions import call_safely, context, describe_exit
+from sensor_registry import sensor_registry
 from sensors.factories.sensor_factory import sensor_factory
 
 
@@ -96,6 +98,9 @@ class GenericTransport:
         self.__name = transport_name
         self.__reconnect_interval = reconnect_interval if reconnect_interval is not None else 1
         self.__label = label
+        # The presences of the devices of this host. They are kept between connections, so that a device is announced
+        # with the *IDN? reply read last, e.g. after a reconnect, instead of the name of its driver.
+        self.__presences: dict[tuple[UUID, str], DevicePresence] = {}
 
     @staticmethod
     def _create_device(transport: Any, config: dict[str, Any]):
@@ -112,27 +117,67 @@ class GenericTransport:
             logging.getLogger(__name__).exception("Error while creating device '%s'", config["driver"])
         return None, None
 
-    @staticmethod
-    def _presence(transport: Any, config: dict[str, Any]) -> DevicePresence:
+    def _presence(self, config: dict[str, Any], device: Any) -> DevicePresence:
         """
+        The presence of a device. It is created once per sensor config and driver, and kept between connections.
+
         Parameters
         ----------
-        transport: GenericTransport
-            The connected transport
         config: dict
-            The config of the sensor
+            The sensor config of the device
+        device: Any
+            The sensor driver of the device. A generic device is announced with the name of its sensor driver, e.g.
+            "generic_scpi2" or "hp3478a2", until a generic SCPI device has read its model, e.g. "34401A". The model
+            read last is kept, so a device, that reconnects, is announced with its model right away.
 
         Returns
         -------
         DevicePresence
             Announces the sensor as found by this host
         """
-        return DevicePresence(
-            host_uuid=transport.uuid,
-            host_label=transport.label,
-            driver=transport.driver(),
-            device_type=config["driver"],
+        key = (UUID(str(config["uuid"])), device.driver())
+        presence = self.__presences.get(key)
+        if presence is None:
+            presence = self.__presences[key] = DevicePresence(host_uuid=self.uuid, driver=device.driver())
+        return presence
+
+    @staticmethod
+    def _on_connect(transport: Any) -> None:
+        """
+        Called when the connection to the host is established.
+
+        Parameters
+        ----------
+        transport: GenericTransport
+            The connected transport
+        """
+        logging.getLogger(__name__).info("Connected to %s at %s (%s).", transport.name, transport.uri, transport.label)
+        sensor_registry.set_host_connected(transport.uuid, True)
+
+    @staticmethod
+    def _on_disconnect(transport: Any, exit_code: BaseException | None) -> None:
+        """
+        Called when the connection to the host is closed for whatever reason, after the sensors have shut down and
+        announced themselves as offline. If the connection was closed without an error, e.g. because the host is no
+        longer served, all devices of the host are removed. After an error, e.g. a timeout or a connection reset, they
+        stay offline.
+
+        Parameters
+        ----------
+        transport: GenericTransport
+            The transport
+        exit_code: Exception or None
+            The error, that closed the connection, or None if it was closed on purpose
+        """
+        logging.getLogger(__name__).info(
+            "Disconnected from %s at %s (%s). Reason: %s.",
+            transport.name,
+            transport.uri,
+            transport.label,
+            describe_exit(exit_code),
         )
+        sensor_registry.set_host_connected(transport.uuid, False)
+        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=transport.uuid, removed=exit_code is None))
 
     def _stream_data(self, transport):
         config_stream = (
@@ -148,22 +193,14 @@ class GenericTransport:
             | pipe.map(lambda config: self._create_device(transport, config))
             | pipe.starmap(
                 lambda config, device: (
-                    stream.empty() if device is None else device.stream_data(config, self._presence(transport, config))
+                    stream.empty() if device is None else device.stream_data(config, self._presence(config, device))
                 )
             )
             | pipe.switch()
             | context.pipe(
                 transport,
-                on_enter=lambda: logging.getLogger(__name__).info(
-                    "Connected to %s at %s (%s).", transport.name, transport.uri, transport.label
-                ),
-                on_exit=lambda exit_code: logging.getLogger(__name__).info(
-                    "Disconnected from %s at %s (%s). Reason: %s.",
-                    transport.name,
-                    transport.uri,
-                    transport.label,
-                    describe_exit(exit_code),
-                ),
+                on_enter=lambda: self._on_connect(transport),
+                on_exit=lambda exit_code: self._on_disconnect(transport, exit_code),
                 on_error=lambda exc: logging.getLogger(__name__).warning(
                     "Failed to connect to %s at %s (%s). Retrying in %.0f s. Reason: %s",
                     transport.name,

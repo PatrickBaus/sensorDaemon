@@ -4,16 +4,18 @@
 # pylint: disable=protected-access
 
 import asyncio
+import dataclasses
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from aiostream import pipe, streamcontext
+from labnode_async.devices import DeviceIdentifier
 
 from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
+from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
 from errors import SensorNotReady
-from sensor_registry import sensor_registry
+from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.labnode import LabnodeSensor
 from sensors.transports.labnode import LabnodeTransport
 
@@ -29,13 +31,14 @@ class FakeLabnode:
     def __str__(self) -> str:
         return "Fake LabNode"
 
+    @classmethod
+    def device_identifier(cls) -> DeviceIdentifier:
+        """The type of the LabNode"""
+        return DeviceIdentifier.PID
+
     async def get_uuid(self):
         """The uuid of the LabNode"""
         return self.uuid
-
-    async def get_serial(self):
-        """The serial number of the LabNode"""
-        return 4711
 
     async def get_by_function_id(self, function_id):
         """Read a value"""
@@ -92,7 +95,7 @@ def labnode_database_fixture():
 
 
 @pytest.mark.asyncio
-async def test_the_transport_streams_the_data_of_the_labnode(labnode_database):
+async def test_the_transport_streams_the_data_of_the_labnode(labnode_database):  # pylint: disable=too-many-locals
     """The transport connects, the LabNode is configured by its on_connect functions and its values are streamed."""
     device = FakeLabnode()
     labnode_database[device.uuid] = labnode_config(
@@ -100,24 +103,44 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database):
     )
     transport = FakeLabnodeTransport(device)
     presence = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-    found = asyncio.ensure_future(anext(presence))
+    received: list = []
+
+    async def collect():
+        async for event in presence:
+            received.append(event)
+
+    collector = asyncio.create_task(collect())
     await asyncio.sleep(0)
+    connected: list[bool] = []
 
-    events = await asyncio.wait_for(transport.stream_data()[:2] | pipe.list(), timeout=3)
+    with sensor_registry.track_host(HostEntry.from_transport(transport)) as host:
+        events = await asyncio.wait_for(
+            transport.stream_data()[:2] | pipe.action(lambda _: connected.append(host.connected)) | pipe.list(),
+            timeout=3,
+        )
+        # The transport reported, that it was connected while streaming, and disconnected when it was closed
+        assert connected == [True, True] and not host.connected
+    await asyncio.sleep(0)
+    collector.cancel()
+    await asyncio.gather(collector, return_exceptions=True)
 
-    # The LabNode was found by the transport. It is gone, when the connection is closed.
-    found_event = await asyncio.wait_for(found, timeout=1)
+    # The host was served and connected. The LabNode was found by the transport, then announced again with the label
+    # and enabled flag of its config. It is gone, when the connection is closed.
+    # pylint: disable-next=unbalanced-tuple-unpacking  # The events are received by the collector
+    served, connected_state, found_event, configured_event, disconnected, lost, released = received
+    assert isinstance(served, HostStateEvent) and not served.connected
+    assert connected_state.connected and not disconnected.connected
     assert found_event == DeviceFoundEvent(
         host_uuid=transport.host_uuid,
-        host_label="LabNode",
-        driver="labnode",
-        uid=4711,
-        device_type="FakeLabnode",
+        driver="pid",  # The type of the LabNode, not the driver of its host
         device_uuid=device.uuid,
         timestamp=found_event.timestamp,
     )
-    assert await asyncio.wait_for(anext(presence), timeout=1) == DeviceLostEvent(host_uuid=transport.host_uuid)
-    await presence.aclose()
+    assert configured_event == dataclasses.replace(
+        found_event, label="Test LabNode", enabled=True, timestamp=configured_event.timestamp
+    )
+    assert lost == DeviceLostEvent(host_uuid=transport.host_uuid)
+    assert released == HostReleasedEvent(host_uuid=transport.host_uuid)
 
     assert [(event.sender, event.sid, event.topic, event.value, event.unit) for event in events] == [
         (device.uuid, 0, "sensors/labnode", Decimal(1), "K"),
@@ -184,8 +207,6 @@ async def test_a_sensor_must_be_enumerated_before_reading():
     sensor = LabnodeSensor(FakeLabnode())
     with pytest.raises(SensorNotReady):
         sensor._read_sensor(0, interval=1, unit="K", topic="t", timeout=1)
-    with pytest.raises(SensorNotReady):
-        _ = sensor.uid
     with pytest.raises(SensorNotReady):
         _ = sensor.uuid
     assert await (sensor._configure_and_stream(None) | pipe.list()) == []
