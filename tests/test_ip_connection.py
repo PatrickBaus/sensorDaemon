@@ -2,16 +2,21 @@
 
 import asyncio
 import errno
+import socket
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from connections.ip_connection import (
+    DEFAULT_KEEPALIVE_COUNT,
+    DEFAULT_KEEPALIVE_IDLE,
+    DEFAULT_KEEPALIVE_INTERVAL,
     ConnectionLostError,
     GenericIpConnection,
     HostRefusedError,
     HostUnreachableError,
     NotConnectedError,
+    enable_tcp_keepalive,
 )
 
 
@@ -244,3 +249,185 @@ async def test_other_errors_while_disconnecting_are_raised():
             await connection.disconnect()
         writer.close()
     assert not connection.is_connected
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Detection of a host, that vanished without closing the connection
+# ----------------------------------------------------------------------------------------------------------------------
+@pytest.fixture(name="unsupported")
+def unsupported_fixture(monkeypatch):
+    """An operating system, that cannot set the timings of TCP keepalive."""
+    for name in (
+        "TCP_KEEPIDLE",
+        "TCP_KEEPALIVE",
+        "TCP_KEEPINTVL",
+        "TCP_KEEPCNT",
+        "TCP_USER_TIMEOUT",
+        "SIO_KEEPALIVE_VALS",
+    ):
+        monkeypatch.delattr(socket, name, raising=False)
+
+
+class FakeSocket:  # pylint: disable=too-few-public-methods
+    """Records the options, that are set."""
+
+    def __init__(self, failing: tuple[int, ...] = ()) -> None:
+        self.options: dict[tuple[int, int], int] = {}
+        self.failing = failing
+
+    def setsockopt(self, level: int, option: int, value: int) -> None:
+        """Set an option, or fail, if it is not supported"""
+        if option in self.failing:
+            raise OSError(errno.ENOPROTOOPT, "Protocol not available")
+        self.options[level, option] = value
+
+
+def keepalive_options(connection: GenericIpConnection) -> tuple[int, int, int, int, int]:
+    """The keepalive options of the socket of a connection"""
+    sock = getattr(connection, "_GenericIpConnection__writer").get_extra_info("socket")
+    return (
+        sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE),
+        sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE),
+        sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL),
+        sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT),
+        sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(socket, "TCP_KEEPIDLE"), reason="Linux only")
+async def test_keepalive_is_enabled_on_the_socket(caplog):
+    """The options are set on the socket of the connection. Without other settings, the defaults are used."""
+    assert (DEFAULT_KEEPALIVE_IDLE, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_KEEPALIVE_COUNT) == (10, 5, 3)
+    async with FakeHost(echo) as host:
+        async with GenericIpConnection("127.0.0.1", host.port) as connection:
+            assert keepalive_options(connection) == (1, 10, 5, 3, 25000)
+        settings = {"keepalive_idle": 30, "keepalive_interval": 2.4, "keepalive_count": 7}
+        async with GenericIpConnection("127.0.0.1", host.port, **settings) as connection:
+            assert keepalive_options(connection) == (1, 30, 2, 7, 44000)
+    assert "TCP keepalive cannot be fully configured" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_missing_keepalive_is_logged(unsupported, caplog):
+    """The connection works without keepalive, but a vanished host is only detected by a request with a timeout."""
+    del unsupported
+    async with FakeHost(echo) as host:
+        async with GenericIpConnection("127.0.0.1", host.port) as connection:
+            assert await connection.query(b"ping\n", timeout=1) == b"ping\n"
+    assert f"TCP keepalive cannot be fully configured for host 127.0.0.1:{host.port}" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_connection_without_a_socket_is_logged(monkeypatch, caplog):
+    """A transport, that does not expose its socket, cannot be configured."""
+    get_extra_info = asyncio.StreamWriter.get_extra_info
+
+    def without_socket(writer, name, default=None):
+        return None if name == "socket" else get_extra_info(writer, name, default)
+
+    monkeypatch.setattr(asyncio.StreamWriter, "get_extra_info", without_socket)
+    async with FakeHost(echo) as host:
+        async with GenericIpConnection("127.0.0.1", host.port):
+            pass
+    assert "TCP keepalive cannot be fully configured" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_connection_timed_out_by_the_operating_system_is_lost(caplog):
+    """
+    TCP keepalive fails the socket with ETIMEDOUT. asyncio passes the error to the reader. It is not a timeout of the
+    read, the connection is lost, as if the host had closed it.
+    """
+    async with FakeHost(echo) as host:
+        async with GenericIpConnection("127.0.0.1", host.port) as connection:
+            reader = connection._GenericIpConnection__reader  # pylint: disable=protected-access
+            reader.set_exception(TimeoutError(errno.ETIMEDOUT, "Connection timed out"))
+            with pytest.raises(ConnectionLostError):
+                await connection.read(timeout=1)
+            assert not connection.is_connected
+    assert "did not reply" in caplog.text
+
+
+def test_keepalive_on_linux(monkeypatch, unsupported):
+    """The operating system takes whole seconds. They are at least one second."""
+    del unsupported
+    monkeypatch.setattr(socket, "TCP_KEEPIDLE", 4, raising=False)
+    monkeypatch.setattr(socket, "TCP_KEEPINTVL", 5, raising=False)
+    monkeypatch.setattr(socket, "TCP_KEEPCNT", 6, raising=False)
+    monkeypatch.setattr(socket, "TCP_USER_TIMEOUT", 18, raising=False)
+    sock = FakeSocket()
+    assert enable_tcp_keepalive(sock, 0.2, 1.6, 0)
+    assert sock.options == {
+        (socket.SOL_SOCKET, socket.SO_KEEPALIVE): 1,
+        (socket.IPPROTO_TCP, 4): 1,
+        (socket.IPPROTO_TCP, 5): 2,
+        (socket.IPPROTO_TCP, 6): 1,
+        # The data may stay unacknowledged as long as keepalive waits, in milliseconds of the rounded values
+        (socket.IPPROTO_TCP, 18): 3000,
+    }
+
+
+def test_keepalive_on_macos(monkeypatch, unsupported):
+    """
+    macOS calls the idle time TCP_KEEPALIVE. It has no TCP_USER_TIMEOUT, so data, that is not acknowledged, would be
+    retransmitted for minutes. Keepalive does not count as configured.
+    """
+    del unsupported
+    monkeypatch.setattr(socket, "TCP_KEEPALIVE", 0x10, raising=False)
+    monkeypatch.setattr(socket, "TCP_KEEPINTVL", 0x101, raising=False)
+    monkeypatch.setattr(socket, "TCP_KEEPCNT", 0x102, raising=False)
+    sock = FakeSocket()
+    assert not enable_tcp_keepalive(sock, 10, 5, 3)
+    assert sock.options == {
+        (socket.SOL_SOCKET, socket.SO_KEEPALIVE): 1,
+        (socket.IPPROTO_TCP, 0x10): 10,
+        (socket.IPPROTO_TCP, 0x101): 5,
+        (socket.IPPROTO_TCP, 0x102): 3,
+    }
+
+
+def test_keepalive_cannot_be_enabled():
+    """Nothing else is tried, if the socket does not support keepalive at all."""
+    sock = FakeSocket(failing=(socket.SO_KEEPALIVE,))
+    assert not enable_tcp_keepalive(sock, 10, 5, 3)
+    assert not sock.options
+
+
+def test_a_keepalive_option_is_rejected(monkeypatch):
+    """The keepalive is enabled, but the operating system does not detect a dead peer in time."""
+    monkeypatch.setattr(socket, "TCP_KEEPCNT", 0x102, raising=False)
+    monkeypatch.delattr(socket, "SIO_KEEPALIVE_VALS", raising=False)
+    sock = FakeSocket(failing=(0x102,))
+    assert not enable_tcp_keepalive(sock, 10, 5, 3)
+    assert sock.options[socket.SOL_SOCKET, socket.SO_KEEPALIVE] == 1
+
+
+@pytest.mark.parametrize("error", [None, OSError(errno.EINVAL, "Invalid argument")])
+def test_keepalive_on_old_windows(monkeypatch, unsupported, error):
+    """
+    Windows before Windows 10 version 1709 sets the idle time and the interval in milliseconds with an ioctl. The number
+    of probes cannot be set, so it does not count as configured. The socket of the connection is not closed.
+    """
+    del unsupported
+    calls = []
+    detached = []
+    real_detach = socket.socket.detach
+
+    def ioctl(_sock, control, values):
+        calls.append((control, values))
+        if error is not None:
+            raise error
+
+    def detach(sock):
+        detached.append(True)
+        return real_detach(sock)
+
+    monkeypatch.setattr(socket, "SIO_KEEPALIVE_VALS", 0x98000004, raising=False)
+    monkeypatch.setattr(socket.socket, "ioctl", ioctl, raising=False)
+    monkeypatch.setattr(socket.socket, "detach", detach)
+    with socket.socket() as sock:
+        assert not enable_tcp_keepalive(sock, 10, 5.5, 3)
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) == 1
+    assert calls == [(0x98000004, (1, 10000, 5500))]
+    assert detached == [True]
