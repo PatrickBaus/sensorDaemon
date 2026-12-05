@@ -252,18 +252,19 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         **_kwargs: Any,
     ) -> None:
         super().__init__(uuid, connection)
-        self.__model: str | None = None
+        self.__identification: str | None = None
 
     @property
-    def model(self) -> str | None:
+    def identification(self) -> str | None:
         """
         Returns
         -------
         str or None
-            The model of the device, the second field of its reply to *IDN?, e.g. "34401A". None, if it was not read
-            (yet) or is empty.
+            The full reply of the device to *IDN?, its manufacturer, model, serial number and revision separated by
+            commas, each without surrounding whitespace, e.g. "HEWLETT-PACKARD,34401A,0,11-5-2". None, if it was not
+            read (yet) or all fields are empty.
         """
-        return self.__model
+        return self.__identification
 
     async def enumerate(self) -> None:
         """Query the device for its ID using the *IDN? command"""
@@ -279,7 +280,8 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
                     revision,  # pylint: disable=unused-variable  # For documentation purposes
                 ) = device_id
                 self.device_name = f"{manufacturer} {model_number} ({serial_number})"
-                self.__model = model_number.strip() or None
+                fields = [field.strip() for field in device_id]
+                self.__identification = ",".join(fields) if any(fields) else None
             except ValueError as e:
                 logging.getLogger(__name__).warning("Error while enumerating device %s: '%s'. Retrying.", self, e)
                 continue  # Retry it once more
@@ -317,20 +319,21 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
                 stream.just(initial_config)
                 | pipe.action(lambda config: self._announce(presence, config))
                 | pipe.action(async_(lambda _: self.enumerate()))
-                | pipe.action(lambda _: self._announce_model(presence))
+                | pipe.action(lambda _: self._announce_identification(presence))
                 | pipe.filter(lambda x: False),
             ),
             super().stream_data(initial_config, presence),
         ) | finally_action.pipe(lambda: self._lost(presence))
 
-    def _announce_model(self, presence: DevicePresence | None) -> None:
+    def _announce_identification(self, presence: DevicePresence | None) -> None:
         """
-        Announce the model of the device as its driver, if it is known. Otherwise, the driver of the presence is kept.
+        Announce the full *IDN? reply of the device as its driver, if it is known. Otherwise, the driver of the presence
+        is kept.
 
         Parameters
         ----------
         presence: DevicePresence or None
             The presence of the device. None, if it is not announced.
         """
-        if presence is not None and self.__model is not None:
-            presence.driver = self.__model
+        if presence is not None and self.__identification is not None:
+            presence.driver = self.__identification

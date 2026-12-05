@@ -202,11 +202,11 @@ devices are deleted with them.
     `Humidity Bricklet 2.0`, `Temperature Bricklet 2.0` or `Master Brick`.
   * APQ LabNodes: currently the lower case name of the device identifier of labnode-async, e.g. `pid`, because
     labnode-async does not provide a human-readable name yet.
-  * Generic SCPI sensors (`generic_scpi2`): the model the instrument reports as the second field of its reply to
-    `*IDN?`, e.g. `34401A`. The device is published with `generic_scpi2` first. Once the model was read after
-    connecting, the info is published again with the model. After a reconnect, the device is published with the model
-    read last right away, and only published again, if the model changed. If the model cannot be read or is empty, the
-    driver name, or the model read on an earlier connection, is kept.
+  * Generic SCPI sensors (`generic_scpi2`): the full reply of the instrument to `*IDN?`, its manufacturer, model,
+    serial number and revision, e.g. `HEWLETT-PACKARD,34401A,0,11-5-2`. The device is published with `generic_scpi2`
+    first. Once the reply was read after connecting, the info is published again with it. After a reconnect, the
+    device is published with the reply read last right away, and only published again, if the reply changed. If the
+    reply cannot be read or is empty, the driver name, or the reply read on an earlier connection, is kept.
   * Other generic sensors, that do not support `*IDN?`, e.g. the HP 3478A (`hp3478a2`): the sensor driver of their
     sensor config.
 * `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is

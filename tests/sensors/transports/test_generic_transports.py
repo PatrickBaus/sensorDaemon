@@ -148,7 +148,7 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
         port = instrument.port
 
     # The sensor was announced as found by its host with the id of its config and the name of its driver, then again
-    # with the model it reported via *IDN?. When the stream was closed, the sensor stopped first and went offline, then
+    # with its reply to *IDN?. When the stream was closed, the sensor stopped first and went offline, then
     # the connection was closed without an error, so all devices are removed.
     presence = [event for event in presence if not isinstance(event, (HostStateEvent, HostReleasedEvent))]
     found = DeviceFoundEvent(
@@ -161,7 +161,7 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
     )
     assert presence == [
         found,
-        dataclasses.replace(found, driver="Model 1", timestamp=presence[1].timestamp),
+        dataclasses.replace(found, driver="ACME Instruments,Model 1,1234,1.0", timestamp=presence[1].timestamp),
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
         DeviceLostEvent(host_uuid=host_uuid, removed=True),
     ]
@@ -322,10 +322,10 @@ async def test_the_devices_of_a_host_stay_offline_after_a_connection_error(gener
 
 
 @pytest.mark.asyncio
-async def test_a_reconnected_scpi_device_is_announced_with_the_model_read_last(generic_sensor_database):
+async def test_a_reconnected_scpi_device_is_announced_with_the_identification_read_last(generic_sensor_database):
     """
-    After a reconnect, the device is announced with the model read during the previous connection right away. The model
-    is read again, but it did not change, so the device is not announced again.
+    After a reconnect, the device is announced with the *IDN? reply read during the previous connection right away.
+    The reply is read again, but it did not change, so the device is not announced again.
     """
     host_uuid, sensor_uuid = uuid4(), uuid4()
     generic_sensor_database[host_uuid] = scpi_sensor_config(host_uuid, sensor_uuid)
@@ -339,9 +339,11 @@ async def test_a_reconnected_scpi_device_is_announced_with_the_model_read_last(g
         await asyncio.sleep(0)
         collector.cancel()
 
-    assert instrument.commands.count("*IDN?") == 2  # The model was read on each connection
+    assert instrument.commands.count("*IDN?") == 2  # The reply was read on each connection
     found = [event for event in presence if isinstance(event, DeviceFoundEvent)]
-    assert [(event.device_uuid, event.driver) for event in found] == [(sensor_uuid, "Model 1")]
+    assert [(event.device_uuid, event.driver) for event in found] == [
+        (sensor_uuid, "ACME Instruments,Model 1,1234,1.0")
+    ]
 
 
 @pytest.mark.asyncio
@@ -357,7 +359,7 @@ async def test_a_device_without_idn_is_announced_with_its_driver():
     config = {"uuid": str(uuid4())}
     presence = transport._presence(config, device)
     assert presence.driver == "hp3478a2"
-    assert not hasattr(device, "model")
+    assert not hasattr(device, "identification")
     assert transport._presence(config, device) is presence  # Reconnected
     scpi_device = sensor_factory.get("generic_scpi2", connection=Mock(), uuid=uuid4())
     assert transport._presence(config, scpi_device).driver == "generic_scpi2"

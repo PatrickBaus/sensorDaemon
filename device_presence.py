@@ -28,8 +28,8 @@ class DevicePresence:
     driver: str
         The human-readable type of the device, published as `driver` in the device info, e.g. "Temperature Bricklet
         2.0" for a Tinkerforge bricklet, "pid" for a LabNode (the name of its device identifier) or the sensor driver
-        of a generic device, e.g. "generic_scpi2" or "hp3478a2". It can be changed later, e.g. to the model of a generic
-        SCPI device, e.g. "34401A", once it was read, see `driver`.
+        of a generic device, e.g. "generic_scpi2" or "hp3478a2". It can be changed later, e.g. to the *IDN? reply of a
+        generic SCPI device, e.g. "HEWLETT-PACKARD,34401A,0,11-5-2", once it was read, see `driver`.
     """
 
     def __init__(self, host_uuid: UUID, driver: str) -> None:
@@ -52,9 +52,9 @@ class DevicePresence:
     @driver.setter
     def driver(self, driver: str) -> None:
         """
-        Change the type of the device, e.g. once the model of a generic SCPI device was read. If the device is announced
-        and the type changed, it is announced again. The type is kept, when the device is lost, so a device, that is
-        announced again, e.g. after a reconnect, is announced with the type known last.
+        Change the type of the device, e.g. once the *IDN? reply of a generic SCPI device was read. If the device is
+        announced and the type changed, it is announced again. The type is kept, when the device is lost, so a device,
+        that is announced again, e.g. after a reconnect, is announced with the type known last.
 
         Parameters
         ----------

@@ -99,7 +99,7 @@ class GenericTransport:
         self.__reconnect_interval = reconnect_interval if reconnect_interval is not None else 1
         self.__label = label
         # The presences of the devices of this host. They are kept between connections, so that a device is announced
-        # with the model read last, e.g. after a reconnect, instead of the name of its driver.
+        # with the *IDN? reply read last, e.g. after a reconnect, instead of the name of its driver.
         self.__presences: dict[tuple[UUID, str], DevicePresence] = {}
 
     @staticmethod
