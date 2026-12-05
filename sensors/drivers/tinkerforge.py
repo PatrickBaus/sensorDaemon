@@ -14,6 +14,7 @@ from typing import Any, AsyncGenerator, Never, Self, TypeAlias, cast
 from uuid import UUID
 
 from aiostream import Stream, async_, pipe, stream, streamcontext
+from tinkerforge_async import FunctionNotSupportedError
 from tinkerforge_async.devices import (
     AdvancedCallbackConfiguration,
     Device,
@@ -34,9 +35,6 @@ from sensors.drivers.shared import DeviceStatus
 # value the device does not accept (ValueError, which includes InvalidSidError), a value that cannot be converted
 # (ArithmeticError, e.g. decimal.InvalidOperation), or a value out of range of the Tinkerforge protocol (struct.error).
 INVALID_CONFIGURATION_ERRORS = (TypeError, ValueError, ArithmeticError, struct.error)
-# A device rejects a function it does not support with an AttributeError of this message (see tinkerforge_async). A
-# bricklet in bootloader mode, e.g. while it is flashed, rejects all functions of its firmware.
-UNSUPPORTED_FUNCTION_MESSAGE = "Function not supported"
 
 
 def error_name(exc: BaseException) -> str:
@@ -390,7 +388,9 @@ class TinkerforgeSensor:
         return stream.iterate(
             self._unless_unsupported(
                 configured
-                | pipe.switchmap(lambda is_configured: self._stream_sensors(config) if is_configured else stream.empty())
+                | pipe.switchmap(
+                    lambda is_configured: self._stream_sensors(config) if is_configured else stream.empty()
+                )
             )
         )
 
@@ -416,9 +416,7 @@ class TinkerforgeSensor:
             async with streamcontext(source) as streamer:
                 async for item in streamer:
                     yield item
-        except AttributeError as exc:
-            if not str(exc).startswith(UNSUPPORTED_FUNCTION_MESSAGE):
-                raise
+        except FunctionNotSupportedError as exc:
             self._logger.warning(
                 "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? The sensor is configured"
                 " again, when the device reconnects or its config changes.",

@@ -413,7 +413,9 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
             assert [type(event) for event in events] == [DeviceFoundEvent]
 
             connection.unsupported.clear()  # The bricklet runs its firmware again
-            event_bus.publish("nodes/tinkerforge/5555/update", tinkerforge_config(5555, sensor_uuid, on_connect=on_connect))
+            event_bus.publish(
+                "nodes/tinkerforge/5555/update", tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
+            )
             await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
             reading.cancel()
     collector.cancel()

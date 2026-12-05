@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 from uuid import UUID
 
+from tinkerforge_async import FunctionNotSupportedError
 from tinkerforge_async.ip_connection import Flags, HeaderPayload
 from tinkerforge_async.ip_connection_helper import pack_payload
 
@@ -33,7 +34,7 @@ class FakeTinkerforgeConnection:
         self.requests.append((name, bytes(data)))
         if name in self.unsupported:
             # The error of tinkerforge_async for a reply with the flag FUNCTION_NOT_SUPPORTED
-            raise AttributeError(f"Function not supported: {function_id.value}.")
+            raise FunctionNotSupportedError(f"Function not supported: {function_id.value}.")
         if name.startswith("SET_") and name.endswith("_CALLBACK_CONFIGURATION"):
             self.callback_configurations[name.removeprefix("SET_")] = bytes(data)
         if not response_expected:

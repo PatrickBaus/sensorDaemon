@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from aiostream import pipe
+from tinkerforge_async.bricklet_ptc_v2 import BrickletPtcV2
 from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, CallbackID
 from tinkerforge_async.ip_connection import EnumerationType
 
@@ -140,6 +141,63 @@ async def test_a_reset_device_is_configured_again(tinkerforge_database, monkeypa
         await asyncio.sleep(0.1)
         assert not task.done()  # the transport was not torn down by an error
         assert len(set(configured)) == len(configured)  # each reset created a new sensor
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_flashing_a_bricklet_does_not_restart_the_transport(tinkerforge_database, monkeypatch, caplog):
+    """
+    A bricklet that is flashed resets into bootloader mode and rejects the functions of its firmware. This only stops
+    its sensor, not the connection to the host and the sensors of the other bricklets. When it starts the new firmware,
+    it sends a CONNECTED enumeration and is configured again.
+    """
+    connection = FakeTinkerforgeConnection()
+    device = BrickletPtcV2(5555, connection)
+    tinkerforge_database[5555] = tinkerforge_config(
+        5555,
+        uuid4(),
+        on_connect=[{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}],
+    )
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
+    connect = AsyncMock()
+    monkeypatch.setattr(transport, "connect", connect)
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    monkeypatch.setattr(transport, "enumerate", AsyncMock())
+    enumerations: asyncio.Queue = asyncio.Queue()
+
+    async def read_enumeration():
+        while True:
+            yield await enumerations.get()
+
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+
+    async def run():
+        async with transport.stream_data().stream() as streamer:
+            async for _ in streamer:
+                pass
+
+    def configured():
+        return connection.names_of_requests().count("SET_TEMPERATURE_CALLBACK_CONFIGURATION")
+
+    enumerations.put_nowait((EnumerationType.AVAILABLE, device))
+    task = asyncio.create_task(run())
+    try:
+        async with asyncio.timeout(3):
+            while configured() < 1:
+                await asyncio.sleep(0.01)
+            connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
+            enumerations.put_nowait((EnumerationType.CONNECTED, device))  # reset into the bootloader
+            while "bootloader mode" not in caplog.text:
+                await asyncio.sleep(0.01)
+            connection.unsupported.clear()
+            enumerations.put_nowait((EnumerationType.CONNECTED, device))  # reset into the new firmware
+            while configured() < 2:
+                await asyncio.sleep(0.01)
+        assert not task.done()
+        connect.assert_awaited_once()  # the connection to the host was not restarted
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
