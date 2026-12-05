@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+from contextlib import aclosing
 from functools import partial
 from types import TracebackType
 from typing import Any, AsyncGenerator, Never, Self, TypeAlias, cast
@@ -399,30 +400,40 @@ class TinkerforgeSensor:
         Stream the data of the device until it rejects a function as not supported. This only stops this sensor, not
         the connection to the host and the other devices of the host. A bricklet in bootloader mode, e.g. while it is
         flashed, rejects all functions of its firmware. When it starts its firmware again, it sends a CONNECTED
-        enumeration, which replaces the sensor, so it is configured again. A new config is applied as well. The device
-        stays announced as found, because it is still connected.
+        enumeration, which replaces the sensor, so it is configured again. A new config is applied as well.
+
+        The sensor also configures the device again, when the device answers an enumeration of its host (AVAILABLE),
+        which the transport publishes via the event bus. The device may run its firmware again, in case its CONNECTED
+        enumeration never arrived. There is no timer involved, the sensor only reacts to the device. The device stays
+        announced as found, because it is still connected.
 
         Parameters
         ----------
         source: Stream of DataEvent
-            The configuration and the data of the device
+            The configuration and the data of the device. It is iterated again for each attempt.
 
         Yields
         ------
         DataEvent
             The data of the device
         """
-        try:
-            async with streamcontext(source) as streamer:
-                async for item in streamer:
-                    yield item
-        except FunctionNotSupportedError as exc:
-            self._logger.warning(
-                "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? The sensor is configured"
-                " again, when the device reconnects or its config changes.",
-                self.device,
-                exc,
-            )
+        while "the device rejects a function":
+            try:
+                async with streamcontext(source) as streamer:
+                    async for item in streamer:
+                        yield item
+                return
+            except FunctionNotSupportedError as exc:
+                self._logger.warning(
+                    "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? The sensor is"
+                    " configured again, when the device reconnects, is enumerated again or its config changes.",
+                    self.device,
+                    exc,
+                )
+            # The subscription is registered by anext() without yielding to the event loop, so no enumeration received
+            # after the rejection is missed. An enumeration received before it is older than the rejection.
+            async with aclosing(event_bus.subscribe(f"{self.__topic}/available")) as enumerations:
+                await anext(enumerations)
 
     def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
         """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""

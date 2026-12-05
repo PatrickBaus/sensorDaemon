@@ -427,6 +427,46 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
 
 
 @pytest.mark.asyncio
+async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enumerated(tinkerforge_database, caplog):
+    """
+    A sensor, that was stopped because its bricklet rejected a function, must not depend on the CONNECTED enumeration
+    of the bricklet alone, which is sent only once and can get lost. When the bricklet answers an enumeration of its
+    host, the transport publishes it, and the sensor configures the bricklet again. This is tried once per enumeration,
+    not on a timer.
+    """
+    connection = FakeTinkerforgeConnection()
+    connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
+    device = BrickletPtcV2(5555, connection)
+    on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
+    tinkerforge_database[5555] = tinkerforge_config(5555, uuid4(), on_connect=on_connect)
+
+    def attempts():
+        return connection.names_of_requests().count("SET_MOVING_AVERAGE_CONFIGURATION")
+
+    def warnings():
+        return [record for record in caplog.records if "bootloader mode" in record.getMessage()]
+
+    with caplog.at_level("WARNING"):
+        async with streamcontext(TinkerforgeSensor(device, host=uuid4()).stream_data()) as data:
+            reading = asyncio.ensure_future(anext(data))
+            await wait_for(lambda: len(warnings()) == 1)
+            await asyncio.sleep(0.05)
+            assert attempts() == 1  # The sensor waits, it does not try again on its own
+
+            event_bus.publish("nodes/tinkerforge/5555/available", None)  # Enumerated, but still in bootloader mode
+            await wait_for(lambda: len(warnings()) == 2)
+            assert attempts() == 2
+            assert "SET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests()
+
+            connection.unsupported.clear()  # The bricklet runs its firmware again
+            event_bus.publish("nodes/tinkerforge/5555/available", None)
+            await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
+            assert not reading.done()
+            reading.cancel()
+    assert len(warnings()) == 2
+
+
+@pytest.mark.asyncio
 async def test_other_attribute_errors_are_raised():
     """Only the rejection of a function by the device is caught. Other AttributeErrors are bugs and are raised."""
     sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()))
