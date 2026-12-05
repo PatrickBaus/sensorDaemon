@@ -48,7 +48,7 @@ jobs:
     - name: Set up python ${{ matrix.python-version }}
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        cache: 'pip' # caching pip dependencies
+        # No pip cache: this workflow also publishes the release images, so a poisoned cache must not be restored here
         python-version: ${{ matrix.python-version }}
 
     - name: Install dependencies for testing

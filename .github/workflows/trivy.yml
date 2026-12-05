@@ -1,6 +1,7 @@
 name: Trivy vulnerability test
 
 on:
+  # zizmor: ignore[dangerous-triggers] No code of the triggering run is checked out or executed. The run only scans the published master and latest images and only after a push, never after a pull request.
   workflow_run:
     workflows: [ "CI/CD Pipeline" ]
     types:
@@ -53,8 +54,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Convert repository name to lowercase
+        id: image
         run: |
-          echo "IMAGE_NAME_LC=${IMAGE_NAME,,}" >>"${GITHUB_ENV}"
+          echo "name=${IMAGE_NAME,,}" >>"${GITHUB_OUTPUT}"
 
       # This workflow always runs in the context of the default branch, so by
       # default every SARIF upload is attributed to it, including the results
@@ -66,7 +68,7 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:${{ matrix.docker-tag }}'
+          IMAGE: '${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:${{ matrix.docker-tag }}'
         run: |
           docker pull --quiet "${IMAGE}"
           revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "${IMAGE}")"
@@ -95,29 +97,31 @@ jobs:
           echo "ref=${ref}" >>"${GITHUB_OUTPUT}"
           echo "sha=${revision}" >>"${GITHUB_OUTPUT}"
 
-      - name: Scan ${{ env.IMAGE_NAME_LC }} image for vulnerabilities (${{ matrix.docker-tag }})
+      - name: Scan ${{ steps.image.outputs.name }} image for vulnerabilities (${{ matrix.docker-tag }})
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:${{ matrix.docker-tag }}'
+          image-ref: '${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:${{ matrix.docker-tag }}'
           format: 'table'
           output: 'trivy.txt'
           hide-progress: true
           severity: 'HIGH,CRITICAL'
           exit-code: '1'
 
-      - name: Publish Trivy results to workflow summary (${{ env.IMAGE_NAME_LC }} / ${{ matrix.docker-tag }})
+      - name: Publish Trivy results to workflow summary (${{ steps.image.outputs.name }} / ${{ matrix.docker-tag }})
         if: always()
+        env:
+          IMAGE: '${{ steps.image.outputs.name }}:${{ matrix.docker-tag }}'
         run: |
           if [[ -s trivy.txt ]]; then
             {
-              echo "## Trivy scan: ${{ env.IMAGE_NAME_LC }}:${{ matrix.docker-tag }}"
+              echo "## Trivy scan: ${IMAGE}"
               echo
               echo '```text'
               cat trivy.txt
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "## Trivy scan: ${{ env.IMAGE_NAME_LC }}:${{ matrix.docker-tag }}" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Trivy scan: ${IMAGE}" >> "$GITHUB_STEP_SUMMARY"
             echo "No Trivy output file was produced." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -130,7 +134,7 @@ jobs:
         if: ${{ !cancelled() && github.event.repository.private == false }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:${{ matrix.docker-tag }}'
+          image-ref: '${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:${{ matrix.docker-tag }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
           hide-progress: true
@@ -145,4 +149,4 @@ jobs:
           sarif_file: 'trivy-results.sarif'
           ref: ${{ steps.source.outputs.ref }}
           sha: ${{ steps.source.outputs.sha }}
-          category: 'trivy-${{ env.IMAGE_NAME_LC }}-${{ matrix.docker-tag }}'
+          category: 'trivy-${{ steps.image.outputs.name }}-${{ matrix.docker-tag }}'
