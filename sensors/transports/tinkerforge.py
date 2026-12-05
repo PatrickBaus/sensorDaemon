@@ -230,7 +230,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         # filter() cannot narrow the item type, so the type hints do not know that the None items were removed
         sensor_streams = cast(
             Stream[Stream[DataEvent]],
-            stream.iterate(transport._read_enumerations(transport, enumerations))
+            stream.iterate(TinkerforgeTransport._read_enumerations(transport, enumerations))
             | pipe.action(transport.notify_device)  # Notify the sensors of the devices
             # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
             # that keeps the device queues of this connection between the enumerations. They are discarded when
