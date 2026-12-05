@@ -98,6 +98,9 @@ class GenericTransport:
         self.__name = transport_name
         self.__reconnect_interval = reconnect_interval if reconnect_interval is not None else 1
         self.__label = label
+        # The presences of the devices of this host. They are kept between connections, so that a device is announced
+        # with the model read last, e.g. after a reconnect, instead of the name of its driver.
+        self.__presences: dict[tuple[UUID, str], DevicePresence] = {}
 
     @staticmethod
     def _create_device(transport: Any, config: dict[str, Any]):
@@ -114,23 +117,29 @@ class GenericTransport:
             logging.getLogger(__name__).exception("Error while creating device '%s'", config["driver"])
         return None, None
 
-    @staticmethod
-    def _presence(transport: Any, device: Any) -> DevicePresence:
+    def _presence(self, config: dict[str, Any], device: Any) -> DevicePresence:
         """
+        The presence of a device. It is created once per sensor config and driver, and kept between connections.
+
         Parameters
         ----------
-        transport: GenericTransport
-            The connected transport
+        config: dict
+            The sensor config of the device
         device: Any
-            The sensor driver of the device. Generic devices have no device type, so the name of their sensor driver,
-            e.g. "generic_scpi2" or "hp3478a2", is published as their driver.
+            The sensor driver of the device. A generic device is announced with the name of its sensor driver, e.g.
+            "generic_scpi2" or "hp3478a2", until a generic SCPI device has read its model, e.g. "34401A". The model
+            read last is kept, so a device, that reconnects, is announced with its model right away.
 
         Returns
         -------
         DevicePresence
             Announces the sensor as found by this host
         """
-        return DevicePresence(host_uuid=transport.uuid, driver=device.driver())
+        key = (UUID(str(config["uuid"])), device.driver())
+        presence = self.__presences.get(key)
+        if presence is None:
+            presence = self.__presences[key] = DevicePresence(host_uuid=self.uuid, driver=device.driver())
+        return presence
 
     @staticmethod
     def _on_connect(transport: Any) -> None:
@@ -184,7 +193,7 @@ class GenericTransport:
             | pipe.map(lambda config: self._create_device(transport, config))
             | pipe.starmap(
                 lambda config, device: (
-                    stream.empty() if device is None else device.stream_data(config, self._presence(transport, device))
+                    stream.empty() if device is None else device.stream_data(config, self._presence(config, device))
                 )
             )
             | pipe.switch()

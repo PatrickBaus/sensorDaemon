@@ -4,6 +4,8 @@
 # pylint: disable=protected-access
 
 import asyncio
+import copy
+import dataclasses
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock
@@ -110,7 +112,8 @@ def generic_sensor_database_fixture():
     configs = {}
 
     async def get_config(host_uuid):
-        return configs.get(host_uuid)
+        # The database returns a new document for each query. The sensor changes the config it receives.
+        return copy.deepcopy(configs.get(host_uuid))
 
     event_bus.register("db_generic_sensors/get_config", get_config)
     yield configs
@@ -144,18 +147,21 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
         collector.cancel()
         port = instrument.port
 
-    # The sensor was announced as found by its host with the id of its config. When the stream was closed, the sensor
-    # stopped first and went offline, then the connection was closed without an error, so all devices are removed.
+    # The sensor was announced as found by its host with the id of its config and the name of its driver, then again
+    # with the model it reported via *IDN?. When the stream was closed, the sensor stopped first and went offline, then
+    # the connection was closed without an error, so all devices are removed.
     presence = [event for event in presence if not isinstance(event, (HostStateEvent, HostReleasedEvent))]
+    found = DeviceFoundEvent(
+        host_uuid=host_uuid,
+        driver="generic_scpi2",  # The sensor driver of the device, not the driver of its host
+        device_uuid=sensor_uuid,
+        label="Test sensor",
+        enabled=True,
+        timestamp=presence[0].timestamp,
+    )
     assert presence == [
-        DeviceFoundEvent(
-            host_uuid=host_uuid,
-            driver="generic_scpi2",  # The sensor driver of the device, not the driver of its host
-            device_uuid=sensor_uuid,
-            label="Test sensor",
-            enabled=True,
-            timestamp=presence[0].timestamp,
-        ),
+        found,
+        dataclasses.replace(found, driver="Model 1", timestamp=presence[1].timestamp),
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
         DeviceLostEvent(host_uuid=host_uuid, removed=True),
     ]
@@ -313,3 +319,45 @@ async def test_the_devices_of_a_host_stay_offline_after_a_connection_error(gener
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
         DeviceLostEvent(host_uuid=host_uuid),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_reconnected_scpi_device_is_announced_with_the_model_read_last(generic_sensor_database):
+    """
+    After a reconnect, the device is announced with the model read during the previous connection right away. The model
+    is read again, but it did not change, so the device is not announced again.
+    """
+    host_uuid, sensor_uuid = uuid4(), uuid4()
+    generic_sensor_database[host_uuid] = scpi_sensor_config(host_uuid, sensor_uuid)
+    async with FakeScpiInstrument() as instrument:
+        transport = EthernetTransport(
+            uuid=host_uuid, hostname="127.0.0.1", port=instrument.port, reconnect_interval=0, label="Test host"
+        )
+        await asyncio.wait_for(transport.stream_data()[:1] | pipe.list(), timeout=5)
+        collector, presence = await collect_presence_events()
+        await asyncio.wait_for(transport.stream_data()[:1] | pipe.list(), timeout=5)  # Connected again
+        await asyncio.sleep(0)
+        collector.cancel()
+
+    assert instrument.commands.count("*IDN?") == 2  # The model was read on each connection
+    found = [event for event in presence if isinstance(event, DeviceFoundEvent)]
+    assert [(event.device_uuid, event.driver) for event in found] == [(sensor_uuid, "Model 1")]
+
+
+@pytest.mark.asyncio
+async def test_a_device_without_idn_is_announced_with_its_driver():
+    """
+    A device, that does not support *IDN?, e.g. an HP 3478A, keeps the name of its sensor driver. The presence of a
+    device is kept between connections, but a new one is created, if the config uses another driver.
+    """
+    transport = PrologixEthernetTransport(
+        hostname="127.0.0.1", port=1234, pad=5, sad=0, reconnect_interval=0, uuid=uuid4(), label="Prologix"
+    )
+    device = sensor_factory.get("hp3478a2", connection=Mock(), uuid=uuid4())
+    config = {"uuid": str(uuid4())}
+    presence = transport._presence(config, device)
+    assert presence.driver == "hp3478a2"
+    assert not hasattr(device, "model")
+    assert transport._presence(config, device) is presence  # Reconnected
+    scpi_device = sensor_factory.get("generic_scpi2", connection=Mock(), uuid=uuid4())
+    assert transport._presence(config, scpi_device).driver == "generic_scpi2"

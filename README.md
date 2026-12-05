@@ -201,8 +201,13 @@ deleted or assigned to another node. The messages of its devices are deleted wit
   * Tinkerforge bricks and bricklets: the lower case name of the device identifier of tinkerforge-async, e.g.
     `bricklet_humidity_v2` or `brick_master`. Unlike the display name, it is stable.
   * APQ LabNodes: the lower case name of the device identifier of labnode-async, e.g. `pid`.
-  * Generic sensors (Ethernet and GPIB): the sensor driver of their sensor config, e.g. `generic_scpi2` or
-    `hp3478a2`, because a generic SCPI device has no device type.
+  * Generic SCPI sensors (`generic_scpi2`): the model the instrument reports as the second field of its reply to
+    `*IDN?`, e.g. `34401A`. The device is published with `generic_scpi2` first. Once the model was read after
+    connecting, the info is published again with the model. After a reconnect, the device is published with the model
+    read last right away, and only published again, if the model changed. If the model cannot be read or is empty, the
+    driver name, or the model read on an earlier connection, is kept.
+  * Other generic sensors, that do not support `*IDN?`, e.g. the HP 3478A (`hp3478a2`): the sensor driver of their
+    sensor config.
 * `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is
   published, but does not stream data. A LabNode without a sensor config is published with `"label": null` and
   `"enabled": false`. The info is updated, when the label or the enabled flag change.

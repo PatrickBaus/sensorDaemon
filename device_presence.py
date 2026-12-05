@@ -27,7 +27,9 @@ class DevicePresence:
         The uuid of the host config of the transport, that found the device
     driver: str
         The type of the device, e.g. "bricklet_temperature_v2" for a Tinkerforge bricklet, "pid" for a LabNode or the
-        sensor driver of a generic device, e.g. "generic_scpi2". It is published as `driver` in the device info.
+        sensor driver of a generic device, e.g. "generic_scpi2" or "hp3478a2". It is published as `driver` in the device
+        info. It can be changed later, e.g. to the model of a generic SCPI device, e.g. "34401A", once it was read, see
+        `driver`.
     """
 
     def __init__(self, host_uuid: UUID, driver: str) -> None:
@@ -36,6 +38,43 @@ class DevicePresence:
         self.__device_uuid: UUID | None = None
         self.__label: str | None = None
         self.__enabled = False
+
+    @property
+    def driver(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The type of the device, that is published as `driver` in the device info
+        """
+        return self.__driver
+
+    @driver.setter
+    def driver(self, driver: str) -> None:
+        """
+        Change the type of the device, e.g. once the model of a generic SCPI device was read. If the device is announced
+        and the type changed, it is announced again. The type is kept, when the device is lost, so a device, that is
+        announced again, e.g. after a reconnect, is announced with the type known last.
+
+        Parameters
+        ----------
+        driver: str
+            The type of the device
+        """
+        if driver == self.__driver:
+            return
+        self.__driver = driver
+        if self.__device_uuid is not None:
+            event_bus.publish(
+                PRESENCE_EVENT_TOPIC,
+                DeviceFoundEvent(
+                    host_uuid=self.__host_uuid,
+                    driver=driver,
+                    device_uuid=self.__device_uuid,
+                    label=self.__label,
+                    enabled=self.__enabled,
+                ),
+            )
 
     def update(self, device_uuid: UUID | str | None, config: dict[str, Any] | None = None) -> None:
         """

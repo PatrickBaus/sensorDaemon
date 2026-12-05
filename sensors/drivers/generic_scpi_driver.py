@@ -13,6 +13,7 @@ from aiostream import Stream, async_, pipe, stream
 
 from data_types import DataEvent
 from device_presence import DevicePresence
+from helper_functions import finally_action
 from sensors.drivers.generic_driver import GenericDriverMixin
 
 if TYPE_CHECKING:
@@ -251,6 +252,18 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         **_kwargs: Any,
     ) -> None:
         super().__init__(uuid, connection)
+        self.__model: str | None = None
+
+    @property
+    def model(self) -> str | None:
+        """
+        Returns
+        -------
+        str or None
+            The model of the device, the second field of its reply to *IDN?, e.g. "34401A". None, if it was not read
+            (yet) or is empty.
+        """
+        return self.__model
 
     async def enumerate(self) -> None:
         """Query the device for its ID using the *IDN? command"""
@@ -266,6 +279,7 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
                     revision,  # pylint: disable=unused-variable  # For documentation purposes
                 ) = device_id
                 self.device_name = f"{manufacturer} {model_number} ({serial_number})"
+                self.__model = model_number.strip() or None
             except ValueError as e:
                 logging.getLogger(__name__).warning("Error while enumerating device %s: '%s'. Retrying.", self, e)
                 continue  # Retry it once more
@@ -280,14 +294,16 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
 
     def stream_data(self, initial_config: dict[str, Any], presence: DevicePresence | None = None) -> Stream[DataEvent]:
         """
-        Enumerate the device, then read data from it.
+        Announce the device, enumerate it, then read data from it. The device is announced with the driver of its
+        presence first, i.e. the name of this driver or the model read last. Once its model was read via *IDN?, the
+        model is announced as its driver.
 
         Parameters
         ----------
         initial_config: dict
             A dict containing the configuration for the device
         presence: DevicePresence or None
-            Announces the device as found by its host, once it is enumerated
+            Announces the device as found by its host
 
         Returns
         -------
@@ -298,9 +314,23 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
             # The type hints of filter() cannot express that dropping all items results in an empty stream
             cast(
                 Stream[Never],
-                stream.just(self)
-                | pipe.action(async_(lambda sensor: sensor.enumerate()))
+                stream.just(initial_config)
+                | pipe.action(lambda config: self._announce(presence, config))
+                | pipe.action(async_(lambda _: self.enumerate()))
+                | pipe.action(lambda _: self._announce_model(presence))
                 | pipe.filter(lambda x: False),
             ),
             super().stream_data(initial_config, presence),
-        )
+        ) | finally_action.pipe(lambda: self._lost(presence))
+
+    def _announce_model(self, presence: DevicePresence | None) -> None:
+        """
+        Announce the model of the device as its driver, if it is known. Otherwise, the driver of the presence is kept.
+
+        Parameters
+        ----------
+        presence: DevicePresence or None
+            The presence of the device. None, if it is not announced.
+        """
+        if presence is not None and self.__model is not None:
+            presence.driver = self.__model

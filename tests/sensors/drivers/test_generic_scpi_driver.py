@@ -7,9 +7,11 @@
 import asyncio
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
+from device_presence import DevicePresence
 from sensors.drivers.generic_scpi_driver import GenericScpiDriver, GenericScpiMixin, ScpiIoError
 
 
@@ -277,6 +279,27 @@ class TestGenericScpiDriver:
         driver.get_id.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("model, expected", [(" 34401A ", "34401A"), ("  ", None)], ids=["stripped", "empty"])
+    async def test_enumerate_reads_the_model(self, driver, model, expected):
+        """The model is the second field of the *IDN? reply without whitespace. An empty model is unknown."""
+        assert driver.model is None
+        driver.get_id = AsyncMock(return_value=("Acme", model, "SN42", "1.0"))
+        await driver.enumerate()
+        assert driver.model == expected
+
+    @pytest.mark.asyncio
+    async def test_the_model_is_announced_as_the_driver(self, driver):
+        """Once the model is known, it is announced as the driver of the device. Until then, the driver is kept."""
+        presence = DevicePresence(host_uuid=uuid4(), driver="generic_scpi2")
+        driver._announce_model(None)  # Not announced
+        driver._announce_model(presence)  # The model is not known yet
+        assert presence.driver == "generic_scpi2"
+        driver.get_id = AsyncMock(return_value=("Acme", "SCPI-123", "SN42", "1.0"))
+        await driver.enumerate()
+        driver._announce_model(presence)
+        assert presence.driver == "SCPI-123"
+
+    @pytest.mark.asyncio
     async def test_enumerate_retries_after_invalid_id(self, driver):
         """Test enumerate retries after invalid id."""
         driver.get_id = AsyncMock(side_effect=[ValueError("invalid ID"), ("Acme", "SCPI-123", "SN42", "1.0")])
@@ -292,6 +315,7 @@ class TestGenericScpiDriver:
             await driver.enumerate()
         assert driver.get_id.await_count == 2
         assert driver.device_name == "Generic SCPI device"
+        assert driver.model is None  # The device is announced with the name of its driver
         assert "Could not query '*IDN?'" in caplog.text
 
     @pytest.mark.asyncio

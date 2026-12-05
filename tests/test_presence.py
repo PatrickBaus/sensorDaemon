@@ -14,7 +14,9 @@ import pytest
 import managers
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
+from device_presence import DevicePresence
 from node_status import NodeInfo, NodeStatus
+from tests.presence_events import collect_presence_events
 
 NODE_ID = UUID("12345678-1234-5678-1234-567812345678")
 HOST = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
@@ -526,3 +528,28 @@ async def test_the_publisher_without_brokers():
     """Without brokers, there is nothing to connect to."""
     params = managers.MQTTParams.model_construct(hosts=[], username=None, password=None)
     await managers.PresenceManager(node_status(), params)._publisher()
+
+
+@pytest.mark.asyncio
+async def test_the_driver_of_a_device_can_be_changed():
+    """
+    A device is announced again, when its driver changes while it is announced, e.g. once the model of a generic SCPI
+    device was read. The driver is kept, when the device is lost, so it is announced with it again.
+    """
+    presence = DevicePresence(host_uuid=HOST, driver="generic_scpi2")
+    collector, events = await collect_presence_events()
+    presence.driver = "34401A"  # Not announced yet
+    presence.update(dev(1), {"label": "DMM"})
+    presence.driver = "34401A"  # No change
+    presence.driver = "34465A"
+    presence.lost()
+    presence.update(dev(1), {"label": "DMM"})
+    await asyncio.sleep(0)
+    collector.cancel()
+
+    found_events = [event for event in events if isinstance(event, DeviceFoundEvent)]
+    assert [(event.driver, event.label, event.enabled) for event in found_events] == [
+        ("34401A", "DMM", True),
+        ("34465A", "DMM", True),
+        ("34465A", "DMM", True),
+    ]

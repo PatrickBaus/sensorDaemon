@@ -80,7 +80,7 @@ class DeviceFoundEvent:
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport, that found the device
-    driver: str  # The type of the device, e.g. bricklet_temperature_v2, pid (LabNode) or generic_scpi2
+    driver: str  # The type of the device, e.g. bricklet_temperature_v2, pid (LabNode), 34401A or hp3478a2
     device_uuid: UUID  # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id.
     label: str | None = None  # The label of the sensor config of the device
     enabled: bool = False  # True if the sensor config of the device is enabled
