@@ -508,9 +508,11 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>/online
 
     The host uuid is the id of the host config, the device uuid is the id of the sensor config of the device, because
-    its uid can be changed. A host is online while its transport is connected. A device is online while its host sees
-    it. A device, that is gone, is kept as offline. Its messages are deleted by publishing empty retained messages, when
-    its sensor config is removed, when it is found by another host of this node, or when its host is released. The
+    its uid can be changed. A host is online while its transport is connected. The ``started`` of a host is the time,
+    when this node started to serve it. It does not change, when the host connects or disconnects. A device is online
+    while its host sees it. A device, that is lost ungracefully, e.g. after an error, is kept as offline. Its messages
+    are deleted by publishing empty retained messages, when it went away gracefully (see DeviceLostEvent), when its
+    sensor config is removed, when it is found by another host of this node, or when its host is released. The
     messages of a host are deleted, when it is released, i.e. no longer served by this node. Every time the connection
     to the broker is (re)established, all hosts and devices are published again. Changes made while the broker is
     unreachable are published after reconnecting. All hosts and devices are also published again, when a client asks
@@ -629,7 +631,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 "driver": event.driver,
                 "address": event.address,
                 "enabled": event.enabled,
-                "started": event.since,
+                "started": event.started,
                 "node_started": self.__node_status.started,
             }
         )
@@ -676,9 +678,10 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             }
         )
 
-    def _queue_host(self, event: HostStateEvent, online: bool = True) -> None:
-        """Queue the info and, unless `online` is False, the online state of a host."""
-        self.__pending[self.host_topic(event.host_uuid, "info")] = self.host_info(event)
+    def _queue_host(self, event: HostStateEvent, info: bool = True, online: bool = True) -> None:
+        """Queue the info, unless `info` is False, and the online state, unless `online` is False, of a host."""
+        if info:
+            self.__pending[self.host_topic(event.host_uuid, "info")] = self.host_info(event)
         if online:
             self.__pending[self.host_topic(event.host_uuid, "online")] = json.dumps(event.connected)
 
@@ -753,7 +756,12 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         elif isinstance(event, HostStateEvent):
             previous = self.__hosts.get(event.host_uuid)
             self.__hosts[event.host_uuid] = event
-            self._queue_host(event, online=previous is None or previous.connected != event.connected)
+            # The info does not contain the connected state, so it is only published again, if it changed
+            self._queue_host(
+                event,
+                info=previous is None or self.host_info(previous) != self.host_info(event),
+                online=previous is None or previous.connected != event.connected,
+            )
         else:
             self.__logger.error("Dropping malformed presence event: %s", event)
             return

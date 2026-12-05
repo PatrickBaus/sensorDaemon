@@ -96,9 +96,9 @@ class HostEntry:
         True if the host config is enabled. A disabled host is served, but its transport is never connected.
     connected: bool
         True while the transport is connected to the host
-    since: float
-        The time, when the host entered its current connected or unconnected state, i.e. when it was connected,
-        disconnected, or when this node started to serve it.
+    started: float
+        The time, when this node started to serve the host, i.e. when the entry was tracked. It does not change, when
+        the host connects or disconnects.
     """
 
     uuid: UUID
@@ -107,7 +107,7 @@ class HostEntry:
     address: str | None = None
     enabled: bool = True
     connected: bool = False
-    since: float = field(default_factory=time.time)
+    started: float = field(default_factory=time.time)
 
     @classmethod
     def from_transport(cls, transport: Any, enabled: bool = True) -> HostEntry:
@@ -149,7 +149,7 @@ class HostEntry:
             address=self.address,
             enabled=self.enabled,
             connected=self.connected,
-            since=self.since,
+            started=self.started,
         )
 
 
@@ -196,7 +196,7 @@ class SensorRegistry:
         HostEntry
             The host
         """
-        entry.since = time.time()
+        entry.started = time.time()
         self.__hosts[entry.uuid] = entry
         event_bus.publish(PRESENCE_EVENT_TOPIC, entry.state())
         try:
@@ -223,7 +223,6 @@ class SensorRegistry:
         if entry is None or entry.connected == connected:
             return
         entry.connected = connected
-        entry.since = time.time()
         event_bus.publish(PRESENCE_EVENT_TOPIC, entry.state())
 
     @contextmanager

@@ -797,10 +797,13 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
     presence = managers.event_bus.subscribe(managers.PRESENCE_EVENT_TOPIC)
     task = asyncio.create_task(managers.HostManager(node_id=node_id).run())
 
+    received: list = []
+
     async def next_events(count):
         """The next events without the time of the state"""
         events = [await asyncio.wait_for(anext(presence), timeout=1) for _ in range(count)]
-        return [dataclasses.replace(event, since=0.0) if hasattr(event, "since") else event for event in events]
+        received.extend(events)
+        return [dataclasses.replace(event, started=0.0) if hasattr(event, "started") else event for event in events]
 
     def state(enabled=True, connected=False, label="Lab"):
         return managers.HostStateEvent(
@@ -810,7 +813,7 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
             address="192.0.2.1:4223",
             enabled=enabled,
             connected=connected,
-            since=0.0,
+            started=0.0,
         )
 
     released = managers.HostReleasedEvent(host_uuid=host)
@@ -826,6 +829,9 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
             state(label="New lab"),
             state(label="New lab", connected=True),
         ]
+        # The start of the host is kept, while it connects and disconnects, and reset, when it is served again
+        assert received[0].started == received[1].started == received[2].started
+        assert received[4].started == received[5].started >= received[0].started
         # Disabled: The host is still served, but not connected. It does not count as unconnected.
         managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"enabled": False})
         assert await next_events(3) == [state(label="New lab", connected=False), released, state(enabled=False)]

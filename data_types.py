@@ -112,7 +112,7 @@ class DeviceLostEvent:
 class HostStateEvent:
     """
     Sent when this node starts to serve a host (transport), and when the state of the host changes, e.g. when its
-    transport connects or disconnects.
+    transport connects or disconnects. `started` is fixed while the host is served.
     """
 
     host_uuid: UUID  # The uuid of the host config
@@ -121,7 +121,7 @@ class HostStateEvent:
     address: str | None  # The address of the host as given by the uri of its transport, e.g. 192.168.1.50:4223
     enabled: bool  # True if the host config is enabled. A disabled host is served, but never connected.
     connected: bool  # True while the transport is connected to the host
-    since: float  # The time, when the host entered its current connected or unconnected state
+    started: float  # The time, when this node started to serve the host. It does not change on (dis)connects.
 
 
 @dataclass(frozen=True)

@@ -97,7 +97,7 @@ def test_the_entry_of_a_host():
         address="192.168.1.50:5025",
         enabled=False,
         connected=False,
-        since=entry.since,
+        started=entry.started,
     )
     entry = HostEntry.from_transport(Transport(host_uuid))
     assert (entry.driver, entry.label, entry.address, entry.enabled) == ("Transport", None, None, True)
@@ -120,7 +120,7 @@ async def test_the_state_of_a_host_is_announced():
 
     collector = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    entry = HostEntry(uuid=host, driver="tinkerforge2", label="Brick daemon", since=0.0)
+    entry = HostEntry(uuid=host, driver="tinkerforge2", label="Brick daemon", started=0.0)
     disabled = HostEntry(uuid=other_host, driver="generic_ethernet2", enabled=False)
     with registry.track_host(entry), registry.track_host(disabled):
         first_state = entry.state()
@@ -142,8 +142,9 @@ async def test_the_state_of_a_host_is_announced():
     await asyncio.gather(collector, return_exceptions=True)
 
     assert not registry.hosts
-    assert first_state.since > 0  # The time, when the host was served
-    assert connected_state.connected and connected_state.since >= first_state.since
+    assert first_state.started > 0  # The time, when the host was served
+    # Connecting does not change the time, when the host was served
+    assert connected_state.connected and connected_state.started == first_state.started
     assert events[0] == first_state
     assert events[2] == connected_state
     assert [type(event).__name__ for event in events] == [

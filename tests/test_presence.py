@@ -133,7 +133,7 @@ def host_state(host=HOST, **kwargs):
         "address": "192.0.2.1:4223",
         "enabled": True,
         "connected": False,
-        "since": 1700000000.0,
+        "started": 1700000000.0,
     } | kwargs
     return HostStateEvent(host_uuid=host, **values)
 
@@ -298,13 +298,16 @@ def test_the_lifecycle_of_a_host(broker_params):
     assert manager.pending[info] == manager.host_info(host_state())
     assert manager.pending[online] == "false"
 
-    manager.handle_event(host_state(connected=True, since=1700000001.0))  # Connected
-    assert manager.hosts[HOST] == host_state(connected=True, since=1700000001.0)
-    assert manager.pending[online] == "true"
-    assert json.loads(manager.pending[info])["started"] == 1700000001.0
     manager._PresenceManager__pending.clear()  # Published
-    manager.handle_event(host_state(connected=True, since=1700000001.0, label="New"))  # Still connected
+    manager.handle_event(host_state(connected=True))  # Connected: the info, i.e. the start, does not change
+    assert manager.hosts[HOST] == host_state(connected=True)
+    assert manager.pending == {online: "true"}
+    manager.handle_event(host_state(connected=True))  # Announced again without a change: nothing to publish
+    assert manager.pending == {online: "true"}
+    manager._PresenceManager__pending.clear()  # Published
+    manager.handle_event(host_state(connected=True, label="New"))  # Still connected
     assert list(manager.pending) == [info]
+    assert json.loads(manager.pending[info])["started"] == 1700000000.0
 
     manager.handle_event(HostReleasedEvent(host_uuid=HOST))
     assert set(manager.hosts) == {OTHER_HOST}
@@ -325,7 +328,7 @@ async def test_hosts_and_devices_are_published_updated_and_deleted(broker_params
     task = asyncio.create_task(manager.run())
     await asyncio.sleep(0)  # Subscribe to the event bus
     event_bus.publish(PRESENCE_EVENT_TOPIC, host_state())
-    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state(connected=True, since=1700000001.0))
+    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state(connected=True))
     event_bus.publish(PRESENCE_EVENT_TOPIC, found(1))
     await wait_until(lambda: len(broker.retained) == 4 and not manager.pending)
     client = broker.clients[0]
@@ -337,7 +340,7 @@ async def test_hosts_and_devices_are_published_updated_and_deleted(broker_params
         "user",
     )
     assert {short(topic): payload for topic, payload in broker.retained.items()} == {
-        "aaaaaaaa/info": manager.host_info(host_state(connected=True, since=1700000001.0)),
+        "aaaaaaaa/info": manager.host_info(host_state(connected=True)),
         "aaaaaaaa/online": "true",
         "1/info": manager.device_info(manager.devices[(HOST, dev(1))]),
         "1/online": "true",
@@ -345,7 +348,7 @@ async def test_hosts_and_devices_are_published_updated_and_deleted(broker_params
     assert all(qos == 1 and retain for _, _, qos, retain in client.published)
 
     event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=HOST))  # The connection was closed
-    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state(since=1700000002.0))
+    event_bus.publish(PRESENCE_EVENT_TOPIC, host_state())
     await wait_until(lambda: broker.retained[manager.host_topic(HOST, "online")] == "false" and not manager.pending)
     assert broker.retained[manager.device_topic(HOST, dev(1), "online")] == "false"
     assert manager.device_topic(HOST, dev(1), "info") in broker.retained

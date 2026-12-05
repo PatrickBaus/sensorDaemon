@@ -165,17 +165,18 @@ A node serves the hosts assigned to it and the hosts not assigned to any node.
   of a Linux-GPIB controller.
 * `enabled` is the enabled flag of the host config. A disabled host, that is assigned to the node, is published with
   `"enabled": false`. It is never online.
-* `started` is the Unix timestamp, when the host entered its current online state, i.e. when it was connected or
-  disconnected, or when the node started to serve it. The info is therefore published again, whenever the host goes
-  online or offline.
+* `started` is the Unix timestamp, when the node started to serve the host. It does not change, when the host connects
+  or disconnects, only the `online` topic does. It is only reset, when the host is released and served again. This
+  happens whenever its host config changes, e.g. its label, see below.
 
 `nodes/<NODE_ID>/hosts/<host_uuid>/online` is `true` while the transport of the node is connected to the host, e.g.
 while the TCP connection to a brick daemon or an Ethernet instrument is open, and `false` otherwise. It does not tell,
 whether the host has any devices. These are published below the host.
 
-Both are published, when the node starts to serve the host, and updated, when the host connects or disconnects or when
-its config changes, e.g. when it is disabled or its label or address are changed. A changed config replaces the
-transport of the host, so its messages and the messages of its devices are deleted and published again. Both messages
+Both are published, when the node starts to serve the host. `online` is updated, when the host connects or
+disconnects. When its config changes, e.g. when it is disabled or its label or address are changed, the transport of
+the host is replaced: the host is released and served again, so its messages and the messages of its devices are
+deleted and published again with a new `started`. Both messages
 are deleted by publishing empty retained messages, when the node stops serving the host: when the host config is
 deleted or assigned to another node. The messages of its devices are deleted with them.
 
