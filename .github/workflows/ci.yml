@@ -133,6 +133,7 @@ jobs:
       env:
         VERSION: ${{ needs.prepare.outputs.version }}
       run: |
+        # shellcheck disable=SC2016 # expanded by the inner bash
         timeout 30s bash -c 'until docker logs kraken 2>&1 | grep -qF "Starting Kraken v${VERSION}..."; do sleep 2; done'
         sleep 15
         if [ "$(docker inspect -f '{{.State.Running}}' kraken)" != "true" ]; then
@@ -342,6 +343,7 @@ jobs:
           META_JSON: ${{ needs.prepare.outputs.meta-json }}
           IMAGE: ${{ needs.prepare.outputs.image }}
         run: |
+          # shellcheck disable=SC2046 # the tag list and the digests must split into separate arguments
           docker buildx imagetools create \
             $(jq -r '"-t " + (.tags | join(" -t "))' <<< "${META_JSON}") \
             $(printf "${IMAGE}@sha256:%s " *)

@@ -47,9 +47,11 @@ jobs:
             echo "::error::Could not find 'FROM alpine:X.Y' and PYTHON_VERSION in $DOCKERFILE"
             exit 1
           fi
-          echo "supported=true" >> "$GITHUB_OUTPUT"
-          echo "alpine=$alpine" >> "$GITHUB_OUTPUT"
-          echo "python=$python" >> "$GITHUB_OUTPUT"
+          {
+            echo "supported=true"
+            echo "alpine=$alpine"
+            echo "python=$python"
+          } >> "$GITHUB_OUTPUT"
           echo "Alpine $alpine, pinned Python $python"
 
       - name: Look up latest python3 available on all architectures
