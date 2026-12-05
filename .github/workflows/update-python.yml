@@ -5,9 +5,11 @@ on:
     - cron: "0 0 * * *"
   workflow_dispatch:
 
+# The branch is pushed and the pull requests are opened and closed with a token of the patrickbaus-bot GitHub App, so
+# that the pull request runs the CI. Pull requests opened with GITHUB_TOKEN do not trigger workflows. The workflow's
+# own GITHUB_TOKEN therefore only needs to read the repository.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: update-python
@@ -120,11 +122,23 @@ jobs:
           sed -i -E "s/(PYTHON_VERSION=)[0-9][0-9.]*/\1${LATEST}/" "$DOCKERFILE"
           git diff --stat
 
+      # Needed to open a pull request and to close superseded ones
+      - name: Create a token of the GitHub App
+        if: steps.current.outputs.supported == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          # Only what the pull requests need, not everything the app may do
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Create pull request
         if: steps.compare.outputs.update == 'true'
         uses: Quantum-Electronic-Devices/create-pull-request@53004b9edc072770eb55f66e37d81eb8850b96ee # v1.0.1
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ steps.app-token.outputs.token }}
           branch: chore/update-python/${{ steps.latest.outputs.version }}
           title: "[Docker] Bump Python to ${{ steps.latest.outputs.version }}"
           body: |
@@ -141,7 +155,7 @@ jobs:
         # PRs made redundant by a manual Python bump on the default branch.
         if: steps.current.outputs.supported == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           PREFIX: chore/update-python/
           UPDATE: ${{ steps.compare.outputs.update }}
