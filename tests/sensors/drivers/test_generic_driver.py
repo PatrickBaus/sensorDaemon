@@ -332,6 +332,10 @@ class TestGenericDriverMixin:
         driver._announce(presence, None)  # pylint: disable=protected-access
         driver._announce(None, {"enabled": True})  # pylint: disable=protected-access
         assert presence.update.call_args_list == [call("abc-123", {"enabled": True}), call(None, None)]
+        # A stopped sensor is gone, but not removed
+        driver._lost(presence)  # pylint: disable=protected-access
+        driver._lost(None)  # pylint: disable=protected-access
+        presence.lost.assert_called_once_with()
 
 
 class TestConfigureAndStreamBehavior:

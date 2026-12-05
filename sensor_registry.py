@@ -12,7 +12,7 @@ the database. ``unconnected`` counts the enabled hosts served by this node, whos
 because the host is unreachable.
 
 The registry announces the state of each host on the event bus with HostStateEvents and HostReleasedEvents. The
-PresenceManager publishes them to ``nodes/<node_id>/hosts/<host_uuid>/status``.
+PresenceManager publishes them to ``nodes/<node_id>/hosts/<host_uuid>/info`` and ``.../online``.
 """
 
 from __future__ import annotations

@@ -72,18 +72,16 @@ def _now() -> float:
 
 
 @dataclass(frozen=True)
-class DeviceFoundEvent:  # pylint: disable=too-many-instance-attributes  # All describe the device
+class DeviceFoundEvent:
     """
     Sent when a host has discovered a device, e.g. when a LabNode was enumerated or a Tinkerforge bricklet got its
-    config. The device is identified by its uuid, because the uid of a device can be changed.
+    config, and when the label or the enabled flag of its config changed. The device is identified by its uuid, because
+    the uid of a device can be changed.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport, that found the device
-    host_label: str  # The label of the host
     driver: str  # The driver of the transport, e.g. tinkerforge2
     device_uuid: UUID  # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id.
-    uid: int | None  # The uid of the device, e.g. the serial number of a LabNode, if it has one. Informational only.
-    device_type: str  # A human-readable name of the type of device
     label: str | None = None  # The label of the sensor config of the device
     enabled: bool = False  # True if the sensor config of the device is enabled
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
@@ -93,11 +91,13 @@ class DeviceFoundEvent:  # pylint: disable=too-many-instance-attributes  # All d
 class DeviceLostEvent:
     """
     Sent when a device is gone, e.g. when a Tinkerforge bricklet was disconnected. If the device uuid is None, all
-    devices of the host are gone, e.g. because the connection to the host was closed.
+    devices of the host are gone, e.g. because the connection to the host was closed. A device, that is gone, is
+    offline. If its sensor config was removed, it is removed as well.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport
     device_uuid: UUID | None = None  # The uuid of the device or None for all devices of the host
+    removed: bool = False  # True if the sensor config of the device was removed, not only the device gone
 
 
 @dataclass(frozen=True)

@@ -329,7 +329,7 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     without a config is not announced. It is gone, when its config is removed or its sensor stops.
     """
     host, first, second = uuid4(), uuid4(), uuid4()
-    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host, host_label="Stack")
+    sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host)
     events: list = []
     subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
 
@@ -354,11 +354,8 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     def found(device_uuid, event, label=None, enabled=True):
         return DeviceFoundEvent(
             host_uuid=host,
-            host_label="Stack",
             driver="tinkerforge2",
             device_uuid=device_uuid,
-            uid=12345,
-            device_type="Temperature Bricklet 2.0",
             label=label,
             enabled=enabled,
             timestamp=event.timestamp,
@@ -366,12 +363,12 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
 
     assert events == [
         found(first, events[0]),
-        DeviceLostEvent(host_uuid=host, device_uuid=first),
+        DeviceLostEvent(host_uuid=host, device_uuid=first, removed=True),  # Replaced by another config
         found(second, events[2]),
         found(second, events[3], label="Lab", enabled=False),  # Announced again, the device is not lost
-        DeviceLostEvent(host_uuid=host, device_uuid=second),
+        DeviceLostEvent(host_uuid=host, device_uuid=second, removed=True),  # The config was removed
         found(first, events[5]),
-        DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped
+        DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped: offline, the config is kept
     ]
 
 

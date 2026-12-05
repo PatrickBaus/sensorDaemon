@@ -44,9 +44,10 @@ to show a human-readable name instead of the node id and to see, which nodes are
 
 `nodes/<NODE_ID>/info` describes the node:
 ```json
-{"name": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
+{"label": "Lab 1", "hostname": "lab1-pi", "address": "192.168.1.23", "version": "5.1.0", "started": 1700000000.0}
 ```
-`started` is the Unix timestamp of the start of the node.
+`label` is the human-readable name of the node, set by `NODE_NAME`. `started` is the Unix timestamp of the start of the
+node.
 
 `nodes/<NODE_ID>/online` is `true` or `false`. The node publishes `true` when it connects to the broker and `false` when
 it shuts down. If the node loses its connection to the broker, the broker publishes `false` as the last will of the
@@ -61,7 +62,7 @@ these 5 seconds.
 
 | Variable               | Default                       | Description                                                                        |
 |------------------------|-------------------------------|------------------------------------------------------------------------------------|
-| `NODE_NAME`            | the hostname                  | A human-readable name of the node                                                  |
+| `NODE_NAME`            | the hostname                  | A human-readable name of the node, published as `label`                            |
 | `NODE_HOSTNAME`        | the hostname of the container | The hostname of the machine running the node                                       |
 | `NODE_ADDRESS`         | detected                      | The IP address of the node                                                         |
 | `NODE_STATUS_INTERVAL` | `10`                          | The time in seconds between two updates of the details of the node                 |
@@ -149,39 +150,43 @@ published again, when a client asks for it via `nodes/announce`.
 ### Hosts and devices
 Each node with a `NODE_ID` publishes the hosts it serves and the devices its hosts found as retained messages below
 `nodes/<NODE_ID>/hosts/<host_uuid>/`. A node without a `NODE_ID` does not publish them. `<host_uuid>` is the id of the
-host config in the database.
+host config in the database. Each host and each device has two topics: `info` describes it and `online` is `true` or
+`false`.
 
 #### Hosts
-A node serves the hosts assigned to it and the hosts not assigned to any node. The status of each host is published to
-`nodes/<NODE_ID>/hosts/<host_uuid>/status`:
+A node serves the hosts assigned to it and the hosts not assigned to any node.
+
+`nodes/<NODE_ID>/hosts/<host_uuid>/info` describes the host:
 ```json
-{"started": 1700000000.0, "connected": true, "driver": "tinkerforge2", "address": "192.168.1.50:4223", "enabled": true, "label": "Lab", "since": 1700000002.1}
+{"node_started": 1700000000.0, "driver": "tinkerforge2", "address": "192.168.1.50:4223", "enabled": true, "label": "Lab", "started": 1700000002.1}
 ```
-* `connected` is `true` while the transport of the node is connected to the host, e.g. while the TCP connection to a
-  brick daemon or an Ethernet instrument is open. It does not tell, whether the host has any devices. These are
-  published below the host.
 * `driver` is the driver of the host and `label` the label of the host config.
 * `address` is the address of the host as the transport uses it: `hostname:port` for Ethernet hosts and the board name
   of a Linux-GPIB controller.
 * `enabled` is the enabled flag of the host config. A disabled host, that is assigned to the node, is published with
-  `"enabled": false`. It is never connected.
-* `since` is the Unix timestamp, when the host entered its current `connected` state, i.e. when it was connected or
-  disconnected, or when the node started to serve it.
+  `"enabled": false`. It is never online.
+* `started` is the Unix timestamp, when the host entered its current online state, i.e. when it was connected or
+  disconnected, or when the node started to serve it. The info is therefore published again, whenever the host goes
+  online or offline.
 
-The status is published, when the node starts to serve the host, and updated, when the host connects or disconnects or
-when its config changes, e.g. when it is disabled or its label or address are changed. The message is deleted by
-publishing an empty retained message, when the node stops serving the host: when the host config is deleted or assigned
-to another node. The devices of the host are deleted with it.
+`nodes/<NODE_ID>/hosts/<host_uuid>/online` is `true` while the transport of the node is connected to the host, e.g.
+while the TCP connection to a brick daemon or an Ethernet instrument is open, and `false` otherwise. It does not tell,
+whether the host has any devices. These are published below the host.
+
+Both are published, when the node starts to serve the host, and updated, when the host connects or disconnects or when
+its config changes, e.g. when it is disabled or its label or address are changed. A changed config replaces the
+transport of the host, so its messages and the messages of its devices are deleted and published again. Both messages
+are deleted by publishing empty retained messages, when the node stops serving the host: when the host config is
+deleted or assigned to another node. The messages of its devices are deleted with them.
 
 #### Devices
-Each device found by a host is published to `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>`:
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
 ```json
-{"started": 1700000000.0, "driver": "tinkerforge2", "uid": 125633, "device_type": "Humidity Bricklet 2.0", "host_label": "Lab", "label": "Lab humidity", "enabled": true, "seen_since": 1700000005.2}
+{"node_started": 1700000000.0, "driver": "tinkerforge2", "label": "Lab humidity", "enabled": true, "started": 1700000005.2}
 ```
 * `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
   can be changed in the device.
-  * Generic sensors (Ethernet and GPIB) are published while their data is streamed, i.e. while their host is connected.
-    `device_type` is the driver of the sensor and `uid` is `null`.
+  * Generic sensors (Ethernet and GPIB) are found, when their host is connected and they have a sensor config.
   * Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them on every host of
     their driver. A LabNode uses its own uuid as the id of its sensor config. It is published, as soon as it is found,
     even without a sensor config. A Tinkerforge bricklet is published once its sensor config is found by its uid.
@@ -191,20 +196,31 @@ Each device found by a host is published to `nodes/<NODE_ID>/hosts/<host_uuid>/d
     is served. The others are not served or published, and a warning naming the uid and the hosts is logged once. When
     the served device is gone, e.g. because it was unplugged or its host disconnected, a waiting device of another host
     is served instead.
-* `driver` is the driver of the host. `uid` is informational only: the uid of a Tinkerforge bricklet in decimal or the
-  serial number of a LabNode.
+* `driver` is the driver of the host.
 * `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is
   published, but does not stream data. A LabNode without a sensor config is published with `"label": null` and
-  `"enabled": false`. The message is updated, when the label or the enabled flag change.
-* `seen_since` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
-  again or its config changes.
-* When the device is disconnected, its sensor config is removed, or the connection to its host is closed for any reason,
-  the message is deleted by publishing an empty retained message.
+  `"enabled": false`. The info is updated, when the label or the enabled flag change.
+* `started` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
+  again or its config changes, but when it is found again after it was offline.
+
+`nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/online` is `true` while the host sees the device and `false`,
+after the device was lost, e.g. when a bricklet was unplugged or the connection to the host was closed. The info of an
+offline device is kept.
+
+Both messages of a device are deleted by publishing empty retained messages,
+* when its sensor config is removed. A Tinkerforge sensor config, that is changed in the database, is removed and
+  added again, so its messages are deleted and published again.
+* when the same device is found by another host of this node, e.g. a bricklet, that was moved to another brick daemon.
+* when its host is no longer served by this node, see above.
+
+A device, that moved to a host of another node, stays offline on the old node, until the old node stops serving that
+host or is restarted.
 
 #### Stale messages
-`started` is the start of the node, see `nodes/<NODE_ID>/info`. A node that crashed or lost its connection to the
-broker cannot delete its hosts and devices. A shut-down node does not wait for them to be deleted either. A host or
-device message is only current, while the node is online and its `started` equals the `started` of the info.
+`node_started` is the start of the node, see `started` in `nodes/<NODE_ID>/info`. A node that crashed or lost its
+connection to the broker cannot delete its hosts and devices. A shut-down node does not wait for them to be deleted
+either. A host or device is only current, while the node is online and its `node_started` equals the `started` of the
+node info. A client should ignore the `online` state of a host or device, whose info is not current.
 
 All hosts and devices are published again, when the node reconnects to the broker, and when a client asks for them via
 `nodes/announce`, see [Node status](#node-status).

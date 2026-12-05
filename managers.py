@@ -4,6 +4,8 @@ hosts of a certain type are managed by their managers. The managers configure th
 hosts and extract the data stream from them.
 """
 
+# pylint: disable=too-many-lines  # The managers share the MQTT connection helpers. Splitting them is a separate change.
+
 import asyncio
 import dataclasses
 import ipaddress
@@ -42,8 +44,9 @@ EVENT_BUS_DATA = "sensor_data/all"
 # A host config without a node id is served by all nodes. The database model uses the nil UUID as the default node id.
 UNASSIGNED_NODE_IDS = (None, UUID(int=0))
 MQTT_DATA_TOPIC = "sensors/{driver}/{uid}/{sid}"
-MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}"
-MQTT_HOST_STATUS_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/status"
+# The info and the online state ("kind") of the hosts and of the devices they found
+MQTT_HOST_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/{kind}"
+MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}/{kind}"
 
 
 # A host with an optional port: Either "[IPv6 address]:port" or "hostname:port". The port is optional.
@@ -496,19 +499,27 @@ class MqttManager:
 class PresenceManager:  # pylint: disable=too-many-instance-attributes
     """
     Publishes the hosts served by this node and the devices discovered by them, e.g. Tinkerforge bricklets, as retained
-    MQTT messages. The state of each host is published to ``nodes/<node_id>/hosts/<host_uuid>/status`` and each device
-    to ``nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>``. The host uuid is the id of the host config, the
-    device uuid is the id of the sensor config of the device, because its uid can be changed. A host, that is no longer
-    served, or a device that is gone, is removed from the broker by publishing an empty retained message. When a host is
-    released, its devices are removed as well. Every time the connection to the broker is (re)established, all hosts and
-    present devices are published again. Changes made while the broker is unreachable are published after reconnecting.
-    All hosts and present devices are also published again, when a client asks for it via ``nodes/announce``, because
-    some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards. These requests are
-    answered at most once per `announce_interval`.
+    MQTT messages. Each host and each device has two topics: ``info`` describes it, ``online`` is ``true`` or
+    ``false``::
 
-    The host and device payloads carry ``started`` of the node status. A message is only current while the node is
-    online and its ``started`` matches the ``started`` of the node info, so clients can ignore the leftovers of an
-    earlier run, e.g. of a node that crashed.
+        nodes/<node_id>/hosts/<host_uuid>/info
+        nodes/<node_id>/hosts/<host_uuid>/online
+        nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>/info
+        nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>/online
+
+    The host uuid is the id of the host config, the device uuid is the id of the sensor config of the device, because
+    its uid can be changed. A host is online while its transport is connected. A device is online while its host sees
+    it. A device, that is gone, is kept as offline. Its messages are deleted by publishing empty retained messages, when
+    its sensor config is removed, when it is found by another host of this node, or when its host is released. The
+    messages of a host are deleted, when it is released, i.e. no longer served by this node. Every time the connection
+    to the broker is (re)established, all hosts and devices are published again. Changes made while the broker is
+    unreachable are published after reconnecting. All hosts and devices are also published again, when a client asks
+    for it via ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not deliver retained messages to
+    subscriptions with wildcards. These requests are answered at most once per `announce_interval`.
+
+    The info payloads carry ``node_started``, the ``started`` of the node status. A message is only current while the
+    node is online and its ``node_started`` matches the ``started`` of the node info, so clients can ignore the
+    leftovers of an earlier run, e.g. of a node that crashed.
 
     Parameters
     ----------
@@ -538,8 +549,9 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         self.__announce_interval = announce_interval
         self.__logger = logging.getLogger(__name__)
         self.__devices: dict[tuple[UUID, UUID], DeviceFoundEvent] = {}
+        self.__online: dict[tuple[UUID, UUID], bool] = {}
         self.__hosts: dict[UUID, HostStateEvent] = {}
-        # The latest message of each topic, that is not published yet. An empty payload removes the host or device.
+        # The latest message of each topic, that is not published yet. An empty payload deletes the retained message.
         self.__pending: dict[str, str] = {}
         self.__changed = asyncio.Event()
 
@@ -549,9 +561,19 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         Returns
         -------
         dict of tuple of (UUID, UUID) and DeviceFoundEvent
-            The present devices by host uuid and device uuid
+            The known devices, online or offline, by host uuid and device uuid
         """
         return dict(self.__devices)
+
+    @property
+    def online(self) -> dict[tuple[UUID, UUID], bool]:
+        """
+        Returns
+        -------
+        dict of tuple of (UUID, UUID) and bool
+            Whether the known devices are online by host uuid and device uuid
+        """
+        return dict(self.__online)
 
     @property
     def hosts(self) -> dict[UUID, HostStateEvent]:
@@ -573,21 +595,23 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         """
         return dict(self.__pending)
 
-    def host_topic(self, host_uuid: UUID) -> str:
+    def host_topic(self, host_uuid: UUID, kind: str) -> str:
         """
         Parameters
         ----------
         host_uuid: UUID
             The uuid of the host config
+        kind: str
+            Either "info" or "online"
 
         Returns
         -------
         str
-            The MQTT topic of the status of the host
+            The MQTT topic of the info or the online state of the host
         """
-        return MQTT_HOST_STATUS_TOPIC.format(node_id=self.__node_status.info.node_id, host_uuid=host_uuid)
+        return MQTT_HOST_TOPIC.format(node_id=self.__node_status.info.node_id, host_uuid=host_uuid, kind=kind)
 
-    def host_payload(self, event: HostStateEvent) -> str:
+    def host_info(self, event: HostStateEvent) -> str:
         """
         Parameters
         ----------
@@ -597,21 +621,20 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         Returns
         -------
         str
-            The JSON encoded status of a host
+            The JSON encoded info of a host
         """
         return json.dumps(
             {
-                "started": self.__node_status.started,
-                "connected": event.connected,
+                "node_started": self.__node_status.started,
                 "driver": event.driver,
                 "address": event.address,
                 "enabled": event.enabled,
                 "label": event.label,
-                "since": event.since,
+                "started": event.since,
             }
         )
 
-    def device_topic(self, host_uuid: UUID, device_uuid: UUID) -> str:
+    def device_topic(self, host_uuid: UUID, device_uuid: UUID, kind: str) -> str:
         """
         Parameters
         ----------
@@ -619,17 +642,19 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             The uuid of the host config, that found the device
         device_uuid: UUID
             The uuid of the device
+        kind: str
+            Either "info" or "online"
 
         Returns
         -------
         str
-            The MQTT topic of the device
+            The MQTT topic of the info or the online state of the device
         """
         return MQTT_DEVICE_TOPIC.format(
-            node_id=self.__node_status.info.node_id, host_uuid=host_uuid, device_uuid=device_uuid
+            node_id=self.__node_status.info.node_id, host_uuid=host_uuid, device_uuid=device_uuid, kind=kind
         )
 
-    def device_payload(self, event: DeviceFoundEvent) -> str:
+    def device_info(self, event: DeviceFoundEvent) -> str:
         """
         Parameters
         ----------
@@ -639,65 +664,106 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         Returns
         -------
         str
-            The JSON encoded description of a present device
+            The JSON encoded info of a device
         """
         return json.dumps(
             {
-                "started": self.__node_status.started,
+                "node_started": self.__node_status.started,
                 "driver": event.driver,
-                "uid": event.uid,
-                "device_type": event.device_type,
-                "host_label": event.host_label,
                 "label": event.label,
                 "enabled": event.enabled,
-                "seen_since": event.timestamp,
+                "started": event.timestamp,
             }
         )
 
+    def _queue_host(self, event: HostStateEvent, online: bool = True) -> None:
+        """Queue the info and, unless `online` is False, the online state of a host."""
+        self.__pending[self.host_topic(event.host_uuid, "info")] = self.host_info(event)
+        if online:
+            self.__pending[self.host_topic(event.host_uuid, "online")] = json.dumps(event.connected)
+
+    def _queue_device(self, key: tuple[UUID, UUID], online: bool = True) -> None:
+        """Queue the info and, unless `online` is False, the online state of a device."""
+        self.__pending[self.device_topic(*key, "info")] = self.device_info(self.__devices[key])
+        if online:
+            self.__pending[self.device_topic(*key, "online")] = json.dumps(self.__online[key])
+
+    def _remove_device(self, key: tuple[UUID, UUID]) -> None:
+        """Forget a device and queue the deletion of its messages."""
+        del self.__devices[key]
+        del self.__online[key]
+        for kind in ("info", "online"):
+            self.__pending[self.device_topic(*key, kind)] = ""
+
+    def _found(self, event: DeviceFoundEvent) -> None:
+        """
+        A host found a device or the config of the device changed. The device is online. The same device on another host
+        of this node is removed, because it has moved.
+        """
+        key = (event.host_uuid, event.device_uuid)
+        for other in [other for other in self.__devices if other[1] == event.device_uuid and other != key]:
+            self._remove_device(other)
+        previous = self.__devices.get(key)
+        was_online = previous is not None and self.__online[key]
+        if previous is not None and was_online:
+            # The device was enumerated again or its config changed. Keep the time it was found.
+            event = dataclasses.replace(event, timestamp=previous.timestamp)
+            if event == previous:
+                return
+        self.__devices[key] = event
+        self.__online[key] = True
+        self._queue_device(key, online=not was_online)
+
+    def _lost(self, event: DeviceLostEvent) -> None:
+        """A device is gone. It is offline, unless its config was removed. Then its messages are deleted."""
+        for key in [key for key in self.__devices if key[0] == event.host_uuid and event.device_uuid in (None, key[1])]:
+            if event.removed:
+                self._remove_device(key)
+            elif self.__online[key]:
+                self.__online[key] = False
+                self.__pending[self.device_topic(*key, "online")] = json.dumps(False)
+
+    def _released(self, event: HostReleasedEvent) -> None:
+        """The host is no longer served by this node. Its messages and the messages of its devices are deleted."""
+        for key in [key for key in self.__devices if key[0] == event.host_uuid]:
+            self._remove_device(key)
+        if self.__hosts.pop(event.host_uuid, None) is not None:
+            for kind in ("info", "online"):
+                self.__pending[self.host_topic(event.host_uuid, kind)] = ""
+
     def handle_event(self, event: Any) -> None:
         """
-        Update the registry of hosts and present devices and queue the messages to publish.
+        Update the registry of hosts and devices and queue the messages to publish.
 
         Parameters
         ----------
         event: DeviceFoundEvent or DeviceLostEvent or HostStateEvent or HostReleasedEvent
-            The event sent by a transport or the sensor registry
+            The event sent by a transport, a sensor or the sensor registry
         """
         if isinstance(event, DeviceFoundEvent):
-            key = (event.host_uuid, event.device_uuid)
-            previous = self.__devices.get(key)
-            if previous is not None:
-                # The device was enumerated again or its config changed. Keep the time it was found first.
-                event = dataclasses.replace(event, timestamp=previous.timestamp)
-                if event == previous:
-                    return
-            self.__devices[key] = event
-            self.__pending[self.device_topic(*key)] = self.device_payload(event)
-        elif isinstance(event, (DeviceLostEvent, HostReleasedEvent)):
-            # A released host has no devices anymore
-            device_uuid = event.device_uuid if isinstance(event, DeviceLostEvent) else None
-            for key in [key for key in self.__devices if key[0] == event.host_uuid and device_uuid in (None, key[1])]:
-                del self.__devices[key]
-                self.__pending[self.device_topic(*key)] = ""
-            if isinstance(event, HostReleasedEvent) and self.__hosts.pop(event.host_uuid, None) is not None:
-                self.__pending[self.host_topic(event.host_uuid)] = ""
+            self._found(event)
+        elif isinstance(event, DeviceLostEvent):
+            self._lost(event)
+        elif isinstance(event, HostReleasedEvent):
+            self._released(event)
         elif isinstance(event, HostStateEvent):
+            previous = self.__hosts.get(event.host_uuid)
             self.__hosts[event.host_uuid] = event
-            self.__pending[self.host_topic(event.host_uuid)] = self.host_payload(event)
+            self._queue_host(event, online=previous is None or previous.connected != event.connected)
         else:
             self.__logger.error("Dropping malformed presence event: %s", event)
             return
         self.__changed.set()
 
     def _queue_all(self) -> None:
-        """Queue all hosts and present devices to be published again."""
-        for host_uuid, host in self.__hosts.items():
-            self.__pending[self.host_topic(host_uuid)] = self.host_payload(host)
-        for key, event in self.__devices.items():
-            self.__pending[self.device_topic(*key)] = self.device_payload(event)
+        """Queue all hosts and devices to be published again."""
+        for host in self.__hosts.values():
+            self._queue_host(host)
+        for key in self.__devices:
+            self._queue_device(key)
 
     async def _announce(self) -> None:
-        """Publish all hosts and present devices again."""
+        """Publish all hosts and devices again."""
         self._queue_all()
         self.__changed.set()
 
@@ -720,7 +786,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 throttle.request()
 
     async def _session(self, mqtt_client: aiomqtt.Client) -> None:
-        """Publish all hosts and present devices, then every change, until the connection fails."""
+        """Publish all hosts and devices, then every change, until the connection fails."""
         self._queue_all()
         await mqtt_client.subscribe(ANNOUNCE_TOPIC, qos=1)
         throttle = RequestThrottle(self.__announce_interval)

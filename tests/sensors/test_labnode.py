@@ -34,10 +34,6 @@ class FakeLabnode:
         """The uuid of the LabNode"""
         return self.uuid
 
-    async def get_serial(self):
-        """The serial number of the LabNode"""
-        return 4711
-
     async def get_by_function_id(self, function_id):
         """Read a value"""
         self.calls.append(("get_by_function_id", (function_id,)))
@@ -130,10 +126,7 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     assert connected_state.connected and not disconnected.connected
     assert found_event == DeviceFoundEvent(
         host_uuid=transport.host_uuid,
-        host_label="LabNode",
         driver="labnode",
-        uid=4711,
-        device_type="FakeLabnode",
         device_uuid=device.uuid,
         timestamp=found_event.timestamp,
     )
@@ -208,8 +201,6 @@ async def test_a_sensor_must_be_enumerated_before_reading():
     sensor = LabnodeSensor(FakeLabnode())
     with pytest.raises(SensorNotReady):
         sensor._read_sensor(0, interval=1, unit="K", topic="t", timeout=1)
-    with pytest.raises(SensorNotReady):
-        _ = sensor.uid
     with pytest.raises(SensorNotReady):
         _ = sensor.uuid
     assert await (sensor._configure_and_stream(None) | pipe.list()) == []

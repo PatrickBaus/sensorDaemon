@@ -534,11 +534,8 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
     # The device is announced by the id of its config, not by its uid, because the uid can be changed
     assert events[0] == DeviceFoundEvent(
         host_uuid=host_uuid,
-        host_label="Stack",
         driver="tinkerforge2",
         device_uuid=sensor_uuid,
-        uid=12345,
-        device_type="Temperature Bricklet 2.0",
         label="Test bricklet",
         enabled=True,
         timestamp=events[0].timestamp,
@@ -604,23 +601,18 @@ async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, 
     their host. Their transports are not restarted. A DISCONNECTED enumeration of a waiting host only stops its own
     sensor. When the serving sensor stops, a waiting sensor takes over.
     """
-    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
-    tinkerforge_database[777] = tinkerforge_config(777, uuid4())
+    uids = {uuid4(): uid for uid in (12345, 777)}  # The uids of the sensor configs, by which the devices are announced
+    for device_uuid, uid in uids.items():
+        tinkerforge_database[uid] = tinkerforge_config(uid, device_uuid)
     hosts = [FakeHost(monkeypatch, address) for address in ("192.0.2.1", "192.0.2.2", "192.0.2.3")]
-    events: list = []
-    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-    async def collect():
-        async for event in subscription:
-            events.append(event)
+    collector, events = presence_events()
 
     def warnings():
         return [record.getMessage() for record in caplog.records if "is already served by host" in record.getMessage()]
 
     def found_on():
-        return [(event.host_uuid, event.uid) for event in events if isinstance(event, DeviceFoundEvent)]
+        return [(event.host_uuid, uids[event.device_uuid]) for event in events if isinstance(event, DeviceFoundEvent)]
 
-    collector = asyncio.create_task(collect())
     tasks = [asyncio.create_task(host.run()) for host in hosts]
     try:
         with caplog.at_level("WARNING"):

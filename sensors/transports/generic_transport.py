@@ -114,26 +114,19 @@ class GenericTransport:
         return None, None
 
     @staticmethod
-    def _presence(transport: Any, config: dict[str, Any]) -> DevicePresence:
+    def _presence(transport: Any) -> DevicePresence:
         """
         Parameters
         ----------
         transport: GenericTransport
             The connected transport
-        config: dict
-            The config of the sensor
 
         Returns
         -------
         DevicePresence
             Announces the sensor as found by this host
         """
-        return DevicePresence(
-            host_uuid=transport.uuid,
-            host_label=transport.label,
-            driver=transport.driver(),
-            device_type=config["driver"],
-        )
+        return DevicePresence(host_uuid=transport.uuid, driver=transport.driver())
 
     @staticmethod
     def _on_connect(transport: Any) -> None:
@@ -183,7 +176,7 @@ class GenericTransport:
             | pipe.map(lambda config: self._create_device(transport, config))
             | pipe.starmap(
                 lambda config, device: (
-                    stream.empty() if device is None else device.stream_data(config, self._presence(transport, config))
+                    stream.empty() if device is None else device.stream_data(config, self._presence(transport))
                 )
             )
             | pipe.switch()

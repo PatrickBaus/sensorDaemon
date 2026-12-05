@@ -198,17 +198,7 @@ class TinkerforgeSensor:
         self.__host = host
         self.__host_label = host_label
         # The bricklet is announced as found by its host, while it has a config. Without a host, it is not announced.
-        self.__presence = (
-            None
-            if host is None
-            else DevicePresence(
-                host_uuid=host,
-                host_label=host_label,
-                driver=self.driver(),
-                device_type=getattr(device, "DEVICE_DISPLAY_NAME", type(device).__name__),
-                uid=device.uid,
-            )
-        )
+        self.__presence = None if host is None else DevicePresence(host_uuid=host, driver=self.driver())
         self._logger = logging.getLogger(__name__)
         # The status is registered per uid by the sensor, that serves the uid, see UidClaims
         self.__topic = f"nodes/tinkerforge/{device.uid}"
@@ -225,18 +215,20 @@ class TinkerforgeSensor:
     ) -> None:
         event_bus.unregister(self.__topic + "/status")
         sensor_registry.remove(self.__entry)
-        self._announce(None)
+        # The bricklet is gone or replaced by a new sensor. It is offline, but its config is kept.
+        if self.__presence is not None:
+            self.__presence.lost()
 
     def _announce(self, config: dict[str, Any] | None) -> None:
         """
-        Tell the presence publisher via the event bus, that the host found this device or that it is gone. The device is
-        announced by the id of its config, because the uid of a bricklet can be changed. A device without a config is
-        not announced.
+        Tell the presence publisher via the event bus, that the host found this device or that its config was removed.
+        The device is announced by the id of its config, because the uid of a bricklet can be changed. A device without
+        a config is not announced.
 
         Parameters
         ----------
         config: dict or None
-            The config of the device. None, if it has none (anymore).
+            The config of the device. None, if it was removed.
         """
         if self.__presence is not None:
             self.__presence.update(None if config is None else config["uuid"], config)

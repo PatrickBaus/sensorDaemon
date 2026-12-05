@@ -79,13 +79,7 @@ class LabnodeTransport(GenericEthernetTransport, LabnodeIPConnection):
         DevicePresence
             The presence of the LabNode. The sensor announces its config with it.
         """
-        presence = DevicePresence(
-            host_uuid=self.uuid,
-            host_label=self.label or "",
-            driver=self.driver(),
-            device_type=sensor.device_type,
-            uid=sensor.uid,
-        )
+        presence = DevicePresence(host_uuid=self.uuid, driver=self.driver())
         presence.update(sensor.uuid)
         return presence
 

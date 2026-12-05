@@ -297,10 +297,24 @@ class GenericDriverMixin:
                 )
             )
             | tracked.pipe(entry)
-            | finally_action.pipe(lambda: self._announce(presence, None))
+            # The sensor stopped, e.g. because the connection to its host was closed. It is offline, its config is kept.
+            | finally_action.pipe(lambda: self._lost(presence))
         )
 
         return data_stream
+
+    @staticmethod
+    def _lost(presence: DevicePresence | None) -> None:
+        """
+        Announce the sensor as gone, because its stream stopped, e.g. because the connection to its host was closed.
+
+        Parameters
+        ----------
+        presence: DevicePresence or None
+            The presence of the sensor. None, if it is not announced.
+        """
+        if presence is not None:
+            presence.lost()
 
     def _announce(self, presence: DevicePresence | None, config: Any) -> None:
         """
