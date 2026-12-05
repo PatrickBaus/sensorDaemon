@@ -1,5 +1,7 @@
 """Fixtures shared by the tests."""
 
+import copy
+
 import pytest
 
 from async_event_bus import event_bus
@@ -11,7 +13,8 @@ def tinkerforge_database_fixture():
     configs = {}
 
     async def get_config(uid):
-        return configs.get(uid)
+        # The database returns a new document for each query. The sensor changes the config it receives.
+        return copy.deepcopy(configs.get(uid))
 
     event_bus.register("db_tinkerforge_sensors/get_config", get_config)
     yield configs
