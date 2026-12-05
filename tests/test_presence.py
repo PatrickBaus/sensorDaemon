@@ -251,6 +251,27 @@ def test_all_devices_of_a_host_go_offline(broker_params):
     assert manager.online == {(HOST, dev(1)): False, (HOST, dev(2)): False, (OTHER_HOST, dev(3)): True}
 
 
+def test_all_devices_of_a_host_are_removed_when_it_disconnects_gracefully(broker_params):
+    """
+    When the connection to a host is closed without an error, all its devices are removed, whether they were online or
+    already offline. A device, that is lost after it was removed, stays removed. Other hosts are not affected.
+    """
+    manager = managers.PresenceManager(node_status(), broker_params)
+    manager.handle_event(found(1))
+    manager.handle_event(found(2))
+    manager.handle_event(found(3, host=OTHER_HOST))
+    manager.handle_event(DeviceLostEvent(host_uuid=HOST, device_uuid=dev(2)))  # The sensor stopped first: offline
+    manager._PresenceManager__pending.clear()  # Published
+    manager.handle_event(DeviceLostEvent(host_uuid=HOST, removed=True))
+    assert manager.online == {(OTHER_HOST, dev(3)): True}
+    assert manager.pending == {
+        manager.device_topic(HOST, dev(number), kind): "" for number in (1, 2) for kind in ("info", "online")
+    }
+    manager.handle_event(DeviceLostEvent(host_uuid=HOST, device_uuid=dev(1)))  # Lost after it was removed
+    assert manager.online == {(OTHER_HOST, dev(3)): True}
+    assert set(manager.pending.values()) == {""}
+
+
 def test_a_device_found_on_another_host_is_removed_from_the_old_host(broker_params):
     """A device, that moved to another host of this node, is removed from the old host."""
     manager = managers.PresenceManager(node_status(), broker_params)

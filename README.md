@@ -204,17 +204,26 @@ deleted or assigned to another node. The messages of its devices are deleted wit
   again or its config changes, but when it is found again after it was offline.
 
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/online` is `true` while the host sees the device and `false`,
-after the device was lost, e.g. when a bricklet was unplugged or the connection to the host was closed. The info of an
-offline device is kept.
+after the device was lost ungracefully. The info of an offline device is kept, so that it can still be seen.
 
-Both messages of a device are deleted by publishing empty retained messages,
-* when its sensor config is removed. A Tinkerforge sensor config, that is changed in the database, is removed and
-  added again, so its messages are deleted and published again.
-* when the same device is found by another host of this node, e.g. a bricklet, that was moved to another brick daemon.
-* when its host is no longer served by this node, see above.
+A device that goes away gracefully, i.e. cleanly and on purpose, is deleted: both of its messages are deleted by
+publishing empty retained messages. A device that is lost because of an error only goes offline:
 
-A device, that moved to a host of another node, stays offline on the old node, until the old node stops serving that
-host or is restarted.
+| Event | Device |
+|-------|--------|
+| Its sensor config is removed. A Tinkerforge sensor config, that is changed in the database, is removed and added again, so its messages are deleted and published again. | deleted |
+| The same device is found by another host of this node, e.g. a bricklet, that was moved to another brick daemon. | deleted on the old host |
+| A Tinkerforge brick daemon reports the brick or bricklet as disconnected, e.g. because it was unplugged. | deleted |
+| The connection to a Tinkerforge or generic (Ethernet, GPIB) host is closed without an error. This happens when the node closes it itself, e.g. because the host config changed or was removed, or the transport was cancelled. | all devices of the host deleted |
+| The host is no longer served by this node, see above. | all devices of the host deleted |
+| The connection to the host fails, e.g. a timeout, a connection reset or a host that closed the connection. | offline |
+| A sensor stops because of an error, e.g. a timeout of the device or invalid data. | offline |
+| A Tinkerforge bricklet is reset and enumerated again. Its sensor is replaced by a new one. | offline, then online again |
+| The connection to an APQ LabNode is closed for whatever reason. Its transport cannot tell a clean close from an error. | offline |
+
+A device, that moved to a host of another node, is deleted on the old node, if the old host reported it as
+disconnected, e.g. an unplugged bricklet. Otherwise, e.g. if the old host was switched off, it stays offline on the old
+node, until the old node stops serving that host or is restarted.
 
 #### Stale messages
 `node_started` is the start of the node, see `started` in `nodes/<NODE_ID>/info`. A node that crashed or lost its

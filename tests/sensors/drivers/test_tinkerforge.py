@@ -22,11 +22,12 @@ from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallb
 from tinkerforge_async.ip_connection_helper import pack_payload
 
 from async_event_bus import TopicNotRegisteredError, event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent
+from data_types import DeviceFoundEvent, DeviceLostEvent
 from sensor_registry import sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
+from tests.presence_events import collect_presence_events
 
 
 def fake_ip_connection():
@@ -330,15 +331,7 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     """
     host, first, second = uuid4(), uuid4(), uuid4()
     sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host)
-    events: list = []
-    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-    async def collect():
-        async for event in subscription:
-            events.append(event)
-
-    collector = asyncio.create_task(collect())
-    await asyncio.sleep(0)
+    collector, events = await collect_presence_events()
     async with sensor:
         sensor._announce(None)  # pylint: disable=protected-access  # No config: not announced
         sensor._announce({"uuid": first})  # pylint: disable=protected-access
@@ -397,15 +390,7 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
     sensor_uuid = uuid4()
     on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
     tinkerforge_database[5555] = tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
-    events: list = []
-    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-    async def collect():
-        async for event in subscription:
-            events.append(event)
-
-    collector = asyncio.create_task(collect())
-    await asyncio.sleep(0)
+    collector, events = await collect_presence_events()
     with caplog.at_level("WARNING"):
         async with streamcontext(TinkerforgeSensor(device, host=uuid4()).stream_data()) as data:
             reading = asyncio.ensure_future(anext(data))

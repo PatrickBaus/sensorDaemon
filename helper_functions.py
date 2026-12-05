@@ -281,9 +281,10 @@ async def context(
         The asynchronous context manager that needs to be entered
     on_enter: Callable
         A function to be called once the context has been entered
-    on_exit: Callable[int]
-        A function to be called once the context is left. The parameter is the exception that ended the stream or
-        None if there was no error.
+    on_exit: Callable[[Exception | None], Any]
+        A function to be called once the stream has ended and its source is closed, but before the context is left.
+        The parameter is the exception that ended the stream or None if there was no error. A stream, that is closed
+        or cancelled from the outside (GeneratorExit or asyncio.CancelledError), ended without an error.
     on_error: Callable[[Exception], Any]
         A function to be called if entering the context fails. The parameter is the exception raised.
 
@@ -299,19 +300,21 @@ async def context(
             if on_error is not None:
                 on_error(exc)
             raise
-        async with streamcontext(source) as streamer:
-            exit_code = None
-            try:
+        exit_code = None
+        try:
+            # The source is closed before on_exit is called, so that the items of the source, e.g. the sensors of a
+            # host, have shut down, when on_exit reports, that the stream has ended.
+            async with streamcontext(source) as streamer:
                 if on_enter is not None:
                     on_enter()
                 async for item in streamer:
                     yield item
-            except Exception as exc:
-                exit_code = exc
-                raise
-            finally:
-                if on_exit is not None:
-                    on_exit(exit_code)
+        except Exception as exc:
+            exit_code = exc
+            raise
+        finally:
+            if on_exit is not None:
+                on_exit(exit_code)
 
 
 @operator

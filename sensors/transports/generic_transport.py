@@ -10,6 +10,7 @@ from uuid import UUID
 from aiostream import pipe, stream
 
 from async_event_bus import event_bus
+from data_types import PRESENCE_EVENT_TOPIC, DeviceLostEvent
 from device_presence import DevicePresence
 from errors import UnknownDriverError
 from helper_functions import call_safely, context, describe_exit
@@ -144,7 +145,10 @@ class GenericTransport:
     @staticmethod
     def _on_disconnect(transport: Any, exit_code: BaseException | None) -> None:
         """
-        Called when the connection to the host is closed for whatever reason.
+        Called when the connection to the host is closed for whatever reason, after the sensors have shut down and
+        announced themselves as offline. If the connection was closed without an error, e.g. because the host is no
+        longer served, all devices of the host are removed. After an error, e.g. a timeout or a connection reset, they
+        stay offline.
 
         Parameters
         ----------
@@ -161,6 +165,7 @@ class GenericTransport:
             describe_exit(exit_code),
         )
         sensor_registry.set_host_connected(transport.uuid, False)
+        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=transport.uuid, removed=exit_code is None))
 
     def _stream_data(self, transport):
         config_stream = (

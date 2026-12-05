@@ -90,14 +90,22 @@ class DeviceFoundEvent:
 @dataclass(frozen=True)
 class DeviceLostEvent:
     """
-    Sent when a device is gone, e.g. when a Tinkerforge bricklet was disconnected. If the device uuid is None, all
-    devices of the host are gone, e.g. because the connection to the host was closed. A device, that is gone, is
-    offline. If its sensor config was removed, it is removed as well.
+    Sent when a device is gone. If the device uuid is None, all devices of the host are gone.
+
+    If `removed` is True, the device went away gracefully, or its sensor config was removed, and it is deleted: The info
+    and online topics are removed. This is the case, when
+      - its sensor config was removed or replaced by another one,
+      - a Tinkerforge brick or bricklet was reported as disconnected by its host (EnumerationType.DISCONNECTED),
+      - the connection to its host was closed without an error (host-wide), e.g. when the host is no longer served.
+
+    Otherwise, e.g. after an error, a timeout or a connection reset, or when a sensor is replaced by a new one, the
+    device is only offline. Its info is kept, so the device can still be seen. The connection to a LabNode is always
+    treated as lost, because its transport cannot tell a clean close from an error.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport
     device_uuid: UUID | None = None  # The uuid of the device or None for all devices of the host
-    removed: bool = False  # True if the sensor config of the device was removed, not only the device gone
+    removed: bool = False  # True if the device is deleted, not only offline
 
 
 @dataclass(frozen=True)

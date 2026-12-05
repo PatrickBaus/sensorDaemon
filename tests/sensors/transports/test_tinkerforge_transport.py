@@ -12,13 +12,16 @@ from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, Cal
 from tinkerforge_async.ip_connection import EnumerationType
 
 from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
+from data_types import DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
+from managers import MQTTParams, PresenceManager
+from node_status import NodeInfo, NodeStatus
 from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from sensors.transports.tinkerforge import TinkerforgeTransport
 from sensors.transports.transport_factory import transport_factory
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
+from tests.presence_events import collect_presence_events
 
 
 def test_properties():
@@ -447,18 +450,6 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_answers
             await task
 
 
-def presence_events():
-    """Subscribe to the presence events of the transports. Returns the subscription and a list of received events."""
-    events: list = []
-    subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-    async def collect():
-        async for event in subscription:
-            events.append(event)
-
-    return asyncio.create_task(collect()), events
-
-
 def test_the_factory_creates_the_transport_from_the_host_config():
     """The host config of the database contains the uuid and the label of the host. Both are used by the transport."""
     host_uuid = uuid4()
@@ -481,18 +472,25 @@ def test_the_factory_creates_the_transport_from_the_host_config():
 
 
 @pytest.mark.asyncio
-async def test_all_devices_of_a_host_are_gone_when_it_disconnects():
-    """When the connection to the host is closed, all its devices are gone."""
+@pytest.mark.parametrize(
+    "exit_code, removed",
+    [(None, True), (ConnectionResetError("reset"), False), (TimeoutError(), False)],
+    ids=["closed", "reset", "timeout"],
+)
+async def test_all_devices_of_a_host_are_gone_when_it_disconnects(exit_code, removed):
+    """
+    When the connection to the host is closed, all its devices are gone. If it was closed without an error, they are
+    removed. After an error, they are only offline.
+    """
     host_uuid = uuid4()
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=host_uuid)
-    collector, events = presence_events()
-    await asyncio.sleep(0)
+    collector, events = await collect_presence_events()
 
-    transport.on_disconnect(None)
+    transport.on_disconnect(exit_code)
     await asyncio.sleep(0)
     collector.cancel()
 
-    assert events == [DeviceLostEvent(host_uuid=host_uuid)]
+    assert events == [DeviceLostEvent(host_uuid=host_uuid, removed=removed)]
 
 
 @pytest.mark.asyncio
@@ -513,8 +511,7 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
         await asyncio.Event().wait()
 
     monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
-    collector, events = presence_events()
-    await asyncio.sleep(0)
+    collector, events = await collect_presence_events()
 
     connection.callback(device, CallbackID.TEMPERATURE, "h", 2315)
     connected = []
@@ -540,10 +537,83 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
         enabled=True,
         timestamp=events[0].timestamp,
     )
-    assert set(events[1:]) == {
-        DeviceLostEvent(host_uuid=host_uuid),
+    # The sensor stopped first and went offline, then the connection was closed without an error, so all devices of
+    # the host are removed
+    assert events[1:] == [
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
-    }
+        DeviceLostEvent(host_uuid=host_uuid, removed=True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_disconnected_bricklet_is_removed(tinkerforge_database, monkeypatch):
+    """
+    A bricklet, that is replaced by a new sensor after a reset, is only offline for a moment. A bricklet, that the host
+    reports as disconnected, went away gracefully and is removed: its info and online topics are deleted. When the
+    transport is cancelled, e.g. because the host config changed, the connection is closed without an error and all
+    devices of the host are removed.
+    """
+    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+    sensor_uuid = uuid4()
+    tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
+    host_uuid = uuid4()
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=host_uuid)
+    monkeypatch.setattr(transport, "connect", AsyncMock())
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    monkeypatch.setattr(transport, "enumerate", AsyncMock())
+    enumerations: asyncio.Queue = asyncio.Queue()
+
+    async def read_enumeration():
+        while True:
+            yield await enumerations.get()
+
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+    collector, events = await collect_presence_events()
+
+    async def wait_for_events(count):
+        async with asyncio.timeout(3):
+            while sum(isinstance(event, (DeviceFoundEvent, DeviceLostEvent)) for event in events) < count:
+                await asyncio.sleep(0.01)
+
+    async def run():
+        async with transport.stream_data().stream() as streamer:
+            async for _ in streamer:
+                pass
+
+    enumerations.put_nowait((EnumerationType.AVAILABLE, device))
+    task = asyncio.create_task(run())
+    try:
+        await wait_for_events(1)
+        enumerations.put_nowait((EnumerationType.CONNECTED, device))  # The bricklet was reset
+        await wait_for_events(3)
+        enumerations.put_nowait((EnumerationType.DISCONNECTED, device))  # The bricklet was unplugged
+        await wait_for_events(4)
+        assert not task.done()  # Only the sensor stopped, not the transport
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await asyncio.sleep(0)
+    collector.cancel()
+
+    events = [event for event in events if isinstance(event, (DeviceFoundEvent, DeviceLostEvent))]
+    assert [type(event) for event in events[:3:2]] == [DeviceFoundEvent] * 2
+    assert {(event.host_uuid, event.device_uuid) for event in events[:3:2]} == {(host_uuid, sensor_uuid)}
+    assert events[1:2] + events[3:] == [
+        DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),  # Replaced by a new sensor: offline
+        DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid, removed=True),  # Disconnected: removed
+        DeviceLostEvent(host_uuid=host_uuid, removed=True),  # Cancelled: closed without an error
+    ]
+
+    # The presence manager deletes the topics of the disconnected bricklet
+    manager = PresenceManager(
+        NodeStatus(NodeInfo(node_id=uuid4(), name="Lab", hostname="lab", address=None, version="5.1.0")),
+        MQTTParams(hosts="broker.example:1883", username="user", password="secret"),
+    )
+    for event in events[:4]:
+        manager.handle_event(event)
+    assert not manager.devices
+    assert manager.pending == {manager.device_topic(host_uuid, sensor_uuid, kind): "" for kind in ("info", "online")}
 
 
 async def wait_until(condition, timeout: float = 3) -> None:
@@ -605,7 +675,7 @@ async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, 
     for device_uuid, uid in uids.items():
         tinkerforge_database[uid] = tinkerforge_config(uid, device_uuid)
     hosts = [FakeHost(monkeypatch, address) for address in ("192.0.2.1", "192.0.2.2", "192.0.2.3")]
-    collector, events = presence_events()
+    collector, events = await collect_presence_events()
 
     def warnings():
         return [record.getMessage() for record in caplog.records if "is already served by host" in record.getMessage()]

@@ -15,7 +15,6 @@ from async_gpib import GpibError
 
 from async_event_bus import event_bus
 from data_types import (
-    PRESENCE_EVENT_TOPIC,
     DataEvent,
     DeviceFoundEvent,
     DeviceLostEvent,
@@ -31,6 +30,7 @@ from sensors.transports.generic_transport import GenericTransport
 from sensors.transports.linux_gpib import LinuxGpibTransport
 from sensors.transports.prologix_ethernet import PrologixEthernetTransport
 from sensors.transports.transport_factory import transport_factory
+from tests.presence_events import collect_presence_events
 
 
 class FakeScpiInstrument:
@@ -39,6 +39,7 @@ class FakeScpiInstrument:
     def __init__(self) -> None:
         self.commands: list[str] = []
         self.server: asyncio.Server | None = None
+        self.writers: list[asyncio.StreamWriter] = []
 
     @property
     def port(self) -> int:
@@ -55,7 +56,13 @@ class FakeScpiInstrument:
         self.server.close()
         await self.server.wait_closed()
 
+    def close_connections(self) -> None:
+        """Drop the connections of all clients, as if the instrument was switched off."""
+        for writer in self.writers:
+            writer.transport.abort()
+
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.writers.append(writer)
         replies = {"*IDN?": "ACME Instruments,Model 1,1234,1.0\n", "MEAS?": "1.5\n"}
         while line := await reader.readline():
             command = line.decode().strip()
@@ -121,15 +128,7 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
             uuid=host_uuid, hostname="127.0.0.1", port=instrument.port, reconnect_interval=0, label="Test host"
         )
         registered = []
-        presence: list = []
-        subscription = event_bus.subscribe(PRESENCE_EVENT_TOPIC)
-
-        async def collect():
-            async for event in subscription:
-                presence.append(event)
-
-        collector = asyncio.create_task(collect())
-        await asyncio.sleep(0)
+        collector, presence = await collect_presence_events()
         connected = []
         with sensor_registry.track_host(HostEntry.from_transport(transport)) as host:
             events = await asyncio.wait_for(
@@ -145,7 +144,8 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
         collector.cancel()
         port = instrument.port
 
-    # The sensor was announced as found by its host with the id of its config, and was gone when it stopped
+    # The sensor was announced as found by its host with the id of its config. When the stream was closed, the sensor
+    # stopped first and went offline, then the connection was closed without an error, so all devices are removed.
     presence = [event for event in presence if not isinstance(event, (HostStateEvent, HostReleasedEvent))]
     assert presence == [
         DeviceFoundEvent(
@@ -157,6 +157,7 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
             timestamp=presence[0].timestamp,
         ),
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
+        DeviceLostEvent(host_uuid=host_uuid, removed=True),
     ]
 
     assert all(isinstance(event, DataEvent) for event in events)
@@ -266,3 +267,49 @@ def test_the_sensor_factory_creates_hp3478a_multimeters():
     assert isinstance(device, Hp3478ADriver)
     assert device.connection is connection
     assert Hp3478ADriver.driver() == "hp3478a2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exit_code, removed",
+    [(None, True), (ConnectionResetError("reset"), False), (TimeoutError(), False)],
+    ids=["closed", "reset", "timeout"],
+)
+async def test_the_devices_of_a_host_are_removed_only_if_it_disconnects_gracefully(exit_code, removed):
+    """
+    When the connection to a host is closed without an error, all its devices are removed. After an error, they are
+    only offline. The sensors have already gone offline themselves.
+    """
+    transport = EthernetTransport(uuid=uuid4(), hostname="192.0.2.1", port=5025, reconnect_interval=0, label="Host")
+    collector, events = await collect_presence_events()
+    GenericTransport._on_disconnect(transport, exit_code)
+    await asyncio.sleep(0)
+    collector.cancel()
+    assert [event for event in events if isinstance(event, DeviceLostEvent)] == [
+        DeviceLostEvent(host_uuid=transport.uuid, removed=removed)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_devices_of_a_host_stay_offline_after_a_connection_error(generic_sensor_database):
+    """When the connection to the instrument is lost, the sensor and all devices of the host are only offline."""
+    host_uuid, sensor_uuid = uuid4(), uuid4()
+    generic_sensor_database[host_uuid] = scpi_sensor_config(host_uuid, sensor_uuid)
+    collector, events = await collect_presence_events()
+    async with FakeScpiInstrument() as instrument:
+        transport = EthernetTransport(
+            uuid=host_uuid, hostname="127.0.0.1", port=instrument.port, reconnect_interval=0, label="Test host"
+        )
+        async with transport._stream_data(transport).stream() as streamer:
+            await asyncio.wait_for(anext(streamer), timeout=5)
+            instrument.close_connections()
+            with pytest.raises(ConnectionError, match="did not reply"):
+                async with asyncio.timeout(5):
+                    async for _ in streamer:
+                        pass
+    await asyncio.sleep(0)
+    collector.cancel()
+    assert [event for event in events if isinstance(event, DeviceLostEvent)] == [
+        DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
+        DeviceLostEvent(host_uuid=host_uuid),
+    ]

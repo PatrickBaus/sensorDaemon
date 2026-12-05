@@ -715,7 +715,11 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         self._queue_device(key, online=not was_online)
 
     def _lost(self, event: DeviceLostEvent) -> None:
-        """A device is gone. It is offline, unless its config was removed. Then its messages are deleted."""
+        """
+        A device is gone. It is offline, unless it is removed, i.e. it went away gracefully or its config was removed.
+        Then its messages are deleted. A device, that is not known (anymore), is ignored, so a device, that is lost
+        after it was removed, stays removed.
+        """
         for key in [key for key in self.__devices if key[0] == event.host_uuid and event.device_uuid in (None, key[1])]:
             if event.removed:
                 self._remove_device(key)

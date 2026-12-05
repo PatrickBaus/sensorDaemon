@@ -16,6 +16,11 @@ class DevicePresence:
     The presence of a device on a host. The device is announced by the id of its sensor config, because its uid can be
     changed. A device without a config is not announced.
 
+    A device is deleted (its info and online topics are removed), when its sensor config is removed or changed to
+    another id (`update`), or when it went away gracefully (`lost(removed=True)`), e.g. a Tinkerforge bricklet, that its
+    host reported as disconnected. Otherwise, e.g. when its sensor stopped because of an error, a timeout or a lost
+    connection, or was replaced by a new sensor, the device is only offline (`lost()`) and its info is kept.
+
     Parameters
     ----------
     host_uuid: UUID
@@ -65,13 +70,20 @@ class DevicePresence:
                 ),
             )
 
-    def lost(self) -> None:
+    def lost(self, removed: bool = False) -> None:
         """
-        Announce, that the device is gone, e.g. because it was disconnected or its sensor stopped. Its config is kept,
-        so the device is offline, but not removed. It is announced again by the next update.
+        Announce, that the device is gone. It is announced again by the next update.
+
+        Parameters
+        ----------
+        removed: bool, default=False
+            True if the device went away gracefully, e.g. a Tinkerforge bricklet, that its host reported as
+            disconnected. The device is then deleted. Otherwise, e.g. if its sensor stopped because of an error, a
+            timeout or a lost connection, it is only offline and its info is kept.
         """
         if self.__device_uuid is not None:
             event_bus.publish(
-                PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.__host_uuid, device_uuid=self.__device_uuid)
+                PRESENCE_EVENT_TOPIC,
+                DeviceLostEvent(host_uuid=self.__host_uuid, device_uuid=self.__device_uuid, removed=removed),
             )
         self.__device_uuid, self.__label, self.__enabled = None, None, False
