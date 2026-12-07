@@ -46,10 +46,9 @@ class LabnodeSensor:
         Returns
         -------
         str
-            The type of the LabNode, published as `driver` in its device info. This is the lower case name of its
-            device identifier, e.g. "pid" for a PID controller, because labnode-async has no human-readable name yet.
+            The human-readable type of the LabNode, published as `driver` in its device info, e.g. "PID Controller"
         """
-        return self._device.device_identifier().name.lower()
+        return self._device.device_name()
 
     @property
     def uuid(self) -> UUID:
