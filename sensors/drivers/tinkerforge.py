@@ -212,8 +212,7 @@ class TinkerforgeSensor:
             The human-readable type of the brick or bricklet, its display name, e.g. "Temperature Bricklet 2.0" or
             "Master Brick"
         """
-        # Every brick and bricklet class of tinkerforge-async defines it, but the base class Device does not declare it
-        return self.__device.DEVICE_DISPLAY_NAME  # type: ignore[attr-defined]
+        return self.__device.DEVICE_DISPLAY_NAME
 
     def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device
