@@ -11,10 +11,10 @@ import struct
 from contextlib import aclosing, asynccontextmanager
 from functools import partial
 from types import TracebackType
-from typing import Any, AsyncGenerator, AsyncIterable, AsyncIterator, Never, Self, TypeAlias
+from typing import Any, AsyncGenerator, AsyncIterable, AsyncIterator, Never, Self, TypeAlias, cast
 from uuid import UUID
 
-from aiostream import Stream, pipable_operator, pipe, stream, streamcontext
+from aiostream import Stream, async_, pipable_operator, pipe, stream, streamcontext
 from tinkerforge_async import FunctionNotSupportedError
 from tinkerforge_async.devices import (
     AdvancedCallbackConfiguration,
@@ -384,12 +384,12 @@ class TinkerforgeSensor:
 
         return config
 
-    async def _monitor_callback_configuration(self, sid: int, callback_config: CallbackConfiguration) -> Never:
+    @staticmethod
+    def _check_callback_configuration(
+        sid: int, callback_config: CallbackConfiguration, current_config: CallbackConfiguration
+    ) -> None:
         """
-        Check regularly, whether the device still has the callback configuration of the sensor `sid`. A device, that
-        was reset, e.g. by the user or after its firmware was updated, lost its whole configuration and stopped
-        sending data. It does not always announce itself with a CONNECTED enumeration, so its sensor would otherwise
-        never learn about it.
+        Compare the callback configuration of the sensor `sid` with the one, that was set.
 
         Parameters
         ----------
@@ -397,29 +397,38 @@ class TinkerforgeSensor:
             The secondary id of the sensor
         callback_config: AdvancedCallbackConfiguration or SimpleCallbackConfiguration
             The callback configuration as it was read from the device after it was configured
+        current_config: AdvancedCallbackConfiguration or SimpleCallbackConfiguration
+            The callback configuration, that the device has now
 
         Raises
         ------
         DeviceResetError
             If the device has another callback configuration
         """
-        while "the device is configured":
-            # The first check is delayed as well, so a device, that never keeps its configuration, is not configured
-            # in a tight loop.
-            await asyncio.sleep(MONITOR_INTERVAL)  # TODO: make interval configurable
-            current_config = await self.device.get_callback_configuration(sid)
-            if current_config != callback_config:
-                raise DeviceResetError(
-                    f"The callback configuration of sid {sid} changed, its period is {current_config.period} s "
-                    f"instead of {callback_config.period} s."
-                )
-        assert False, "unreachable"
+        if current_config != callback_config:
+            raise DeviceResetError(
+                f"The callback configuration of sid {sid} changed, its period is {current_config.period} s "
+                f"instead of {callback_config.period} s."
+            )
 
     def _read_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self, source_uuid: UUID, sid: int, unit: str, topic: str, callback_config: CallbackConfiguration
     ) -> Stream[DataEvent]:
-        # The monitor never produces a value. It only ends with an error.
-        monitor_stream: Stream[Never] = stream.call(self._monitor_callback_configuration, sid, callback_config)
+        # Check regularly, whether the device still has its callback configuration. A device, that was reset, e.g. by
+        # the user or after its firmware was updated, lost its whole configuration and stopped sending data. It does
+        # not always announce itself with a CONNECTED enumeration, so its sensor would otherwise never learn about it.
+        # The monitor never produces a value. It fails with a DeviceResetError, if the configuration has changed.
+        # The type hints of filter() cannot express that dropping all items results in an empty stream
+        monitor_stream = cast(
+            Stream[Never],
+            stream.repeat(self.device, interval=MONITOR_INTERVAL)  # TODO: make interval configurable
+            # repeat() does not wait for the first item. Skip it, so a device, that never keeps its configuration, is
+            # not configured in a tight loop.
+            | pipe.skip(1)
+            | pipe.map(async_(lambda device: device.get_callback_configuration(sid)))
+            | pipe.action(partial(self._check_callback_configuration, sid, callback_config))
+            | pipe.filter(lambda _: False),
+        )
 
         return stream.merge(
             monitor_stream,
@@ -568,7 +577,7 @@ class TinkerforgeSensor:
         Stream the data of the device and configure it again, when it lost its configuration.
 
         A device, that was reset, is found by the monitor of its callback configuration, see
-        `_monitor_callback_configuration()`. It is configured again at once, including its `on_connect` functions.
+        `_read_sensor()`. It is configured again at once, including its `on_connect` functions.
 
         A device, that rejects a function as not supported, only stops this sensor, not the connection to the host and
         the other devices of the host. A bricklet in bootloader mode, e.g. while it is flashed, rejects all functions

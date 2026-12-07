@@ -12,7 +12,7 @@ from functools import partial
 from typing import Any, AsyncGenerator, Never, cast
 from uuid import UUID
 
-from aiostream import Stream, pipe, stream
+from aiostream import Stream, async_, pipe, stream
 from tinkerforge_async import IPConnectionAsync
 from tinkerforge_async.devices import Device
 from tinkerforge_async.ip_connection import EnumerationType
@@ -238,7 +238,7 @@ class TinkerforgeTransport(IPConnectionAsync):
                 yield enumeration
 
     @staticmethod
-    async def _enumerate_regularly(transport: TinkerforgeTransport) -> Never:
+    def _enumerate_regularly(transport: TinkerforgeTransport) -> Stream[Never]:
         """
         Enumerate the devices of the host again and again. The host must be connected.
 
@@ -256,15 +256,21 @@ class TinkerforgeTransport(IPConnectionAsync):
         transport: TinkerforgeTransport
             The transport of the host
 
-        Raises
-        ------
-        ConnectionError
-            If the connection is lost. The transport is then restarted.
+        Returns
+        -------
+        Stream
+            A stream, that never produces a value. It fails with a ConnectionError, if the connection is lost. The
+            transport is then restarted.
         """
-        while "connected":
-            await asyncio.sleep(transport.enumeration_interval)
-            await transport.enumerate()
-        assert False, "unreachable"
+        # The type hints of filter() cannot express that dropping all items results in an empty stream
+        return cast(
+            Stream[Never],
+            stream.repeat(transport, interval=transport.enumeration_interval)
+            # repeat() does not wait for the first item, but the devices were just enumerated by _read_enumerations()
+            | pipe.skip(1)
+            | pipe.action(async_(lambda transport: transport.enumerate()))
+            | pipe.filter(lambda _: False),
+        )
 
     @staticmethod
     def _stream_transport(transport: TinkerforgeTransport):
@@ -277,7 +283,7 @@ class TinkerforgeTransport(IPConnectionAsync):
             stream.merge(
                 stream.iterate(TinkerforgeTransport._read_enumerations(transport, enumerations)),
                 # Never produces a value. It only asks for more enumerations.
-                stream.call(TinkerforgeTransport._enumerate_regularly, transport),
+                TinkerforgeTransport._enumerate_regularly(transport),
             )
             | pipe.action(transport.notify_device)  # Notify the sensors of the devices
             # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
