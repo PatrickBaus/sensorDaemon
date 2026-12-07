@@ -267,6 +267,7 @@ a change takes effect at once.
 | `label`                | yes      | A human-readable label of the host, or `null`                                                                |
 | `description`          | no       | A description of the host                                                                                    |
 
+### `enumeration_interval`
 A Tinkerforge host is asked for its bricks and bricklets every `enumeration_interval` seconds. A bricklet, that was
 reset or whose firmware was updated, does not always announce itself, when it is back. It is found by the next
 enumeration instead, so this is the longest time it takes, until a bricklet, that left its bootloader, sends data
