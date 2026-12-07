@@ -30,7 +30,7 @@ dependencies = [
     "aiostream~=0.8.2",
     "async-gpib~=3.2.0",
     "beanie~=1.30.0",
-    "gpib-ctypes>=0.3.0",
+    "gpib-ctypes~=0.3.0",
     "hp3478a-async~=2.1.0",
     "labnode-async~=1.1.0",
     "prologix-gpib-async~=1.8.1",
@@ -95,8 +95,8 @@ markers = [
 
 [build-system]
 requires = [
-    "setuptools>=84.2.1",
-    "setuptools-scm>=8.0",  # for version_file
+    "setuptools~=84.2.1",
+    "setuptools-scm~=10.3.4",  # for version_file
 ]
 build-backend = "setuptools.build_meta"
 
@@ -122,7 +122,7 @@ lint = [
 ]
 # Regenerates the hash-pinned requirements.txt, see scripts/update-requirements.sh
 lock = [
-    "uv>=0.13,<0.14",
+    "uv~=0.13.13",
 ]
 # Writes _version.py from the git tag, see [tool.setuptools_scm]
 version = [
