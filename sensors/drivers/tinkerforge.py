@@ -16,6 +16,7 @@ from uuid import UUID
 
 from aiostream import Stream, async_, pipable_operator, pipe, stream, streamcontext
 from tinkerforge_async import FunctionNotSupportedError
+from tinkerforge_async.bricklet_io4_v2 import BrickletIO4V2
 from tinkerforge_async.devices import (
     AdvancedCallbackConfiguration,
     Device,
@@ -28,7 +29,7 @@ from async_event_bus import event_bus
 from data_types import DataEvent
 from device_presence import DevicePresence
 from errors import ConfigurationError
-from helper_functions import call_safely, context, create_device_function
+from helper_functions import call_safely, context, create_device_function, describe_exit, finally_action
 from sensor_registry import SensorEntry, sensor_registry
 from sensors.drivers.shared import DeviceStatus
 
@@ -50,6 +51,9 @@ class DeviceResetError(Exception):
     because it was reset, so it has to be configured again.
     """
 
+
+# The sids of the edge counters of the IO-4 Bricklet 2.0, which are polled by the driver of the device
+EDGE_COUNT_SIDS = range(5, 9)
 
 # The time in seconds between two checks, whether a device still has its callback configuration
 MONITOR_INTERVAL = 1.0
@@ -438,7 +442,32 @@ class TinkerforgeSensor:
                     sender=source_uuid, topic=topic, value=item.payload, sid=item.sid, unit=str(unit)
                 )
             ),
-        )
+        ) | finally_action.pipe(partial(self._stop_polling, sid))
+
+    async def _stop_polling(self, sid: int) -> None:
+        """
+        Stop the task, that polls the sensor `sid`, when its data is no longer read. Most devices send their data on
+        their own (callbacks), but the edge counters of the IO-4 Bricklet 2.0 have no callback. The driver of the
+        device polls them with a task instead, which is started by setting the callback configuration and belongs to
+        the device, not to the stream, that reads its data. It would go on forever, when the sensor is stopped, e.g.
+        because its config was removed or its host is served by another node now: It would reset the counter of a
+        device, that is no longer served, and fail with an unhandled NotConnectedError, once the connection is closed.
+
+        The callbacks of the devices are left alone, because disabling them is a request to the device, which may
+        already be configured by another node.
+
+        Parameters
+        ----------
+        sid: int
+            The secondary id of the sensor
+        """
+        if not (isinstance(self.device, BrickletIO4V2) and sid in EDGE_COUNT_SIDS):
+            return
+        try:
+            # This does not send a request to the device. It waits for the task, so an error of the task is raised.
+            await self.device.set_callback_configuration(sid, 0)
+        except Exception as exc:  # pylint: disable=broad-except  # The task is gone, whatever it failed with
+            self._logger.debug("The edge counter (sid %i) of %s had failed: %s", sid, self.device, describe_exit(exc))
 
     @staticmethod
     def _parse_callback_configuration(

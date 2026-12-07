@@ -359,7 +359,7 @@ async def finally_action(
     ----------
     source: AsyncIterable
     func: Awaitable or Callable
-        The function to be called when entering the finally block.
+        The function to be called when entering the finally block. It may be a coroutine function, which is awaited.
 
     Yields
     -------
@@ -374,7 +374,9 @@ async def finally_action(
         if inspect.isawaitable(func):
             await func
         else:
-            cast(Callable, func)()
+            result = cast(Callable, func)()
+            if inspect.isawaitable(result):
+                await result
 
 
 @pipable_operator
