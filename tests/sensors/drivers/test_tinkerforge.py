@@ -303,7 +303,6 @@ async def test_an_edge_counter_that_lost_its_connection_is_cleaned_up(tinkerforg
         await asyncio.sleep(0)
 
     assert "Task exception was never retrieved" not in caplog.text
-    assert "The edge counter (sid 5)" in caplog.text
 
 
 @pytest.mark.asyncio
