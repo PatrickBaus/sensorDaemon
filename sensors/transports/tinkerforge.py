@@ -9,7 +9,7 @@ import asyncio
 import logging
 from contextlib import aclosing
 from functools import partial
-from typing import Any, AsyncGenerator, cast
+from typing import Any, AsyncGenerator, Never, cast
 from uuid import UUID
 
 from aiostream import Stream, pipe, stream
@@ -28,6 +28,9 @@ class TinkerforgeTransport(IPConnectionAsync):
     """
     The transport wrapper for the tinkerforge ethernet connection
     """
+
+    # The time in seconds between two enumerations of the devices of the host, see _enumerate_regularly()
+    enumeration_interval: float = 5.0
 
     @classmethod
     def driver(cls) -> str:
@@ -127,8 +130,9 @@ class TinkerforgeTransport(IPConnectionAsync):
         The topic "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the
         sensor shuts down and the device is removed, because it was disconnected gracefully. The topic
         "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is AVAILABLE: The device
-        answered an enumeration, so a sensor, that was stopped because the device rejected a function, tries again. A
-        CONNECTED enumeration replaces the sensor, see route_enumeration().
+        answered an enumeration, so a sensor, that was stopped because the device rejected a function, tries again.
+        The devices are enumerated regularly, see _enumerate_regularly(). A CONNECTED enumeration replaces the sensor,
+        see route_enumeration().
 
         Parameters
         ----------
@@ -234,6 +238,35 @@ class TinkerforgeTransport(IPConnectionAsync):
                 yield enumeration
 
     @staticmethod
+    async def _enumerate_regularly(transport: TinkerforgeTransport) -> Never:
+        """
+        Enumerate the devices of the host again and again. The host must be connected.
+
+        A bricklet, that has started, announces itself only once (CONNECTED), and not reliably: A bricklet on a running
+        brick injects the request for it into its own receive buffer one second after it started, which may collide
+        with a request sent to it in the meantime, e.g. by its sensor. A bricklet, that was reset or flashed, may
+        therefore come back without a word. The same is true for a bricklet, that was not ready when the devices were
+        enumerated after the connection was established. Asking regularly finds them: The answer (AVAILABLE) of a
+        device, that is not known yet, creates its sensor, and the answer of a known device tells its sensor, that the
+        device is there, see notify_device(). A sensor, that was stopped because the device rejected a function, e.g.
+        in bootloader mode, then tries again. For a sensor, that is running, the answer is a no-op.
+
+        Parameters
+        ----------
+        transport: TinkerforgeTransport
+            The transport of the host
+
+        Raises
+        ------
+        ConnectionError
+            If the connection is lost. The transport is then restarted.
+        """
+        while "connected":
+            await asyncio.sleep(transport.enumeration_interval)
+            await transport.enumerate()
+        assert False, "unreachable"
+
+    @staticmethod
     def _stream_transport(transport: TinkerforgeTransport):
         # Listen for the enumerations before the connection is established by context() below, so that every
         # enumeration received with this connection is processed, see _read_enumerations().
@@ -241,7 +274,11 @@ class TinkerforgeTransport(IPConnectionAsync):
         # filter() cannot narrow the item type, so the type hints do not know that the None items were removed
         sensor_streams = cast(
             Stream[Stream[DataEvent]],
-            stream.iterate(TinkerforgeTransport._read_enumerations(transport, enumerations))
+            stream.merge(
+                stream.iterate(TinkerforgeTransport._read_enumerations(transport, enumerations)),
+                # Never produces a value. It only asks for more enumerations.
+                stream.call(TinkerforgeTransport._enumerate_regularly, transport),
+            )
             | pipe.action(transport.notify_device)  # Notify the sensors of the devices
             # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
             # that keeps the device queues of this connection between the enumerations. They are discarded when

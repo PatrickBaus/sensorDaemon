@@ -232,6 +232,7 @@ publishing empty retained messages. A device that is lost because of an error on
 | The connection to the host fails, e.g. a timeout, a connection reset or a host that closed the connection. | offline |
 | A sensor stops because of an error, e.g. a timeout of the device or invalid data. | offline |
 | A Tinkerforge bricklet is reset and enumerated again. Its sensor is replaced by a new one. | offline, then online again |
+| A Tinkerforge bricklet is reset without being enumerated again, or it rejects requests, e.g. in bootloader mode while it is flashed. Its sensor configures it again, when it is back. | unchanged |
 | The connection to an APQ LabNode is closed for whatever reason. Its transport cannot tell a clean close from an error. | offline |
 
 A device, that moved to a host of another node, is deleted on the old node, if the old host reported it as
