@@ -36,6 +36,11 @@ class FakeLabnode:
         """The type of the LabNode"""
         return DeviceIdentifier.PID
 
+    @classmethod
+    def device_name(cls) -> str:
+        """The human-readable type of the LabNode"""
+        return "PID Controller"
+
     async def get_uuid(self):
         """The uuid of the LabNode"""
         return self.uuid
@@ -132,7 +137,7 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     assert connected_state.connected and not disconnected.connected
     assert found_event == DeviceFoundEvent(
         host_uuid=transport.host_uuid,
-        driver="pid",  # The type of the LabNode, not the driver of its host
+        driver="PID Controller",  # The type of the LabNode, not the driver of its host
         device_uuid=device.uuid,
         timestamp=found_event.timestamp,
     )
