@@ -20,9 +20,14 @@ updates:
     commit-message:
       # Prefix all commit messages with "[pip] "
       prefix: "[pip] "
+    # No cooldown for my own libraries: their releases are picked up at once
     cooldown:
       exclude:
-        - "tinkerforge_async"
+        - "async-gpib"
+        - "hp3478a-async"
+        - "labnode-async"
+        - "prologix-gpib-async"
+        - "tinkerforge-async"
 
   - package-ecosystem: "docker"
     directory: "/"
