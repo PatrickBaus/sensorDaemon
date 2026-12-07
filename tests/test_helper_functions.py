@@ -351,20 +351,6 @@ class TestFinallyAction:
 
         callback.assert_awaited_once_with()
 
-    @pytest.mark.asyncio
-    async def test_finally_action_awaits_coroutine_function(self):
-        """Call a coroutine function and await its result when the stream closes."""
-        callback = AsyncMock()
-
-        async def source():
-            yield 1
-
-        async with helper_functions.streamcontext(helper_functions.finally_action(source(), callback)) as streamer:
-            async for _ in streamer:
-                pass
-
-        callback.assert_awaited_once_with()
-
 
 class TestCatch:
     """Tests for exception-catching streams."""

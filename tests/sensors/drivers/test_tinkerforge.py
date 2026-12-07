@@ -246,9 +246,10 @@ def edge_count_config(uid: int) -> dict:
 @pytest.mark.asyncio
 async def test_the_edge_counter_is_stopped_with_its_sensor(tinkerforge_database):
     """
-    The edge counters of the IO-4 Bricklet 2.0 have no callback. The driver of the device polls them with a task, that
-    is started by the callback configuration. It is stopped, when the sensor stops, so it does not go on resetting the
-    counter of a device, that is no longer served.
+    The edge counters of the IO-4 Bricklet 2.0 have no callback. The driver of the device polls them, while their
+    events are read (tinkerforge_async >= 3.2.2). The polling stops, when the sensor stops, so it does not go on
+    resetting the counter of a device, that is no longer served. Up to tinkerforge_async 3.2.1, the counter was polled
+    by a task, that was never stopped.
     """
     connection = FakeTinkerforgeConnection()
     device = BrickletIO4V2(4444, connection)
@@ -265,40 +266,38 @@ async def test_the_edge_counter_is_stopped_with_its_sensor(tinkerforge_database)
     stopped_at = polls()
     await asyncio.sleep(0.05)
     assert polls() == stopped_at
-    assert (await device.get_callback_configuration(5)).period == 0
 
 
 @pytest.mark.asyncio
-async def test_an_edge_counter_that_lost_its_connection_is_cleaned_up(tinkerforge_database, caplog):
+async def test_an_edge_counter_that_lost_its_connection_ends_the_sensor(tinkerforge_database, caplog):
     """
-    When the connection to the host is closed, e.g. because the host is served by another node now, the task polling
-    the edge counter fails with a NotConnectedError. The sensor retrieves the error, when it stops, so it is not
-    reported as "Task exception was never retrieved".
+    When the connection to the host is closed, e.g. because the host is served by another node now, polling the edge
+    counter fails with a NotConnectedError. The error ends the sensor like any other connection error. Up to
+    tinkerforge_async 3.2.1, it was lost in a task and reported as "Task exception was never retrieved".
     """
     connection = FakeTinkerforgeConnection()
     device = BrickletIO4V2(4444, connection)
     tinkerforge_database[4444] = edge_count_config(4444)
     original = connection.send_request
-    closed = False
+    polls = 0
 
     async def send_request(device, function_id, *args, **kwargs):
-        if closed and function_id.name == "GET_EDGE_COUNT":
+        nonlocal polls
+        if function_id.name == "GET_EDGE_COUNT":
+            polls += 1
             raise NotConnectedError("Tinkerforge IP Connection to 192.0.2.1:4223 not connected.")
         return await original(device, function_id, *args, **kwargs)
 
     connection.send_request = send_request
 
-    def polls():
-        return connection.names_of_requests().count("GET_EDGE_COUNT")
-
     with caplog.at_level("DEBUG"):
         async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
-            reading = asyncio.ensure_future(anext(data))
-            await wait_for(lambda: polls() >= 2)
-            closed = True
-            await asyncio.sleep(0.05)  # The task of the edge counter fails
-            reading.cancel()
-        del device, data, reading
+            with pytest.raises(NotConnectedError):
+                async with asyncio.timeout(3):
+                    async for _ in data:
+                        pass  # pragma: no cover  # The edge counter fails, before it has a reading
+        assert polls == 1
+        del device, data
         gc.collect()  # An unretrieved error of a task is reported, when the task is garbage collected
         await asyncio.sleep(0)
 
