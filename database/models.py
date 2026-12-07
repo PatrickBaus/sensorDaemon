@@ -48,6 +48,9 @@ class HostBaseModel(BaseModel):
     driver: str
     node_id: UUID | None = UUID("{00000000-0000-0000-0000-000000000000}")
     reconnect_interval: float | None = Field(ge=0)
+    # Only used by Tinkerforge hosts: the time in seconds between two enumerations of the devices of the host. It is
+    # optional, so that the host configs, that do not have it, are still valid. None selects the default of the driver.
+    enumeration_interval: float | None = Field(default=None, gt=0)
 
     @field_validator("sad")
     def validate_sad(cls, field_value):

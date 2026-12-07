@@ -28,6 +28,7 @@ def test_properties():
     """The transport describes its host."""
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=None, label="Stack", uuid=uuid4())
     assert (transport.uri, transport.label, transport.reconnect_interval) == ("192.0.2.1:4223", "Stack", 1)
+    assert transport.enumeration_interval == 5  # The default, if the host config does not set it
     assert TinkerforgeTransport.driver() == "tinkerforge2"
 
 
@@ -460,8 +461,9 @@ async def test_the_devices_are_enumerated_regularly(tinkerforge_database, monkey
     connection = FakeTinkerforgeConnection()
     device = BrickletTemperatureV2(12345, connection)
     tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
-    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
-    transport.enumeration_interval = 0.01
+    transport = TinkerforgeTransport(
+        "192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4(), enumeration_interval=0.01
+    )
     connect = AsyncMock()
     monkeypatch.setattr(transport, "connect", connect)
     monkeypatch.setattr(transport, "disconnect", AsyncMock())
@@ -515,8 +517,9 @@ async def test_the_devices_are_enumerated_regularly(tinkerforge_database, monkey
 async def test_a_lost_connection_ends_the_regular_enumeration(tinkerforge_database, monkeypatch):
     """If the regular enumeration fails, because the connection is lost, the transport is restarted."""
     del tinkerforge_database  # No device has a config
-    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
-    transport.enumeration_interval = 0.01
+    transport = TinkerforgeTransport(
+        "192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4(), enumeration_interval=0.01
+    )
     connect = AsyncMock()
     monkeypatch.setattr(transport, "connect", connect)
     monkeypatch.setattr(transport, "disconnect", AsyncMock())
@@ -546,7 +549,10 @@ async def test_a_lost_connection_ends_the_regular_enumeration(tinkerforge_databa
 
 
 def test_the_factory_creates_the_transport_from_the_host_config():
-    """The host config of the database contains the uuid and the label of the host. Both are used by the transport."""
+    """
+    The host config of the database contains the uuid, the label and the enumeration interval of the host. They are
+    used by the transport.
+    """
     host_uuid = uuid4()
     config = {
         "driver": "tinkerforge2",
@@ -556,6 +562,7 @@ def test_the_factory_creates_the_transport_from_the_host_config():
         "sad": None,
         "node_id": None,
         "reconnect_interval": None,
+        "enumeration_interval": 2.5,
         "enabled": True,
         "label": "Stack",
         "description": "",
@@ -564,6 +571,9 @@ def test_the_factory_creates_the_transport_from_the_host_config():
     transport = transport_factory.get(**config)
     assert isinstance(transport, TinkerforgeTransport)
     assert (transport.uuid, transport.label) == (host_uuid, "Stack")
+    assert transport.enumeration_interval == 2.5
+    # A host config without an enumeration interval uses the default
+    assert transport_factory.get(**(config | {"enumeration_interval": None})).enumeration_interval == 5
 
 
 @pytest.mark.asyncio

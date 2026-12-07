@@ -23,14 +23,14 @@ from helper_functions import IterableQueue, context, describe_exit, retry
 from sensor_registry import sensor_registry
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 
+# The time in seconds between two enumerations of the devices of a host, if its config does not set it
+DEFAULT_ENUMERATION_INTERVAL = 5.0
+
 
 class TinkerforgeTransport(IPConnectionAsync):
     """
     The transport wrapper for the tinkerforge ethernet connection
     """
-
-    # The time in seconds between two enumerations of the devices of the host, see _enumerate_regularly()
-    enumeration_interval: float = 5.0
 
     @classmethod
     def driver(cls) -> str:
@@ -51,6 +51,16 @@ class TinkerforgeTransport(IPConnectionAsync):
             The reconnect interval in seconds
         """
         return self.__reconnect_interval
+
+    @property
+    def enumeration_interval(self) -> float:
+        """
+        Returns
+        -------
+        float
+            The time in seconds between two enumerations of the devices of the host, see _enumerate_regularly()
+        """
+        return self.__enumeration_interval
 
     @property
     def uri(self) -> str:
@@ -90,9 +100,13 @@ class TinkerforgeTransport(IPConnectionAsync):
         label: str,
         uuid: UUID,
         *_args: Any,
+        enumeration_interval: float | None = None,
         **_kwargs: Any,
     ) -> None:
         super().__init__(hostname, port)
+        self.__enumeration_interval = (
+            DEFAULT_ENUMERATION_INTERVAL if enumeration_interval is None else enumeration_interval
+        )
         self.__label = label
         self.__uuid = uuid
         self.__reconnect_interval = 1 if reconnect_interval is None else reconnect_interval
