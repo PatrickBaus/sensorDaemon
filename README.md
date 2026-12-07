@@ -248,6 +248,31 @@ node info. A client should ignore the `online` state of a host or device, whose 
 All hosts and devices are published again, when the node reconnects to the broker, and when a client asks for them via
 `nodes/announce`, see [Node status](#node-status).
 
+## Host configs
+The hosts are stored in the collection `SensorHost` of the database. A node serves the hosts assigned to it by
+`node_id` and the hosts not assigned to any node. When a host config changes, the transport of the host is replaced, so
+a change takes effect at once.
+
+| Field                  | Required | Description                                                                                                  |
+|------------------------|----------|--------------------------------------------------------------------------------------------------------------|
+| `hostname`             | yes      | The hostname or IP address of the host, or the board name of a Linux-GPIB controller                         |
+| `port`                 | yes      | The port of the host, `1` to `65535`                                                                         |
+| `driver`               | yes      | The driver of the host: `tinkerforge2`, `labnode`, `generic_ethernet2`, `prologix_gpib2` or `linux-gpib`     |
+| `pad`                  | yes      | The primary GPIB address, `0` to `30`, or `null`                                                             |
+| `sad`                  | no       | The secondary GPIB address, `0x60` to `0x7E`. `0` or `null` (default) disables it.                           |
+| `node_id`              | no       | The id of the node, that serves the host                                                                     |
+| `reconnect_interval`   | yes      | The time in seconds to wait, before connecting again after an error. `null` selects the default of `1`.      |
+| `enumeration_interval` | no       | Tinkerforge hosts only, see below. The time in seconds between two enumerations, greater than `0`. `null` (default) selects the default of `5`. |
+| `enabled`              | no       | A disabled host is not served. Default `true`.                                                               |
+| `label`                | yes      | A human-readable label of the host, or `null`                                                                |
+| `description`          | no       | A description of the host                                                                                    |
+
+A Tinkerforge host is asked for its bricks and bricklets every `enumeration_interval` seconds. A bricklet, that was
+reset or whose firmware was updated, does not always announce itself, when it is back. It is found by the next
+enumeration instead, so this is the longest time it takes, until a bricklet, that left its bootloader, sends data
+again. A bricklet, that was only reset, is configured again within a second, independent of this interval. A host
+config without the field uses the default. The other drivers ignore the field.
+
 ## Dependencies
 Version ranges are declared in `pyproject.toml`. The Docker image and the CI install the exact, hash-checked versions
 listed in `requirements.txt`, so a build cannot pick up a package file that was not reviewed.
