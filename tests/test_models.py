@@ -65,3 +65,27 @@ def test_invalid_secondary_gpib_addresses(sad):
     """Secondary addresses outside of the range 0x60 to 0x7E are rejected."""
     with pytest.raises(ValidationError, match="Invalid secondary address"):
         HostBaseModel(hostname="gpib0", port=1234, pad=1, sad=sad, driver="linux_gpib", reconnect_interval=1)
+
+
+def test_the_enumeration_interval_of_a_host_is_optional():
+    """A host config without an enumeration interval, e.g. one created before it existed, is valid."""
+    host = HostBaseModel(hostname="192.0.2.1", port=4223, pad=None, driver="tinkerforge2", reconnect_interval=1)
+    assert host.enumeration_interval is None
+    host = HostBaseModel(
+        hostname="192.0.2.1", port=4223, pad=None, driver="tinkerforge2", reconnect_interval=1, enumeration_interval=2.5
+    )
+    assert host.model_dump()["enumeration_interval"] == 2.5
+
+
+@pytest.mark.parametrize("interval", [0, -1])
+def test_the_enumeration_interval_of_a_host_must_be_positive(interval):
+    """The devices cannot be enumerated without a pause."""
+    with pytest.raises(ValidationError, match="enumeration_interval"):
+        HostBaseModel(
+            hostname="192.0.2.1",
+            port=4223,
+            pad=None,
+            driver="tinkerforge2",
+            reconnect_interval=1,
+            enumeration_interval=interval,
+        )

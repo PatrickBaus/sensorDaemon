@@ -188,28 +188,50 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
-async def test_the_callback_configuration_is_restored_after_a_reset_of_the_bricklet(tinkerforge_database, caplog):
-    """The callback configuration is checked every second and set again if it was lost, e.g. by a reset."""
+async def test_a_reset_bricklet_is_configured_again(tinkerforge_database, monkeypatch, caplog):
+    """
+    A bricklet, that was reset, lost its whole configuration, and it does not always announce itself with a CONNECTED
+    enumeration. The callback configuration is checked regularly. If it was lost, the bricklet is configured again,
+    including its on_connect functions, and its data is streamed again.
+    """
+    monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
     device = BrickletTemperatureV2(12345, connection)
-    tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
+    tinkerforge_database[12345] = tinkerforge_config(
+        12345,
+        uuid4(),
+        on_connect=[{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}],
+    )
 
     with caplog.at_level("INFO"):
         async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
-            reading = asyncio.ensure_future(anext(data))
-            await wait_for(lambda: "TEMPERATURE_CALLBACK_CONFIGURATION" in connection.callback_configurations)
+            connection.callback(device, CallbackID.TEMPERATURE, "h", 2315)
+            assert (await asyncio.wait_for(anext(data), timeout=3)).value == Decimal("296.30")
             configured = connection.callback_configurations["TEMPERATURE_CALLBACK_CONFIGURATION"]
+            assert connection.names_of_requests().count("SET_HEATER_CONFIGURATION") == 1
             # The bricklet was reset. It reports its default configuration: period 0, no thresholds.
             connection.callback_configurations["TEMPERATURE_CALLBACK_CONFIGURATION"] = pack_payload(
                 (0, False, b"x", 0, 0), "I ! c h h"
             )
+            reading = asyncio.ensure_future(anext(data))
             await wait_for(
                 lambda: connection.callback_configurations["TEMPERATURE_CALLBACK_CONFIGURATION"] == configured
             )
-            reading.cancel()
+            # The on_connect functions were called again, before the callbacks were configured
+            requests = connection.names_of_requests()
+            assert requests.count("SET_HEATER_CONFIGURATION") == 2
+            assert requests[::-1].index("SET_HEATER_CONFIGURATION") > requests[::-1].index(
+                "SET_TEMPERATURE_CALLBACK_CONFIGURATION"
+            )
+            connection.callback(device, CallbackID.TEMPERATURE, "h", 2400)
+            assert (await asyncio.wait_for(reading, timeout=3)).value == Decimal("297.15")
+            # The bricklet keeps its configuration, so it is not configured over and over
+            await asyncio.sleep(0.1)
+            assert connection.names_of_requests().count("SET_HEATER_CONFIGURATION") == 2
 
-    assert "Resetting callback config" in caplog.text
+    (record,) = [record for record in caplog.records if "lost its configuration" in record.getMessage()]
+    assert record.levelname == "INFO"
+    assert "its period is 0 s instead of 1 s" in record.getMessage()
 
 
 @pytest.mark.asyncio
@@ -418,8 +440,9 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enum
     """
     A sensor, that was stopped because its bricklet rejected a function, must not depend on the CONNECTED enumeration
     of the bricklet alone, which is sent only once and can get lost. When the bricklet answers an enumeration of its
-    host, the transport publishes it, and the sensor configures the bricklet again. This is tried once per enumeration,
-    not on a timer.
+    host, which the transport requests regularly, the transport publishes it, and the sensor configures the bricklet
+    again. This is tried once per enumeration. Only the first rejection is logged as a warning, until the bricklet
+    accepts its configuration again.
     """
     connection = FakeTinkerforgeConnection()
     connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
@@ -434,7 +457,7 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enum
         return [record for record in caplog.records if "bootloader mode" in record.getMessage()]
 
     host = uuid4()
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("INFO"):
         async with streamcontext(TinkerforgeSensor(device, host=host).stream_data()) as data:
             reading = asyncio.ensure_future(anext(data))
             await wait_for(lambda: len(warnings()) == 1)
@@ -445,16 +468,23 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enum
             await asyncio.sleep(0.05)
             assert attempts() == 1
             event_bus.publish(enumeration_topic(5555, "available"), host)  # Enumerated, but still in bootloader
-            await wait_for(lambda: len(warnings()) == 2)
-            assert attempts() == 2
+            await wait_for(lambda: attempts() == 2)
+            await asyncio.sleep(0.05)
             assert "SET_TEMPERATURE_CALLBACK_CONFIGURATION" not in connection.names_of_requests()
 
             connection.unsupported.clear()  # The bricklet runs its firmware again
             event_bus.publish(enumeration_topic(5555, "available"), host)
             await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
-            assert not reading.done()
+            connection.callback(device, BrickletPtcV2.CallbackID.TEMPERATURE, "i", 2000)
+            await asyncio.wait_for(reading, timeout=3)
+            assert "accepts requests again" in caplog.text
+
+            # The next time it is in bootloader mode, this is reported again
+            connection.unsupported = {"GET_TEMPERATURE_CALLBACK_CONFIGURATION"}
+            reading = asyncio.ensure_future(anext(data))
+            await wait_for(lambda: len(warnings()) == 2)
             reading.cancel()
-    assert len(warnings()) == 2
+    assert len(warnings()) == 2  # The rejection, while it already was in bootloader mode, was not reported
 
 
 @pytest.mark.asyncio

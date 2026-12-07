@@ -44,6 +44,16 @@ def error_name(exc: BaseException) -> str:
     return cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}"
 
 
+class DeviceResetError(Exception):
+    """
+    Raised when a device no longer has the callback configuration, that was set by its sensor. It lost its state, e.g.
+    because it was reset, so it has to be configured again.
+    """
+
+
+# The time in seconds between two checks, whether a device still has its callback configuration
+MONITOR_INTERVAL = 1.0
+
 # The callback configuration as returned by the devices. The Isolator Bricklet returns a SimpleCallbackConfiguration.
 CallbackConfiguration: TypeAlias = AdvancedCallbackConfiguration | SimpleCallbackConfiguration
 
@@ -374,24 +384,54 @@ class TinkerforgeSensor:
 
         return config
 
+    @staticmethod
+    def _check_callback_configuration(
+        sid: int, callback_config: CallbackConfiguration, current_config: CallbackConfiguration
+    ) -> None:
+        """
+        Compare the callback configuration of the sensor `sid` with the one, that was set.
+
+        Parameters
+        ----------
+        sid: int
+            The secondary id of the sensor
+        callback_config: AdvancedCallbackConfiguration or SimpleCallbackConfiguration
+            The callback configuration as it was read from the device after it was configured
+        current_config: AdvancedCallbackConfiguration or SimpleCallbackConfiguration
+            The callback configuration, that the device has now
+
+        Raises
+        ------
+        DeviceResetError
+            If the device has another callback configuration
+        """
+        if current_config != callback_config:
+            raise DeviceResetError(
+                f"The callback configuration of sid {sid} changed, its period is {current_config.period} s "
+                f"instead of {callback_config.period} s."
+            )
+
     def _read_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self, source_uuid: UUID, sid: int, unit: str, topic: str, callback_config: CallbackConfiguration
     ) -> Stream[DataEvent]:
+        # Check regularly, whether the device still has its callback configuration. A device, that was reset, e.g. by
+        # the user or after its firmware was updated, lost its whole configuration and stopped sending data. It does
+        # not always announce itself with a CONNECTED enumeration, so its sensor would otherwise never learn about it.
+        # The monitor never produces a value. It fails with a DeviceResetError, if the configuration has changed.
         # The type hints of filter() cannot express that dropping all items results in an empty stream
         monitor_stream = cast(
             Stream[Never],
-            stream.repeat(self.device, interval=1)  # TODO: make interval configurable
-            | pipe.map(async_(lambda sensor: sensor.get_callback_configuration(sid)))
-            | pipe.map(lambda current_config: None if current_config == callback_config else self.device)
-            | pipe.filter(lambda sensor: sensor is not None)
-            | pipe.action(lambda sensor: logging.getLogger(__name__).info("Resetting callback config for %s", sensor))
-            | pipe.action(async_(lambda sensor: self._apply_callback_configuration(sid, callback_config)))
-            | pipe.filter(lambda x: False),
+            stream.repeat(self.device, interval=MONITOR_INTERVAL)  # TODO: make interval configurable
+            # repeat() does not wait for the first item. Skip it, so a device, that never keeps its configuration, is
+            # not configured in a tight loop.
+            | pipe.skip(1)
+            | pipe.map(async_(lambda device: device.get_callback_configuration(sid)))
+            | pipe.action(partial(self._check_callback_configuration, sid, callback_config))
+            | pipe.filter(lambda _: False),
         )
 
         return stream.merge(
-            # just() awaits the monitor stream, which iterates it. It never produces a value.
-            stream.just(monitor_stream),
+            monitor_stream,
             stream.iterate(self.device.read_events(sids=(sid,)))
             | pipe.map(
                 lambda item: DataEvent(
@@ -534,15 +574,20 @@ class TinkerforgeSensor:
 
     async def _unless_unsupported(self, source: Stream[DataEvent]) -> AsyncGenerator[DataEvent, None]:
         """
-        Stream the data of the device until it rejects a function as not supported. This only stops this sensor, not
-        the connection to the host and the other devices of the host. A bricklet in bootloader mode, e.g. while it is
-        flashed, rejects all functions of its firmware. When it starts its firmware again, it sends a CONNECTED
-        enumeration, which replaces the sensor, so it is configured again. A new config is applied as well.
+        Stream the data of the device and configure it again, when it lost its configuration.
 
-        The sensor also configures the device again, when the device answers an enumeration of its host (AVAILABLE),
-        which the transport publishes via the event bus. The device may run its firmware again, in case its CONNECTED
-        enumeration never arrived. There is no timer involved, the sensor only reacts to the device. The device stays
-        announced as found, because it is still connected.
+        A device, that was reset, is found by the monitor of its callback configuration, see
+        `_read_sensor()`. It is configured again at once, including its `on_connect` functions.
+
+        A device, that rejects a function as not supported, only stops this sensor, not the connection to the host and
+        the other devices of the host. A bricklet in bootloader mode, e.g. while it is flashed, rejects all functions
+        of its firmware. The sensor configures the device again, when the device answers an enumeration of its host
+        (AVAILABLE), which the transport requests regularly and publishes via the event bus. A device, that is still
+        in bootloader mode, rejects the configuration again, which is only logged once. The device stays announced as
+        found, because it is still connected. A new config is applied as well.
+
+        A CONNECTED enumeration, which a device may send when it has started, replaces the sensor, so it is configured
+        again as well.
 
         Parameters
         ----------
@@ -554,19 +599,28 @@ class TinkerforgeSensor:
         DataEvent
             The data of the device
         """
-        while "the device rejects a function":
+        rejected = False  # True, while the device rejects its configuration. It is only reported once.
+        while "the device has to be configured":
             try:
                 async with streamcontext(source) as streamer:
                     async for item in streamer:
+                        if rejected:
+                            rejected = False
+                            self._logger.info("%s accepts requests again. It was configured.", self.device)
                         yield item
                 return
+            except DeviceResetError as exc:
+                self._logger.info("%s lost its configuration: %s Was it reset? Configuring it again.", self.device, exc)
+                continue
             except FunctionNotSupportedError as exc:
-                self._logger.warning(
+                self._logger.log(
+                    logging.DEBUG if rejected else logging.WARNING,
                     "%s rejected a request: %s Is it in bootloader mode, e.g. while it is flashed? The sensor is"
-                    " configured again, when the device reconnects, is enumerated again or its config changes.",
+                    " configured again, when the device answers an enumeration, reconnects or its config changes.",
                     self.device,
                     exc,
                 )
+                rejected = True
             # The subscription is registered by anext() without yielding to the event loop, so no enumeration received
             # after the rejection is missed. An enumeration received before it is older than the rejection.
             async with aclosing(event_bus.subscribe(enumeration_topic(self.device.uid, "available"))) as enumerations:
