@@ -115,9 +115,9 @@ hp3478a-async==2.1.0 \
     --hash=sha256:697a4af19706522ddef6591910e1719780e4dd9b2ffe8c4ab299950c49a22fa3 \
     --hash=sha256:d7c7b029e467449c858eae0b182cc585e731db84a068c9e43013106f74757a07
     # via kraken (pyproject.toml)
-labnode-async==1.1.0 \
-    --hash=sha256:1d06483cf1353008da7a3fa8dda44f4279079308a528b48aa753a7d91e474da0 \
-    --hash=sha256:c4614fc5c5c8d7ee88817375af535ddedeedef169c4e1c7b9c9243ca71116146
+labnode-async==1.2.0 \
+    --hash=sha256:071c99f07380bc5a07e9baa65a6a9d5de6a0cf8cfa736f57f88574b67949f5f1 \
+    --hash=sha256:a5c214ea99deb931aae4b15d090a347ca28fa74aa64a4d847f0d6613f4a45a5c
     # via kraken (pyproject.toml)
 lazy-model==0.2.0 \
     --hash=sha256:57c0e91e171530c4fca7aebc3ac05a163a85cddd941bf7527cc46c0ddafca47c \
