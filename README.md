@@ -216,9 +216,8 @@ devices are deleted with them.
 * `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is
   published, but does not stream data. A device without a sensor config is published with `"label": null` and
   `"enabled": false`. The info is updated, when the label or the enabled flag change.
-* `uid` is the uid of a Tinkerforge brick or bricklet, the uid its sensor config refers to. It is `null` for other
-  devices: the sensor config of a LabNode has the uuid of the LabNode as its id, generic sensors are configured per
-  host.
+* `uid` is the uid of a Tinkerforge brick or bricklet, the uid its sensor config refers to, or the serial number of a
+  LabNode. It is `null` for generic sensors, which are configured per host.
 * `configured` is `false` for a device without a sensor config, i.e. a Tinkerforge device or a LabNode, that was found,
   but is not configured yet. It does not stream data. Otherwise, it is `true`.
 * `started` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated

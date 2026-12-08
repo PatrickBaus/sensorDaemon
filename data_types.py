@@ -88,9 +88,9 @@ class DeviceFoundEvent:  # pylint: disable=too-many-instance-attributes
     device_uuid: UUID
     label: str | None = None  # The label of the sensor config of the device
     enabled: bool = False  # True if the sensor config of the device is enabled
-    uid: int | None = (
-        None  # The uid of a Tinkerforge device, which its sensor config refers to. None for other devices.
-    )
+    # The uid of a Tinkerforge device, which its sensor config refers to, or the serial number of a LabNode. None for
+    # generic sensors.
+    uid: int | None = None
     configured: bool = True  # False if the device has no sensor config
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
 
