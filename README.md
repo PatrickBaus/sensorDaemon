@@ -184,15 +184,19 @@ devices are deleted with them.
 #### Devices
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
 ```json
-{"label": "Lab humidity", "driver": "Humidity Bricklet 2.0", "enabled": true, "started": 1700000005.2, "node_started": 1700000000.0}
+{"label": "Lab humidity", "driver": "Humidity Bricklet 2.0", "enabled": true, "uid": 123456, "configured": true, "started": 1700000005.2, "node_started": 1700000000.0}
 ```
 * `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
-  can be changed in the device.
+  can be changed in the device. A Tinkerforge device without a sensor config is published by a name-based uuid
+  (version 5) of its uid instead: `uuid5(UNCONFIGURED_DEVICE_NAMESPACE, "tinkerforge:<uid>")`, see
+  `device_presence.py`. It is the same on every node and after every restart.
   * Generic sensors (Ethernet and GPIB) are found, when their host is connected and they have a sensor config.
   * Tinkerforge bricklets and APQ LabNodes are not linked to a host in the database. A node finds them on every host of
     their driver. A LabNode uses its own uuid as the id of its sensor config. It is published, as soon as it is found,
-    even without a sensor config. A Tinkerforge bricklet is published once its sensor config is found by its uid.
-    Bricklets without a sensor config are not published.
+    even without a sensor config. A Tinkerforge brick or bricklet is published by the id of its sensor config, which is
+    found by its uid. Without a sensor config, it is published by the uuid derived from its uid. When a sensor config is
+    created for it, the device moves to the id of the config: its messages below the derived uuid are deleted. When its
+    sensor config is removed, it moves back.
   * The sensor config of a Tinkerforge bricklet is found by its uid, so a node serves each uid only once. If several
     hosts of a node have a brick or bricklet with the same uid, e.g. because a uid was changed, the device found first
     is served. The others are not served or published, and a warning naming the uid and the hosts is logged once. When
@@ -201,8 +205,7 @@ devices are deleted with them.
 * `driver` is the human-readable type of the device, not the driver of its host:
   * Tinkerforge bricks and bricklets: the display name of the device in tinkerforge-async, e.g.
     `Humidity Bricklet 2.0`, `Temperature Bricklet 2.0` or `Master Brick`.
-  * APQ LabNodes: currently the lower case name of the device identifier of labnode-async, e.g. `pid`, because
-    labnode-async does not provide a human-readable name yet.
+  * APQ LabNodes: the device name of labnode-async, e.g. `PID Controller`.
   * Generic SCPI sensors (`generic_scpi2`): the full reply of the instrument to `*IDN?`, its manufacturer, model,
     serial number and revision, e.g. `HEWLETT-PACKARD,34401A,0,11-5-2`. The device is published with `generic_scpi2`
     first. Once the reply was read after connecting, the info is published again with it. After a reconnect, the
@@ -211,8 +214,13 @@ devices are deleted with them.
   * Other generic sensors, that do not support `*IDN?`, e.g. the HP 3478A (`hp3478a2`): the sensor driver of their
     sensor config.
 * `label` and `enabled` are the label and the enabled flag of the sensor config. A device with a disabled config is
-  published, but does not stream data. A LabNode without a sensor config is published with `"label": null` and
+  published, but does not stream data. A device without a sensor config is published with `"label": null` and
   `"enabled": false`. The info is updated, when the label or the enabled flag change.
+* `uid` is the uid of a Tinkerforge brick or bricklet, the uid its sensor config refers to. It is `null` for other
+  devices: the sensor config of a LabNode has the uuid of the LabNode as its id, generic sensors are configured per
+  host.
+* `configured` is `false` for a device without a sensor config, i.e. a Tinkerforge device or a LabNode, that was found,
+  but is not configured yet. It does not stream data. Otherwise, it is `true`.
 * `started` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
   again or its config changes, but when it is found again after it was offline.
 

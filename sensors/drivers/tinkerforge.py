@@ -26,7 +26,7 @@ from tinkerforge_async.devices import (
 
 from async_event_bus import event_bus
 from data_types import DataEvent
-from device_presence import DevicePresence
+from device_presence import DevicePresence, unconfigured_device_uuid
 from errors import ConfigurationError
 from helper_functions import call_safely, context, create_device_function
 from sensor_registry import SensorEntry, sensor_registry
@@ -218,8 +218,18 @@ class TinkerforgeSensor:
         self.__device = device
         self.__host = host
         self.__host_label = host_label
-        # The bricklet is announced as found by its host, while it has a config. Without a host, it is not announced.
-        self.__presence = None if host is None else DevicePresence(host_uuid=host, driver=self.device_type)
+        # The bricklet is announced as found by its host, by the id of its config or, while it has none, by the uuid
+        # derived from its uid. Without a host, it is not announced.
+        self.__presence = (
+            None
+            if host is None
+            else DevicePresence(
+                host_uuid=host,
+                driver=self.device_type,
+                uid=device.uid,
+                unconfigured_uuid=unconfigured_device_uuid("tinkerforge", device.uid),
+            )
+        )
         self._logger = logging.getLogger(__name__)
         # The sensor is registered as connected while it is enumerated by its host
         self.__entry = SensorEntry(driver="tinkerforge", host=host, uid=device.uid)
@@ -248,14 +258,14 @@ class TinkerforgeSensor:
 
     def _announce(self, config: dict[str, Any] | None) -> None:
         """
-        Tell the presence publisher via the event bus, that the host found this device or that its config was removed.
-        The device is announced by the id of its config, because the uid of a bricklet can be changed. A device without
-        a config is not announced.
+        Tell the presence publisher via the event bus, that the host found this device, that it has no config or that
+        its config was removed. The device is announced by the id of its config, because the uid of a bricklet can be
+        changed. A device without a config is announced as not configured, see DevicePresence.
 
         Parameters
         ----------
         config: dict or None
-            The config of the device. None, if it was removed.
+            The config of the device. None, if it has none or it was removed.
         """
         if self.__presence is not None:
             self.__presence.update(None if config is None else config["uuid"], config)
@@ -282,8 +292,9 @@ class TinkerforgeSensor:
 
         Returns
         -------
-        Stream of dict
-            A dict containing the configuration of the device
+        Stream of dict or None
+            A dict containing the configuration of the device. None first, if the database has no config for it, so
+            that the device is announced as not configured.
         """
         return stream.chain(
             stream.call(
@@ -291,8 +302,7 @@ class TinkerforgeSensor:
                 "db_tinkerforge_sensors/get_config",
                 "db_tinkerforge_sensors/status_update",
                 sensor.device.uid,
-            )
-            | pipe.takewhile(lambda config: config is not None),
+            ),
             stream.iterate(event_bus.subscribe(f"nodes/tinkerforge/{sensor.device.uid}/update")),
         )
 
@@ -323,18 +333,23 @@ class TinkerforgeSensor:
                 else (
                     self._stream_config_updates(sensor)
                     | pipe.switchmap(
-                        lambda config: stream.chain(
-                            # First inject the initial config into the stream,
-                            stream.just(config),
-                            # then listen for remove events and map those to None (no config) to unregister
-                            # the sensor
-                            stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{config['uuid']}/remove"))[:1]
-                            | pipe.map(lambda x: None),
+                        lambda config: (
+                            # The device has no config (yet)
+                            stream.just(None)
+                            if config is None
+                            else stream.chain(
+                                # First inject the initial config into the stream,
+                                stream.just(config),
+                                # then listen for remove events and map those to None (no config) to unregister
+                                # the sensor
+                                stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{config['uuid']}/remove"))[:1]
+                                | pipe.map(lambda x: None),
+                            )
                         )
                     )
                     | pipe.action(
                         lambda config: logging.getLogger(__name__).info(
-                            "Got new configuration for: %s",
+                            "Got new configuration for: %s" if config is not None else "No configuration for: %s",
                             sensor.device,
                         )
                     )
