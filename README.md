@@ -268,11 +268,16 @@ a change takes effect at once.
 | `description`          | no       | A description of the host                                                                                    |
 
 ### `enumeration_interval`
-A Tinkerforge host is asked for its bricks and bricklets every `enumeration_interval` seconds. A bricklet, that was
-reset or whose firmware was updated, does not always announce itself, when it is back. It is found by the next
-enumeration instead, so this is the longest time it takes, until a bricklet, that left its bootloader, sends data
-again. A bricklet, that was only reset, is configured again within a second, independent of this interval. A host
+A Tinkerforge host is asked for its bricks and bricklets every `enumeration_interval` seconds. A bricklet, that has
+started, does not always announce itself, e.g. when its firmware was updated and it leaves its bootloader. It is found
+by the next enumeration instead, so this is the longest time it takes, until such a bricklet sends data again. A host
 config without the field uses the default. The other drivers ignore the field.
+
+A bricklet, that was only reset, cannot be found this way, because it answers the same before and after a reset. Its
+sensor reads one of its callback configurations back once a second instead and configures the bricklet again, when the
+configuration is gone. This includes its `on_connect` functions and is independent of this interval. A bricklet
+without a sensor, that sends data, has nothing to read back, so its `on_connect` functions are not called again after
+a reset.
 
 ## Dependencies
 Version ranges are declared in `pyproject.toml`. The Docker image and the CI install the exact, hash-checked versions
