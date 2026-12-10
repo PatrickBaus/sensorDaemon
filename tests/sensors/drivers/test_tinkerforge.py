@@ -263,6 +263,12 @@ async def test_a_bricklet_is_monitored_once_for_all_of_its_sensors(tinkerforge_d
             )
         await wait_for(lambda: connection.names_of_requests().count("SET_TEMPERATURE_CALLBACK_CONFIGURATION") == 2)
         assert connection.names_of_requests().count("SET_HUMIDITY_CALLBACK_CONFIGURATION") == 2
+        # The monitor is started together with the readers of the sensors. Wait for it, because a callback is only
+        # delivered to the readers, that are listening.
+        monitored = connection.names_of_requests().count("GET_HUMIDITY_CALLBACK_CONFIGURATION")
+        await wait_for(
+            lambda: connection.names_of_requests().count("GET_HUMIDITY_CALLBACK_CONFIGURATION") > monitored + 2
+        )
         connection.callback(device, HumidityCallbackID.TEMPERATURE, "h", 2315)
         event = await asyncio.wait_for(reading, timeout=3)
         assert (event.sid, event.topic) == (1, "sensors/humidity_temperature")
