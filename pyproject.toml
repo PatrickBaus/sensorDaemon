@@ -122,7 +122,7 @@ lint = [
 ]
 # Regenerates the hash-pinned requirements.txt, see scripts/update-requirements.sh
 lock = [
-    "uv~=0.13.13",
+    "uv~=0.13.14",
 ]
 # Writes _version.py from the git tag, see [tool.setuptools_scm]
 version = [
