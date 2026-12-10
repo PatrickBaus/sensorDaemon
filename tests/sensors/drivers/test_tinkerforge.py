@@ -27,6 +27,7 @@ from tinkerforge_async.ip_connection_helper import pack_payload
 
 from async_event_bus import TopicNotRegisteredError, event_bus
 from data_types import DeviceFoundEvent, DeviceLostEvent
+from device_presence import unconfigured_device_uuid
 from sensor_registry import sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
@@ -189,6 +190,44 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
     with pytest.raises(TopicNotRegisteredError):
         await event_bus.call("nodes/tinkerforge/12345/status")
     assert entry not in sensor_registry.sensors
+
+
+@pytest.mark.asyncio
+async def test_a_bricklet_without_a_config_is_announced(tinkerforge_database, caplog):
+    """
+    A bricklet without a config in the database is announced as not configured and does not stream data. Once a config
+    is added, it moves to the id of the config and streams its data.
+    """
+    del tinkerforge_database  # The database is empty
+    host_uuid, sensor_uuid = uuid4(), uuid4()
+    connection = FakeTinkerforgeConnection()
+    device = BrickletTemperatureV2(12345, connection)
+    collector, events = await collect_presence_events()
+    with caplog.at_level("INFO"):
+        async with streamcontext(TinkerforgeSensor(device, host=host_uuid).stream_data()) as data:
+            reading = asyncio.ensure_future(anext(data))
+            await wait_for(lambda: len(events) == 1)
+            assert "No configuration for" in caplog.text
+            (found,) = events
+            assert (found.device_uuid, found.uid, found.configured, found.label, found.enabled) == (
+                unconfigured_device_uuid("tinkerforge", 12345),
+                12345,
+                False,
+                None,
+                False,
+            )
+            assert connection.names_of_requests() == []  # It is not configured
+
+            event_bus.publish("nodes/tinkerforge/12345/update", tinkerforge_config(12345, sensor_uuid))
+            await wait_for(lambda: "SET_TEMPERATURE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
+            connection.callback(device, CallbackID.TEMPERATURE, "h", 2400)
+            event = await asyncio.wait_for(reading, timeout=3)
+            assert event.sender == sensor_uuid
+    await asyncio.sleep(0)
+    collector.cancel()
+    # It moved to the id of its config
+    assert events[1] == DeviceLostEvent(host_uuid=host_uuid, device_uuid=found.device_uuid, removed=True)
+    assert (events[2].device_uuid, events[2].uid, events[2].configured) == (sensor_uuid, 12345, True)
 
 
 @pytest.mark.asyncio
@@ -491,13 +530,15 @@ def test_driver_name():
 async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     """
     A bricklet is announced as found by the id of its config, not by its uid, which can be changed. A bricklet
-    without a config is not announced. It is gone, when its config is removed or its sensor stops.
+    without a config is announced as not configured by the uuid derived from its uid. It moves between the two ids,
+    when it gets a config or its config is removed. It is offline, when its sensor stops.
     """
     host, first, second = uuid4(), uuid4(), uuid4()
+    unconfigured = unconfigured_device_uuid("tinkerforge", 12345)
     sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()), host=host)
     collector, events = await collect_presence_events()
     async with sensor:
-        sensor._announce(None)  # pylint: disable=protected-access  # No config: not announced
+        sensor._announce(None)  # pylint: disable=protected-access  # No config: announced as not configured
         sensor._announce({"uuid": first})  # pylint: disable=protected-access
         sensor._announce({"uuid": str(first)})  # pylint: disable=protected-access  # An update of the same config
         sensor._announce({"uuid": second})  # pylint: disable=protected-access  # Another config
@@ -508,23 +549,29 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     await asyncio.sleep(0)
     collector.cancel()
 
-    def found(device_uuid, event, label=None, enabled=True):
+    def found(device_uuid, event, label=None, enabled=True, configured=True):
         return DeviceFoundEvent(
             host_uuid=host,
             driver="Temperature Bricklet 2.0",  # The type of the bricklet, not the driver of its host
             device_uuid=device_uuid,
             label=label,
             enabled=enabled,
+            uid=12345,
+            configured=configured,
             timestamp=event.timestamp,
         )
 
     assert events == [
-        found(first, events[0]),
+        found(unconfigured, events[0], enabled=False, configured=False),
+        DeviceLostEvent(host_uuid=host, device_uuid=unconfigured, removed=True),  # It got a config
+        found(first, events[2]),
         DeviceLostEvent(host_uuid=host, device_uuid=first, removed=True),  # Replaced by another config
-        found(second, events[2]),
-        found(second, events[3], label="Lab", enabled=False),  # Announced again, the device is not lost
+        found(second, events[4]),
+        found(second, events[5], label="Lab", enabled=False),  # Announced again, the device is not lost
         DeviceLostEvent(host_uuid=host, device_uuid=second, removed=True),  # The config was removed
-        found(first, events[5]),
+        found(unconfigured, events[7], enabled=False, configured=False),
+        DeviceLostEvent(host_uuid=host, device_uuid=unconfigured, removed=True),
+        found(first, events[9]),
         DeviceLostEvent(host_uuid=host, device_uuid=first),  # The sensor stopped: offline, the config is kept
     ]
 

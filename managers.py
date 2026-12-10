@@ -508,16 +508,19 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>/online
 
     The host uuid is the id of the host config, the device uuid is the id of the sensor config of the device, because
-    its uid can be changed. A host is online while its transport is connected. The ``started`` of a host is the time,
-    when this node started to serve it. It does not change, when the host connects or disconnects. A device is online
-    while its host sees it. A device, that is lost ungracefully, e.g. after an error, is kept as offline. Its messages
-    are deleted by publishing empty retained messages, when it went away gracefully (see DeviceLostEvent), when its
-    sensor config is removed, when it is found by another host of this node, or when its host is released. The
-    messages of a host are deleted, when it is released, i.e. no longer served by this node. Every time the connection
-    to the broker is (re)established, all hosts and devices are published again. Changes made while the broker is
-    unreachable are published after reconnecting. All hosts and devices are also published again, when a client asks
-    for it via ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not deliver retained messages to
-    subscriptions with wildcards. These requests are answered at most once per `announce_interval`.
+    its uid can be changed. A Tinkerforge device without a config is published as well, by the uuid derived from its uid
+    (see device_presence.unconfigured_device_uuid()), with ``"configured": false``. The device info also carries the
+    ``uid`` of a Tinkerforge device or the serial number of a LabNode (null for generic sensors), so that a config can
+    be created for it. A host is online while its transport is connected. The ``started`` of a host is the time, when
+    this node started to serve it. It does not change, when the host connects or disconnects. A device is online while
+    its host sees it. A device, that is lost ungracefully, e.g. after an error, is kept as offline. Its messages are
+    deleted by publishing empty retained messages, when it went away gracefully (see DeviceLostEvent), when its sensor
+    config is removed, when it is found by another host of this node, or when its host is released. The messages of a
+    host are deleted, when it is released, i.e. no longer served by this node. Every time the connection to the broker
+    is (re)established, all hosts and devices are published again. Changes made while the broker is unreachable are
+    published after reconnecting. All hosts and devices are also published again, when a client asks for it via
+    ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with
+    wildcards. These requests are answered at most once per `announce_interval`.
 
     The info payloads carry ``node_started``, the ``started`` of the node status. A message is only current while the
     node is online and its ``node_started`` matches the ``started`` of the node info, so clients can ignore the
@@ -673,6 +676,8 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 "label": event.label,
                 "driver": event.driver,
                 "enabled": event.enabled,
+                "uid": event.uid,
+                "configured": event.configured,
                 "started": event.timestamp,
                 "node_started": self.__node_status.started,
             }
