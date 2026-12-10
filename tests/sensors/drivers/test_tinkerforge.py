@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import pytest
 from aiostream import pipe, stream, streamcontext
+from tinkerforge_async.bricklet_humidity_v2 import BrickletHumidityV2
+from tinkerforge_async.bricklet_humidity_v2 import CallbackID as HumidityCallbackID
 from tinkerforge_async.bricklet_io4_v2 import BrickletIO4V2
 from tinkerforge_async.bricklet_isolator import BrickletIsolator
 from tinkerforge_async.bricklet_ptc import BrickletPtc
@@ -192,9 +194,9 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
 @pytest.mark.asyncio
 async def test_a_reset_bricklet_is_configured_again(tinkerforge_database, monkeypatch, caplog):
     """
-    A bricklet, that was reset, lost its whole configuration, and it does not always announce itself with a CONNECTED
-    enumeration. The callback configuration is checked regularly. If it was lost, the bricklet is configured again,
-    including its on_connect functions, and its data is streamed again.
+    A bricklet, that was reset, lost its whole configuration, and it does not announce itself reliably with a
+    CONNECTED enumeration. A callback configuration is read back regularly. If it was lost, the bricklet is configured
+    again, including its on_connect functions, and its data is streamed again.
     """
     monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
@@ -234,6 +236,70 @@ async def test_a_reset_bricklet_is_configured_again(tinkerforge_database, monkey
     (record,) = [record for record in caplog.records if "lost its configuration" in record.getMessage()]
     assert record.levelname == "INFO"
     assert "its period is 0 s instead of 1 s" in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_bricklet_is_monitored_once_for_all_of_its_sensors(tinkerforge_database, monkeypatch):
+    """
+    A reset clears the whole bricklet, so the callback configuration of one sensor is read back, not those of all
+    sensors. When it is gone, all sensors are configured again.
+    """
+    monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
+    connection = FakeTinkerforgeConnection()
+    device = BrickletHumidityV2(12345, connection)
+    config = tinkerforge_config(12345, uuid4())
+    config["config"]["1"] = dict(config["config"]["0"], topic="sensors/humidity_temperature")
+    tinkerforge_database[12345] = config
+
+    async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
+        reading = asyncio.ensure_future(anext(data))
+        await wait_for(lambda: connection.names_of_requests().count("GET_HUMIDITY_CALLBACK_CONFIGURATION") > 3)
+        # Each configuration is read once after it was set. Only the first one is read again and again.
+        assert connection.names_of_requests().count("GET_TEMPERATURE_CALLBACK_CONFIGURATION") == 1
+        # The bricklet was reset. Both sensors report their default configuration: period 0, no thresholds.
+        for name, form in (("HUMIDITY", "I ! c H H"), ("TEMPERATURE", "I ! c h h")):
+            connection.callback_configurations[f"{name}_CALLBACK_CONFIGURATION"] = pack_payload(
+                (0, False, b"x", 0, 0), form
+            )
+        await wait_for(lambda: connection.names_of_requests().count("SET_TEMPERATURE_CALLBACK_CONFIGURATION") == 2)
+        assert connection.names_of_requests().count("SET_HUMIDITY_CALLBACK_CONFIGURATION") == 2
+        connection.callback(device, HumidityCallbackID.TEMPERATURE, "h", 2315)
+        event = await asyncio.wait_for(reading, timeout=3)
+        assert (event.sid, event.topic) == (1, "sensors/humidity_temperature")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_connect", [True, False])
+async def test_a_bricklet_without_sensors_is_not_monitored(tinkerforge_database, monkeypatch, caplog, on_connect):
+    """
+    A bricklet without a sensor, that sends data, has no callback configuration to read back, so a reset cannot be
+    detected. This is reported, if the bricklet has on_connect functions, which a reset would undo.
+    """
+    monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
+    connection = FakeTinkerforgeConnection()
+    device = BrickletTemperatureV2(12345, connection)
+    config = tinkerforge_config(
+        12345,
+        uuid4(),
+        on_connect=(
+            [{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}] if on_connect else []
+        ),
+    )
+    config["config"] = {}
+    tinkerforge_database[12345] = config
+
+    with caplog.at_level("INFO"):
+        async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
+            reading = asyncio.ensure_future(anext(data))
+            await wait_for(lambda: any("Got new configuration" in record.getMessage() for record in caplog.records))
+            await asyncio.sleep(0.1)
+            assert not reading.done()
+            reading.cancel()
+
+    assert connection.names_of_requests() == (["SET_HEATER_CONFIGURATION"] if on_connect else [])
+    records = [record for record in caplog.records if "A reset of the device cannot be detected" in record.getMessage()]
+    assert len(records) == (1 if on_connect else 0)
+    assert all(record.levelname == "INFO" for record in records)
 
 
 def edge_count_config(uid: int) -> dict:

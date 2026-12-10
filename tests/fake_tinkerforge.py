@@ -21,7 +21,8 @@ class FakeTinkerforgeConnection:
         self.callback_configurations: dict[str, bytes] = {}
         # The names of the functions, that the device rejects, like a bricklet in bootloader mode
         self.unsupported: set[str] = set()
-        self.__callbacks: asyncio.Queue[tuple[HeaderPayload, bytes]] = asyncio.Queue()
+        self.__readers: set[asyncio.Queue[tuple[HeaderPayload, bytes]]] = set()
+        self.__pending: list[tuple[HeaderPayload, bytes]] = []
 
     async def send_request(
         self, device: Any, function_id: Any, data: bytes = b"", *, response_expected: bool = False
@@ -45,13 +46,28 @@ class FakeTinkerforgeConnection:
     def callback(self, device: Any, callback_id: Any, form: str, *values: Any) -> None:
         """Deliver a callback packet of `device` with the values packed in the Tinkerforge format `form`."""
         header = HeaderPayload(device.uid, None, False, callback_id.value, Flags.OK)
-        self.__callbacks.put_nowait((header, pack_payload(values, form)))
+        packet = (header, pack_payload(values, form))
+        if not self.__readers:
+            self.__pending.append(packet)
+        for reader in self.__readers:
+            reader.put_nowait(packet)
 
     async def read_events(self, uid: int):
-        """Deliver the callbacks, then wait for more."""
+        """
+        Deliver the callbacks, then wait for more. Each reader receives all callbacks, like those of the connection.
+        The callbacks registered while there was no reader are delivered to the first one.
+        """
         del uid  # all callbacks of the fake belong to the device under test
-        while True:
-            yield await self.__callbacks.get()
+        reader: asyncio.Queue[tuple[HeaderPayload, bytes]] = asyncio.Queue()
+        for packet in self.__pending:
+            reader.put_nowait(packet)
+        self.__pending.clear()
+        self.__readers.add(reader)
+        try:
+            while True:
+                yield await reader.get()
+        finally:
+            self.__readers.discard(reader)
 
     def names_of_requests(self) -> list[str]:
         """The names of the functions called, in order."""

@@ -256,14 +256,17 @@ class TinkerforgeTransport(IPConnectionAsync):
         """
         Enumerate the devices of the host again and again. The host must be connected.
 
-        A bricklet, that has started, announces itself only once (CONNECTED), and not reliably: A bricklet on a running
-        brick injects the request for it into its own receive buffer one second after it started, which may collide
-        with a request sent to it in the meantime, e.g. by its sensor. A bricklet, that was reset or flashed, may
-        therefore come back without a word. The same is true for a bricklet, that was not ready when the devices were
-        enumerated after the connection was established. Asking regularly finds them: The answer (AVAILABLE) of a
-        device, that is not known yet, creates its sensor, and the answer of a known device tells its sensor, that the
-        device is there, see notify_device(). A sensor, that was stopped because the device rejected a function, e.g.
-        in bootloader mode, then tries again. For a sensor, that is running, the answer is a no-op.
+        A bricklet, that has started, announces itself (CONNECTED), but not reliably: A bricklet on a running brick
+        injects the request for it into its own receive buffer one second after it started, which may collide with a
+        request sent to it in the meantime, e.g. by its sensor. The announcement is then not received by anyone. A
+        bricklet, that was not ready when the devices were enumerated after the connection was established, or that
+        was in bootloader mode, may therefore come back without a word. Asking regularly finds them: The answer
+        (AVAILABLE) of a device, that is not known yet, creates its sensor, and the answer of a known device tells its
+        sensor, that the device is there, see notify_device(). A sensor, that was stopped because the device rejected
+        a function, e.g. in bootloader mode, then tries again. For a sensor, that is running, the answer is a no-op.
+
+        This does not find a bricklet, that was reset, because its answer is the same before and after a reset. The
+        sensor of the device checks that on its own, see TinkerforgeSensor._monitor_device().
 
         Parameters
         ----------

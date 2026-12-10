@@ -388,7 +388,8 @@ class TinkerforgeSensor:
         sid: int, callback_config: CallbackConfiguration, current_config: CallbackConfiguration
     ) -> None:
         """
-        Compare the callback configuration of the sensor `sid` with the one, that was set.
+        Compare the callback configuration of the sensor `sid` with the one, that was set. A device, that was reset,
+        has lost all of its settings, so a callback configuration, that is gone, stands for the whole device.
 
         Parameters
         ----------
@@ -410,15 +411,29 @@ class TinkerforgeSensor:
                 f"instead of {callback_config.period} s."
             )
 
-    def _read_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        self, source_uuid: UUID, sid: int, unit: str, topic: str, callback_config: CallbackConfiguration
-    ) -> Stream[DataEvent]:
-        # Check regularly, whether the device still has its callback configuration. A device, that was reset, e.g. by
-        # the user or after its firmware was updated, lost its whole configuration and stopped sending data. It does
-        # not always announce itself with a CONNECTED enumeration, so its sensor would otherwise never learn about it.
-        # The monitor never produces a value. It fails with a DeviceResetError, if the configuration has changed.
+    def _monitor_device(self, sid: int, callback_config: CallbackConfiguration) -> Stream[Never]:
+        """
+        Check regularly, whether the device was reset, e.g. by the user or after its firmware was updated. A device,
+        that was reset, lost all of its settings and stopped sending data. There is no other way to learn about it:
+        The device does not announce itself reliably with a CONNECTED enumeration, while requests are sent to it, and
+        its answer to an enumeration request (AVAILABLE) is the same before and after a reset. So one of the settings
+        written to the device is read back instead, the callback configuration of one of its sensors. There is one
+        monitor per device, not one per sensor, because a reset always affects the whole device.
+
+        Parameters
+        ----------
+        sid: int
+            The secondary id of the sensor, whose callback configuration is read
+        callback_config: AdvancedCallbackConfiguration or SimpleCallbackConfiguration
+            The callback configuration as it was read from the device after it was configured
+
+        Returns
+        -------
+        Stream
+            A stream, that never produces a value. It fails with a DeviceResetError, if the device was reset.
+        """
         # The type hints of filter() cannot express that dropping all items results in an empty stream
-        monitor_stream = cast(
+        return cast(
             Stream[Never],
             stream.repeat(self.device, interval=MONITOR_INTERVAL)  # TODO: make interval configurable
             # repeat() does not wait for the first item. Skip it, so a device, that never keeps its configuration, is
@@ -429,14 +444,9 @@ class TinkerforgeSensor:
             | pipe.filter(lambda _: False),
         )
 
-        return stream.merge(
-            monitor_stream,
-            stream.iterate(self.device.read_events(sids=(sid,)))
-            | pipe.map(
-                lambda item: DataEvent(
-                    sender=source_uuid, topic=topic, value=item.payload, sid=item.sid, unit=str(unit)
-                )
-            ),
+    def _read_sensor(self, source_uuid: UUID, sid: int, unit: str, topic: str) -> Stream[DataEvent]:
+        return stream.iterate(self.device.read_events(sids=(sid,))) | pipe.map(
+            lambda item: DataEvent(sender=source_uuid, topic=topic, value=item.payload, sid=item.sid, unit=str(unit))
         )
 
     @staticmethod
@@ -575,8 +585,8 @@ class TinkerforgeSensor:
         """
         Stream the data of the device and configure it again, when it lost its configuration.
 
-        A device, that was reset, is found by the monitor of its callback configuration, see
-        `_read_sensor()`. It is configured again at once, including its `on_connect` functions.
+        A device, that was reset, is found by its monitor, see `_monitor_device()`. It is configured again at once,
+        including its `on_connect` functions.
 
         A device, that rejects a function as not supported, only stops this sensor, not the connection to the host and
         the other devices of the host. A bricklet in bootloader mode, e.g. while it is flashed, rejects all functions
@@ -585,8 +595,8 @@ class TinkerforgeSensor:
         in bootloader mode, rejects the configuration again, which is only logged once. The device stays announced as
         found, because it is still connected. A new config is applied as well.
 
-        A CONNECTED enumeration, which a device may send when it has started, replaces the sensor, so it is configured
-        again as well.
+        A CONNECTED enumeration replaces the sensor, so it is configured again as well. A device sends it, when it has
+        started, but it is not received reliably, while requests are sent to the device.
 
         Parameters
         ----------
@@ -628,14 +638,67 @@ class TinkerforgeSensor:
                     if host == self.__host:
                         break
 
-    def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
-        """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""
-        return (
+    async def _configure_sensors(self, config: dict[str, Any]) -> list[tuple[int, str, str, CallbackConfiguration]]:
+        """
+        Configure the callbacks of all sensors of the bricklet.
+
+        Parameters
+        ----------
+        config: dict
+            The config of the device. Its key 'config' holds the configs of the sensors by their sid.
+
+        Returns
+        -------
+        list of tuple of int, str, str, AdvancedCallbackConfiguration or SimpleCallbackConfiguration
+            The sid, the unit, the topic and the callback configuration of each sensor, that sends data. A sensor,
+            that could not be configured, is left out.
+        """
+        return await stream.list(
             stream.iterate(config["config"].items())
             # The type hints of starmap() only accept variadic callables of the form f(arg, *args), not functions with
             # a fixed number of parameters.
             | pipe.starmap(self._parse_callback_configuration)  # type: ignore[arg-type]
             | pipe.starmap(self._set_callback_configuration)  # type: ignore[arg-type]
             | pipe.flatten()
-            | pipe.flatmap(lambda args: self._read_sensor(config["uuid"], *args))
         )
+
+    def _read_sensors(
+        self, config: dict[str, Any], sensors: list[tuple[int, str, str, CallbackConfiguration]]
+    ) -> Stream[DataEvent]:
+        """
+        Stream the data of all sensors of the bricklet in parallel and watch the device for a reset.
+
+        Parameters
+        ----------
+        config: dict
+            The config of the device
+        sensors: list of tuple of int, str, str, AdvancedCallbackConfiguration or SimpleCallbackConfiguration
+            The sid, the unit, the topic and the callback configuration of each sensor, that sends data
+
+        Returns
+        -------
+        Stream of DataEvent
+            The data of the sensors. It fails with a DeviceResetError, if the device was reset.
+        """
+        if not sensors:
+            if config["on_connect"]:
+                # There is nothing, that can be read back from the device, because the on_connect functions only set
+                # values.
+                self._logger.info(
+                    "%s has no sensor, that sends data. A reset of the device cannot be detected, so its on_connect"
+                    " functions are not called again after a reset.",
+                    self.device,
+                )
+            return stream.empty()
+        # Any of the sensors will do, because a reset clears all callback configurations.
+        monitored_sid, _, _, callback_config = sensors[0]
+        return stream.merge(
+            self._monitor_device(monitored_sid, callback_config),
+            *(self._read_sensor(config["uuid"], sid, unit, topic) for sid, unit, topic, _ in sensors),
+        )
+
+    def _stream_sensors(self, config: dict[str, Any]) -> Stream[DataEvent]:
+        """Configure the callbacks of all sensors of the bricklet and stream their data in parallel."""
+        sensors: Stream[list[tuple[int, str, str, CallbackConfiguration]]]
+        sensors = stream.call(self._configure_sensors, config)
+        return sensors | pipe.switchmap(partial(self._read_sensors, config))
