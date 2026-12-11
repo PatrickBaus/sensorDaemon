@@ -119,9 +119,9 @@ labnode-async==1.2.0 \
     --hash=sha256:071c99f07380bc5a07e9baa65a6a9d5de6a0cf8cfa736f57f88574b67949f5f1 \
     --hash=sha256:a5c214ea99deb931aae4b15d090a347ca28fa74aa64a4d847f0d6613f4a45a5c
     # via kraken (pyproject.toml)
-lazy-model==0.2.0 \
-    --hash=sha256:57c0e91e171530c4fca7aebc3ac05a163a85cddd941bf7527cc46c0ddafca47c \
-    --hash=sha256:5a3241775c253e36d9069d236be8378288a93d4fc53805211fd152e04cc9c342
+lazy-model==0.4.0 \
+    --hash=sha256:95ea59551c1ac557a2c299f75803c56cc973923ef78c67ea4839a238142f7927 \
+    --hash=sha256:a851d85d0b518b0b9c8e626bbee0feb0494c0e0cb5636550637f032dbbf9c55f
     # via beanie
 motor==3.7.1 \
     --hash=sha256:27b4d46625c87928f331a6ca9d7c51c2f518ba0e270939d395bc1ddc89d64526 \
