@@ -405,8 +405,6 @@ async def catch(
             async with on_exc(exc).stream() as streamer:
                 async for item in streamer:
                     yield item
-        else:
-            return
 
 
 def create_device_function(device: Any, func_call: FunctionCallConfig) -> tuple[partial, float]:
