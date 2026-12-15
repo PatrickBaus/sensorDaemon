@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime
 
 import kraken_config_models
+import pymongo
 import pytest
 import pytest_asyncio
 from beanie import Document, PydanticObjectId, init_beanie
@@ -98,8 +99,31 @@ async def test_the_collections_are_those_of_the_collection_metadata(beanie_datab
     """Beanie creates the collections and the unique indexes, that the shared collection metadata describes."""
     assert document.get_collection_name() == collection.name
     indexes = await beanie_database[collection.name].index_information()
-    unique_indexes = [tuple(field for field, _ in index["key"]) for index in indexes.values() if index.get("unique")]
-    assert unique_indexes == ([collection.unique_fields] if collection.unique_fields else [])
+    unique_indexes = [
+        (tuple(field for field, _ in index["key"]), index.get("partialFilterExpression"))
+        for index in indexes.values()
+        if index.get("unique")
+    ]
+    assert unique_indexes == [(collection.unique_fields, collection.unique_filter)]
+
+
+@pytest.mark.asyncio
+async def test_only_one_enabled_host_may_use_a_hostname_and_port():
+    """A hostname may move to another device, so a disabled host may keep it. Two enabled hosts may not share it."""
+    host = {
+        "hostname": "192.0.2.1",
+        "port": 1234,
+        "pad": None,
+        "driver": "generic_ethernet2",
+        "reconnect_interval": 1,
+        "label": "Host",
+    }
+    await SensorHostModel(**host, enabled=True).insert()
+    await SensorHostModel(**host, enabled=False).insert()
+    await SensorHostModel(**host, enabled=False).insert()
+    await SensorHostModel(**{**host, "port": 1235}, enabled=True).insert()
+    with pytest.raises(pymongo.errors.DuplicateKeyError):
+        await SensorHostModel(**host, enabled=True).insert()
 
 
 @pytest.mark.parametrize(

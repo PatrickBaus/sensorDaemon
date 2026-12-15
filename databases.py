@@ -10,6 +10,7 @@ from types import TracebackType
 from typing import Any, AsyncGenerator, NotRequired, Self, TypedDict, Unpack
 from uuid import UUID
 
+import kraken_config_models as config_models
 import motor.motor_asyncio
 import pymongo  # to access the error classes
 from beanie import Document, init_beanie
@@ -25,6 +26,14 @@ from database.models import (
     SensorHostModel,
     TinkerforgeSensorModel,
 )
+
+DOCUMENT_MODELS: list[type[Document]] = [
+    BaseDocument,
+    SensorHostModel,
+    TinkerforgeSensorModel,
+    LabnodeSensorModel,
+    GenericSensorModel,
+]
 
 
 class DatabaseParams(TypedDict):
@@ -81,16 +90,7 @@ class MongoDb:
 
             database = self.__client.sensor_config
             try:
-                await init_beanie(
-                    database=database,
-                    document_models=[
-                        BaseDocument,
-                        SensorHostModel,
-                        TinkerforgeSensorModel,
-                        LabnodeSensorModel,
-                        GenericSensorModel,
-                    ],
-                )
+                await self.__init_database(database)
                 self.__logger.info(
                     "Worker (MongoDB): Successfully connected to database (%s).",
                     self.hostname,
@@ -109,6 +109,46 @@ class MongoDb:
             finally:
                 connection_attempt += 1
             break
+
+    async def __init_database(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
+        """
+        Initialise beanie and create the indexes. If existing documents violate a unique index, the daemon logs them and
+        runs without creating the indexes, until the duplicates are fixed.
+        """
+        try:
+            await init_beanie(database=database, document_models=DOCUMENT_MODELS)
+        except pymongo.errors.DuplicateKeyError:
+            await self.__log_duplicates(database)
+            await init_beanie(database=database, document_models=DOCUMENT_MODELS, skip_indexes=True)
+
+    async def __log_duplicates(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
+        """Log the documents, that prevent the unique indexes from being created."""
+        for collection in config_models.COLLECTIONS:
+            duplicates = (
+                await database[collection.name]
+                .aggregate(
+                    [
+                        {"$match": collection.unique_filter or {}},
+                        {
+                            "$group": {
+                                "_id": {field: f"${field}" for field in collection.unique_fields},
+                                "labels": {"$push": "$label"},
+                                "count": {"$sum": 1},
+                            }
+                        },
+                        {"$match": {"count": {"$gt": 1}}},
+                    ]
+                )
+                .to_list(None)
+            )
+            for duplicate in duplicates:
+                self.__logger.error(
+                    "Worker (MongoDB): Cannot create the unique index of the %s collection. The configs %s share %s."
+                    " Running without the indexes until the duplicates are fixed.",
+                    collection.name,
+                    ", ".join(repr(label) for label in duplicate["labels"]),
+                    ", ".join(f"{field}={value!r}" for field, value in duplicate["_id"].items()),
+                )
 
 
 class Context:  # pylint: disable=too-few-public-methods

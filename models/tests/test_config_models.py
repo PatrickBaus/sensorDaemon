@@ -183,11 +183,14 @@ def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
 
 def test_the_collections_of_the_configuration_database():
     """The collection names and unique indexes are those the daemon creates."""
-    assert {collection.name: (collection.model, collection.unique_fields) for collection in COLLECTIONS} == {
-        "SensorHost": (SensorHostModel, ()),
-        "TinkerforgeSensor": (TinkerforgeSensorModel, ("uid",)),
-        "LabnodeSensor": (LabnodeSensorModel, ("uid",)),
-        "GenericSensor": (GenericSensorModel, ("host",)),
+    assert {
+        collection.name: (collection.model, collection.unique_fields, collection.unique_filter)
+        for collection in COLLECTIONS
+    } == {
+        "SensorHost": (SensorHostModel, ("hostname", "port"), {"enabled": True}),
+        "TinkerforgeSensor": (TinkerforgeSensorModel, ("uid",), None),
+        "LabnodeSensor": (LabnodeSensorModel, ("uid",), None),
+        "GenericSensor": (GenericSensorModel, ("host",), None),
     }
     for collection in COLLECTIONS:
-        assert set(collection.unique_fields) <= set(collection.model.model_fields)
+        assert set(collection.unique_fields) | set(collection.unique_filter or {}) <= set(collection.model.model_fields)
