@@ -313,6 +313,13 @@ same models as the daemon. Install it alone from a release tag of this repositor
 python3 -m pip install "kraken-config-models @ git+https://github.com/PatrickBaus/sensorDaemon@<tag>#subdirectory=models"
 ```
 
+Without git, or to pin the package with a hash (`--require-hashes`), install it from the release tarball instead. The
+tarball has the version of its tag, see `.git_archival.txt`:
+
+```bash
+python3 -m pip install "kraken-config-models @ https://github.com/PatrickBaus/sensorDaemon/archive/refs/tags/<tag>.tar.gz#subdirectory=models"
+```
+
 ```python
 from kraken_config_models import COLLECTIONS
 
