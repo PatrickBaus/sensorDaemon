@@ -4,9 +4,9 @@
 
 | Name      |    Stmts |     Miss |   Branch |   BrPart |    Cover |   Missing |
 |---------- | -------: | -------: | -------: | -------: | -------: | --------: |
-| **TOTAL** | **2650** |    **0** |  **532** |    **0** | **100%** |           |
+| **TOTAL** | **2683** |    **0** |  **534** |    **0** | **100%** |           |
 
-35 files skipped due to complete coverage.
+38 files skipped due to complete coverage.
 
 
 ## Setup coverage badge
