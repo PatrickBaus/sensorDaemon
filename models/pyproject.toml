@@ -1,6 +1,8 @@
 # The models of the configuration database as a separate distribution, that only needs pydantic. Other programs, e.g. a
 # web interface, install it without the daemon:
 #   pip install "kraken-config-models @ git+https://github.com/PatrickBaus/sensorDaemon@<tag>#subdirectory=models"
+# or from the release tarball, that gets its version from ../.git_archival.txt:
+#   pip install "kraken-config-models @ https://github.com/PatrickBaus/sensorDaemon/archive/refs/tags/<tag>.tar.gz#subdirectory=models"
 # The daemon installs it from this directory, see the README.
 [project]
 name = "kraken-config-models"

@@ -1,0 +1,2 @@
+# Fill in the version of git archives (e.g. the release tarballs of GitHub), see .git_archival.txt
+.git_archival.txt  export-subst
