@@ -100,9 +100,9 @@ def test_the_enumeration_interval_of_a_host_must_be_positive(interval):
 
 @pytest.mark.parametrize("model", [TinkerforgeSensorConfigModel, LabnodeSensorConfigModel])
 def test_a_channel_needs_a_topic_but_may_have_no_unit(model):
-    """An empty topic cannot be published to. An empty unit is valid, e.g. for a dimensionless PID output."""
-    config = model(interval=1, topic="sensors/test", unit="", timeout=None)
-    assert config.unit == ""
+    """An empty topic cannot be published to. The unit is optional, e.g. for a dimensionless PID output."""
+    assert model(interval=1, topic="sensors/test", unit="", timeout=None).unit == ""
+    assert model(interval=1, topic="sensors/test", timeout=None).unit == ""
     with pytest.raises(ValidationError, match="topic"):
         model(interval=1, topic="", unit="K", timeout=None)
 
@@ -117,9 +117,8 @@ def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
         "on_read": {"function": "read", "timeout": None},
         "on_after_read": [],
         "topic": "sensors/test",
-        "unit": "",
     }
-    GenericSensorModel.model_validate(fields)
+    assert GenericSensorModel.model_validate(fields).unit == ""
     for field, value in (("driver", ""), ("on_read", {"function": "", "timeout": None}), ("topic", "")):
         with pytest.raises(ValidationError, match=field):
             GenericSensorModel.model_validate({**fields, field: value})

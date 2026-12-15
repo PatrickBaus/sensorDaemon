@@ -125,7 +125,7 @@ class TinkerforgeSensorConfigModel(BaseModel):
     trigger_only_on_change: bool | None = True
     description: str | None = ""
     topic: str = Field(min_length=1)
-    unit: PydanticObjectId | str
+    unit: PydanticObjectId | str = ""  # Empty, e.g. for a dimensionless PID output
 
 
 class TinkerforgeSensorModel(DeviceDocument):  # pylint: disable=too-many-ancestors
@@ -161,7 +161,7 @@ class LabnodeSensorConfigModel(BaseModel):
     interval: int = Field(ge=0, le=2**32 - 1)
     description: str | None = ""
     topic: str = Field(min_length=1)
-    unit: PydanticObjectId | str
+    unit: PydanticObjectId | str = ""  # Empty, e.g. for a dimensionless PID output
     timeout: float | None = Field(ge=0)
 
 
@@ -197,7 +197,7 @@ class GenericSensorModel(DeviceDocument):  # pylint: disable=too-many-ancestors
     on_after_read: list[FunctionCall] | list[None]
     on_disconnect: list[FunctionCall] | list[None] = []
     topic: str = Field(min_length=1)
-    unit: str
+    unit: str = ""
 
     class Settings:  # pylint: disable=too-few-public-methods
         """Sets the index used. Also defines the database 'table' name."""
