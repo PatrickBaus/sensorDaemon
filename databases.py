@@ -112,14 +112,47 @@ class MongoDb:
 
     async def __init_database(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
         """
-        Initialise beanie and create the indexes. If existing documents violate a unique index, the daemon logs them and
-        runs without creating the indexes, until the duplicates are fixed.
+        Initialise beanie and create the indexes. If the indexes cannot be created, e.g. because existing documents
+        violate a unique index, the daemon logs the reason and runs without creating the indexes, until it is fixed.
+        The configs are served either way.
         """
         try:
+            await self.__drop_outdated_unique_indexes(database)
             await init_beanie(database=database, document_models=DOCUMENT_MODELS)
+            return
         except pymongo.errors.DuplicateKeyError:
             await self.__log_duplicates(database)
-            await init_beanie(database=database, document_models=DOCUMENT_MODELS, skip_indexes=True)
+        except pymongo.errors.OperationFailure as exc:
+            self.__logger.error(
+                "Worker (MongoDB): Cannot create the indexes of the config database: %s Running without the indexes.",
+                exc.details.get("errmsg", exc) if exc.details else exc,
+            )
+        await init_beanie(database=database, document_models=DOCUMENT_MODELS, skip_indexes=True)
+
+    async def __drop_outdated_unique_indexes(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
+        """
+        Drop the indexes on the unique fields of a collection, that differ from the unique index of the collection
+        metadata, so that beanie can create it. MongoDB does not replace an index with the same (generated) name, e.g.
+        the unique index on (hostname, port) of all hosts, that older versions created, by the one of the enabled hosts.
+        Other indexes are kept.
+        """
+        for collection in config_models.COLLECTIONS:
+            indexes = await database[collection.name].index_information()
+            for name, index in indexes.items():
+                if tuple(field for field, _ in index["key"]) != collection.unique_fields:
+                    continue
+                if (index.get("unique", False), index.get("partialFilterExpression")) == (
+                    True,
+                    collection.unique_filter,
+                ):
+                    continue
+                self.__logger.warning(
+                    "Worker (MongoDB): Replacing the index %s of the %s collection by the unique index%s.",
+                    name,
+                    collection.name,
+                    f" of the documents matching {collection.unique_filter}" if collection.unique_filter else "",
+                )
+                await database[collection.name].drop_index(name)
 
     async def __log_duplicates(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
         """Log the documents, that prevent the unique indexes from being created."""
