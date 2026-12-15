@@ -52,6 +52,17 @@ class LabnodeSensor:
         return self._device.device_name()
 
     @property
+    def device_identifier(self) -> int:
+        """
+        Returns
+        -------
+        int
+            The device identifier of the LabNode in labnode-async, published as `device_type` in its device info, e.g.
+            0 for a PID Controller
+        """
+        return int(self._device.device_identifier())
+
+    @property
     def uuid(self) -> UUID:
         """
         Returns

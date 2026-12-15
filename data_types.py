@@ -91,6 +91,10 @@ class DeviceFoundEvent:  # pylint: disable=too-many-instance-attributes
     # The uid of a Tinkerforge device, which its sensor config refers to, or the serial number of a LabNode. None for
     # generic sensors.
     uid: int | None = None
+    # The numeric type of the device: the device identifier of a Tinkerforge device in tinkerforge-async, e.g. 2113 for
+    # a Temperature Bricklet 2.0, or of a LabNode in labnode-async, e.g. 0 for a PID Controller. None for generic
+    # sensors. Unlike the human-readable driver, it is stable.
+    device_type: int | None = None
     configured: bool = True  # False if the device has no sensor config
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
 

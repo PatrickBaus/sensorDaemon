@@ -192,17 +192,19 @@ def test_the_topics_and_payloads(broker_params):
         ("driver", "Temperature Bricklet 2.0"),  # The type of the device
         ("enabled", True),
         ("uid", None),
+        ("device_type", None),  # A generic sensor has no numeric type
         ("configured", True),
         ("started", event.timestamp),
         ("node_started", status.started),
     ]
     # A Tinkerforge device without a config
-    event = found(label=None, enabled=False, uid=12345, configured=False)
+    event = found(label=None, enabled=False, uid=12345, device_type=2113, configured=False)
     assert json.loads(manager.device_info(event)) | {"started": 0, "node_started": 0} == {
         "label": None,
         "driver": "Temperature Bricklet 2.0",
         "enabled": False,
         "uid": 12345,
+        "device_type": 2113,
         "configured": False,
         "started": 0,
         "node_started": 0,

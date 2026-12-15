@@ -214,6 +214,17 @@ class TinkerforgeSensor:
         """
         return self.__device.DEVICE_DISPLAY_NAME
 
+    @property
+    def device_identifier(self) -> int:
+        """
+        Returns
+        -------
+        int
+            The device identifier of the brick or bricklet in tinkerforge-async, published as `device_type` in its
+            device info, e.g. 2113 for a Temperature Bricklet 2.0
+        """
+        return int(self.__device.DEVICE_IDENTIFIER.value)
+
     def __init__(self, device: Device, host: UUID | None = None, host_label: str = "") -> None:
         self.__device = device
         self.__host = host
@@ -228,6 +239,7 @@ class TinkerforgeSensor:
                 driver=self.device_type,
                 uid=device.uid,
                 unconfigured_uuid=unconfigured_device_uuid("tinkerforge", device.uid),
+                device_type=self.device_identifier,
             )
         )
         self._logger = logging.getLogger(__name__)

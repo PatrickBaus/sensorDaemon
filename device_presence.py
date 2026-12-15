@@ -58,17 +58,29 @@ class DevicePresence:  # pylint: disable=too-many-instance-attributes
         generic SCPI device, e.g. "HEWLETT-PACKARD,34401A,0,11-5-2", once it was read, see `driver`.
     uid: int or None, default=None
         The uid of a Tinkerforge device, published as `uid` in the device info, so that a config can be created for it
+    device_type: int or None, default=None
+        The numeric type of the device, published as `device_type` in the device info: the device identifier of a
+        Tinkerforge device (e.g. 2113 for a Temperature Bricklet 2.0) or of a LabNode (e.g. 0 for a PID Controller), as
+        defined by tinkerforge-async and labnode-async. Unlike the display name in `driver`, it is stable, so clients
+        can look up the device in these libraries. None for generic sensors.
     unconfigured_uuid: UUID or None, default=None
         The uuid, by which the device is announced while it has no config, see unconfigured_device_uuid(). None, if a
         device without a config is not announced.
     """
 
-    def __init__(
-        self, host_uuid: UUID, driver: str, uid: int | None = None, unconfigured_uuid: UUID | None = None
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        host_uuid: UUID,
+        driver: str,
+        uid: int | None = None,
+        unconfigured_uuid: UUID | None = None,
+        *,
+        device_type: int | None = None,
     ) -> None:
         self.__host_uuid = host_uuid
         self.__driver = driver
         self.__uid = uid
+        self.__device_type = device_type
         self.__unconfigured_uuid = unconfigured_uuid
         self.__device_uuid: UUID | None = None
         self.__label: str | None = None
@@ -114,6 +126,7 @@ class DevicePresence:  # pylint: disable=too-many-instance-attributes
                     label=self.__label,
                     enabled=self.__enabled,
                     uid=self.__uid,
+                    device_type=self.__device_type,
                     configured=self.__configured,
                 ),
             )
