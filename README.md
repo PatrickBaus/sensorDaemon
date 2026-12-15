@@ -303,6 +303,33 @@ python -m pip install --group lock
 scripts/update-requirements.sh
 ```
 
+## Models of the configuration database
+The models of the configuration database (the hosts and the sensors) are a small package of their own in
+[`models/`](models), `kraken-config-models`. It only depends on [pydantic](https://docs.pydantic.dev/), not on beanie,
+motor or pymongo, so other programs, e.g. a web interface that edits the configs, can validate the documents with the
+same models as the daemon. Install it alone from a release tag of this repository, that contains `models/`:
+
+```bash
+python3 -m pip install "kraken-config-models @ git+https://github.com/PatrickBaus/sensorDaemon@<tag>#subdirectory=models"
+```
+
+```python
+from kraken_config_models import COLLECTIONS
+
+for collection in COLLECTIONS:
+    print(collection.name, collection.model.__name__, collection.unique_fields)
+```
+
+`COLLECTIONS` lists the MongoDB collections, the model of their documents and the fields of their unique index. The
+package has the version of the daemon release it was taken from. The daemon uses it as the base of its beanie documents
+in `database/models.py`. The Docker image installs it, when running Kraken from a git checkout, install it next to the
+other dependencies:
+
+```bash
+python3 -m pip install --require-hashes -r requirements.txt
+python3 -m pip install --no-deps --editable ./models
+```
+
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.
 
