@@ -17,7 +17,7 @@ class FunctionCall(BaseModel):
     """
 
     # pylint: disable=too-few-public-methods
-    function: str
+    function: str = Field(min_length=1)
     args: list | None = []
     kwargs: dict | None = {}
     timeout: float | None = Field(ge=0)
@@ -45,7 +45,7 @@ class HostBaseModel(BaseModel):
     port: int = Field(ge=1, le=65535)
     pad: int | None = Field(ge=0, le=30)
     sad: int | None = None  # Validator below
-    driver: str
+    driver: str = Field(min_length=1)
     node_id: UUID | None = UUID("{00000000-0000-0000-0000-000000000000}")
     reconnect_interval: float | None = Field(ge=0)
     # Only used by Tinkerforge hosts: the time in seconds between two enumerations of the devices of the host. It is
@@ -124,7 +124,7 @@ class TinkerforgeSensorConfigModel(BaseModel):
     interval: float = Field(ge=0, le=(2**32 - 1) / 1000)
     trigger_only_on_change: bool | None = True
     description: str | None = ""
-    topic: str
+    topic: str = Field(min_length=1)
     unit: PydanticObjectId | str
 
 
@@ -160,7 +160,7 @@ class LabnodeSensorConfigModel(BaseModel):
     # pylint: disable=too-few-public-methods
     interval: int = Field(ge=0, le=2**32 - 1)
     description: str | None = ""
-    topic: str
+    topic: str = Field(min_length=1)
     unit: PydanticObjectId | str
     timeout: float | None = Field(ge=0)
 
@@ -190,13 +190,13 @@ class GenericSensorModel(DeviceDocument):  # pylint: disable=too-many-ancestors
     """Generic driver config. Used by the GPIB/SCPI devices."""
 
     host: UUID
-    driver: str
+    driver: str = Field(min_length=1)
     interval: float = Field(ge=0)
     on_connect: list[FunctionCall] | list[None] = []
     on_read: FunctionCall
     on_after_read: list[FunctionCall] | list[None]
     on_disconnect: list[FunctionCall] | list[None] = []
-    topic: str
+    topic: str = Field(min_length=1)
     unit: str
 
     class Settings:  # pylint: disable=too-few-public-methods

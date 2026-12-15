@@ -7,7 +7,14 @@ from unittest.mock import Mock
 import pytest
 from pydantic import ValidationError
 
-from database.models import FunctionCall, HostBaseModel, TimeStampedDocument, TinkerforgeSensorConfigModel
+from database.models import (
+    FunctionCall,
+    GenericSensorModel,
+    HostBaseModel,
+    LabnodeSensorConfigModel,
+    TimeStampedDocument,
+    TinkerforgeSensorConfigModel,
+)
 
 
 def test_timestamps_are_set_when_a_document_is_created():
@@ -89,3 +96,36 @@ def test_the_enumeration_interval_of_a_host_must_be_positive(interval):
             reconnect_interval=1,
             enumeration_interval=interval,
         )
+
+
+@pytest.mark.parametrize("model", [TinkerforgeSensorConfigModel, LabnodeSensorConfigModel])
+def test_a_channel_needs_a_topic_but_may_have_no_unit(model):
+    """An empty topic cannot be published to. An empty unit is valid, e.g. for a dimensionless PID output."""
+    config = model(interval=1, topic="sensors/test", unit="", timeout=None)
+    assert config.unit == ""
+    with pytest.raises(ValidationError, match="topic"):
+        model(interval=1, topic="", unit="K", timeout=None)
+
+
+def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
+    """The driver, the function to call and the topic of a generic sensor must not be empty."""
+    fields = {
+        "label": None,
+        "host": "00000000-0000-0000-0000-000000000001",
+        "driver": "scpi",
+        "interval": 1,
+        "on_read": {"function": "read", "timeout": None},
+        "on_after_read": [],
+        "topic": "sensors/test",
+        "unit": "",
+    }
+    GenericSensorModel.model_validate(fields)
+    for field, value in (("driver", ""), ("on_read", {"function": "", "timeout": None}), ("topic", "")):
+        with pytest.raises(ValidationError, match=field):
+            GenericSensorModel.model_validate({**fields, field: value})
+
+
+def test_a_host_needs_a_driver():
+    """A host without a driver cannot be connected."""
+    with pytest.raises(ValidationError, match="driver"):
+        HostBaseModel(hostname="gpib0", port=1234, pad=1, driver="", reconnect_interval=1)
