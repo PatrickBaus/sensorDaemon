@@ -508,9 +508,9 @@ simplejson==4.3.0 \
     --hash=sha256:f9e38405339f79a70212495b9c080c19a2065ec38fa55840ebef99a5ee3988f1 \
     --hash=sha256:ffe34ab51a0d37e6d1c661a5672df00d2d5e18804e38eac07abffb83fa5ec3d7
     # via kraken (pyproject.toml)
-tinkerforge-async==3.2.2 \
-    --hash=sha256:257c65c7820013e69b983d2b534bed8a8c5b0655bd3b99ac3eae34253f986a3c \
-    --hash=sha256:8b28309d3dd55cc9078aac154c56a2b0f1dc7b3c59db4a47113ef2811ecdf724
+tinkerforge-async==3.3.0 \
+    --hash=sha256:58f20739db5169c7348c0e43e163deb71f5fcac1fa479743492d0dfd37675cc3 \
+    --hash=sha256:79240d02d94a7e4c0a1a6eb2296181a202dfdfb651ea074b3f27f284ed2b218c
     # via kraken (pyproject.toml)
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
