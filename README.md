@@ -23,30 +23,22 @@ both large scale servers and small [Raspberry Pis](https://www.raspberrypi.com/)
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
+## Contents
+
 - [Setup](#setup)
-  - [... via `docker-compose`](#-via-docker-compose)
-  - [Node status](#node-status)
-    - [Details](#details)
-    - [Load](#load)
-    - [Sensors](#sensors)
-    - [Datagrams](#datagrams)
-    - [Logs](#logs)
-    - [Hosts and devices](#hosts-and-devices)
-      - [Hosts](#hosts)
-      - [Devices](#devices)
-      - [Stale messages](#stale-messages)
-  - [Host configs](#host-configs)
-    - [`enumeration_interval`](#enumeration_interval)
-  - [Dependencies](#dependencies)
-  - [Models of the configuration database](#models-of-the-configuration-database)
-  - [Versioning](#versioning)
-  - [Documentation](#documentation)
-  - [Authors](#authors)
-  - [License](#license)
+- [... via `docker-compose`](#-via-docker-compose)
+- [Node status](#node-status)
+- [Host configs](#host-configs)
+- [Dependencies](#dependencies)
+- [Models of the configuration database](#models-of-the-configuration-database)
+- [Versioning](#versioning)
+- [Documentation](#documentation)
+- [Authors](#authors)
+- [License](#license)
 
 <!-- END doctoc -->
 
-# Setup
+## Setup
 `LabKraken` is best installed via the Docker image provided with this repository.
 
 ## ... via [`docker-compose`](https://github.com/docker/compose)
