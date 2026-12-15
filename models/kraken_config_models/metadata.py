@@ -6,6 +6,7 @@ beanie documents from it.
 """
 
 from dataclasses import dataclass
+from typing import Any
 
 from .models import (
     DeviceDocument,
@@ -30,15 +31,22 @@ class CollectionMetadata:
     unique_fields: tuple[str, ...]
         The fields of the unique (ascending) index of the collection. Empty, if the collection has no unique index
         apart from the one of the id.
+    unique_filter: dict or None
+        If set, the unique index only applies to the documents that match this filter (the ``partialFilterExpression``
+        of a partial index), e.g. ``{"enabled": True}``. None, if it applies to all documents.
     """
 
     name: str
     model: type[DeviceDocument]
     unique_fields: tuple[str, ...] = ()
+    unique_filter: dict[str, Any] | None = None
 
 
-# The daemon has never created a unique index on (hostname, port) for the hosts
-SENSOR_HOST = CollectionMetadata(name="SensorHost", model=SensorHostModel)
+# Only one enabled host may use a hostname and port. A disabled host may keep them: a hostname may move to another
+# device, which gets a new host config.
+SENSOR_HOST = CollectionMetadata(
+    name="SensorHost", model=SensorHostModel, unique_fields=("hostname", "port"), unique_filter={"enabled": True}
+)
 TINKERFORGE_SENSOR = CollectionMetadata(name="TinkerforgeSensor", model=TinkerforgeSensorModel, unique_fields=("uid",))
 LABNODE_SENSOR = CollectionMetadata(name="LabnodeSensor", model=LabnodeSensorModel, unique_fields=("uid",))
 GENERIC_SENSOR = CollectionMetadata(name="GenericSensor", model=GenericSensorModel, unique_fields=("host",))

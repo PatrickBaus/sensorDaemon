@@ -238,6 +238,28 @@ def test_the_hostname_does_not_contain_the_credentials(host, expected):
 
 
 @pytest.mark.asyncio
+async def test_existing_duplicates_are_logged_and_the_indexes_skipped(monkeypatch, caplog):
+    """Enabled hosts, that share a hostname and port, from before the index, do not stop the daemon."""
+    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    await init_beanie(database=client.sensor_config, document_models=DOCUMENT_MODELS, skip_indexes=True)
+    host = host_document().model_dump(exclude={"id", "enabled"})
+    for label, enabled in (("Old", True), ("New", True), ("Disabled", False)):
+        await SensorHostModel(**{**host, "label": label}, enabled=enabled).insert()
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+
+    with caplog.at_level("ERROR"):
+        async with databases.MongoDb(host="mongodb://db.example:27017"):
+            pass
+
+    assert caplog.text.count("Cannot create the unique index of the SensorHost collection") == 1
+    assert "The configs 'Old', 'New' share hostname='192.0.2.1', port=1234" in caplog.text
+    assert "Disabled" not in caplog.text
+    indexes = await client.sensor_config.SensorHost.index_information()
+    assert not any(index.get("unique") for index in indexes.values())
+    assert len(await SensorHostModel.find_all().to_list()) == 3
+
+
+@pytest.mark.asyncio
 async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, caplog):
     """The connection is retried until the database is reachable. The error is logged once."""
     init = AsyncMock(side_effect=[pymongo.errors.AutoReconnect("down"), pymongo.errors.AutoReconnect("down"), None])

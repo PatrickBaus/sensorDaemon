@@ -317,12 +317,14 @@ python3 -m pip install "kraken-config-models @ git+https://github.com/PatrickBau
 from kraken_config_models import COLLECTIONS
 
 for collection in COLLECTIONS:
-    print(collection.name, collection.model.__name__, collection.unique_fields)
+    print(collection.name, collection.unique_fields, collection.unique_filter)
 ```
 
-`COLLECTIONS` lists the MongoDB collections, the model of their documents and the fields of their unique index. The
-package has the version of the daemon release it was taken from. The daemon uses it as the base of its beanie documents
-in `database/models.py`. The Docker image installs it, when running Kraken from a git checkout, install it next to the
+`COLLECTIONS` lists the MongoDB collections, the model of their documents and the fields of their unique index. If
+`unique_filter` is set, the index only applies to the matching documents: only one enabled host may use a hostname and
+port. If existing configs violate a unique index, the daemon logs them and runs without the indexes until they are
+fixed. The package has the version of the daemon release it was taken from. The daemon uses it as the base of its
+beanie documents in `database/models.py`. The Docker image installs it, when running Kraken from a git checkout, install it next to the
 other dependencies:
 
 ```bash

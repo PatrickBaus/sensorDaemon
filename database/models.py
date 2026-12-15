@@ -31,10 +31,11 @@ __all__ = [
 
 
 def _unique_indexes(collection: CollectionMetadata) -> list[pymongo.IndexModel]:
-    """Return the unique index of a collection, if it has one."""
-    if not collection.unique_fields:
-        return []
-    return [pymongo.IndexModel([(field, pymongo.ASCENDING) for field in collection.unique_fields], unique=True)]
+    """Return the unique index of a collection."""
+    keys = [(field, pymongo.ASCENDING) for field in collection.unique_fields]
+    if collection.unique_filter is None:
+        return [pymongo.IndexModel(keys, unique=True)]
+    return [pymongo.IndexModel(keys, unique=True, partialFilterExpression=collection.unique_filter)]
 
 
 class BaseDocument(config_models.BaseDocument, Document):  # pylint: disable=too-many-ancestors
