@@ -36,7 +36,7 @@ dependencies = [
     "pydantic~=2.14.4",
     "python-decouple~=3.8",
     "simplejson~=4.3.0",
-    "tinkerforge-async~=3.2.2",
+    "tinkerforge-async~=3.3.0",
 ]
 
 [project.urls]
