@@ -144,9 +144,11 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
         driver="PID Controller",  # The type of the LabNode, not the driver of its host
         device_uuid=device.uuid,
         uid=1234,  # The serial number of the LabNode
+        device_type=0,  # The device identifier of the LabNode, a plain int: DeviceIdentifier.PID
         configured=False,  # The LabNode uses its own uuid as the id of its config, so it is announced without one
         timestamp=found_event.timestamp,
     )
+    assert type(found_event.device_type) is int  # pylint: disable=unidiomatic-typecheck  # Not the IntEnum
     assert configured_event == dataclasses.replace(
         found_event, label="Test LabNode", enabled=True, configured=True, timestamp=configured_event.timestamp
     )

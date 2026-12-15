@@ -557,6 +557,7 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
             label=label,
             enabled=enabled,
             uid=12345,
+            device_type=2113,  # The device identifier of the bricklet in tinkerforge-async
             configured=configured,
             timestamp=event.timestamp,
         )

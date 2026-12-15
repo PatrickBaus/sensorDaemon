@@ -202,7 +202,7 @@ devices are deleted with them.
 #### Devices
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
 ```json
-{"label": "Lab humidity", "driver": "Humidity Bricklet 2.0", "enabled": true, "uid": 123456, "configured": true, "started": 1700000005.2, "node_started": 1700000000.0}
+{"label": "Lab humidity", "driver": "Humidity Bricklet 2.0", "enabled": true, "uid": 123456, "device_type": 283, "configured": true, "started": 1700000005.2, "node_started": 1700000000.0}
 ```
 * `<device_uuid>` is the id of the sensor config of the device. The uid is not used to identify a device, because it
   can be changed in the device. A Tinkerforge device without a sensor config is published by a name-based uuid
@@ -236,6 +236,12 @@ devices are deleted with them.
   `"enabled": false`. The info is updated, when the label or the enabled flag change.
 * `uid` is the uid of a Tinkerforge brick or bricklet, the uid its sensor config refers to, or the serial number of a
   LabNode. It is `null` for generic sensors, which are configured per host.
+* `device_type` is the numeric type of the device, an integer or `null`. Unlike `driver`, it is stable and can be used
+  to look up the device in its library, e.g. the names of the functions and callbacks behind its sids:
+  * Tinkerforge bricks and bricklets: the `DEVICE_IDENTIFIER` of the device class in tinkerforge-async, e.g. `283` for
+    a Humidity Bricklet 2.0 or `2113` for a Temperature Bricklet 2.0.
+  * APQ LabNodes: the `DeviceIdentifier` of labnode-async, e.g. `0` for a PID Controller.
+  * Generic sensors: `null`.
 * `configured` is `false` for a device without a sensor config, i.e. a Tinkerforge device or a LabNode, that was found,
   but is not configured yet. It does not stream data. Otherwise, it is `true`.
 * `started` is the Unix timestamp, when the device was found. It does not change, when the device is enumerated
