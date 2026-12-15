@@ -47,6 +47,8 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install --require-hashes -r requirements.txt
+          # Editable, so that the coverage of the models package (models/) is measured in the files of the checkout
+          python3 -m pip install --no-deps --editable ./models
           python3 -m pip install --group test --group version
       # Kraken is not installed, so _version.py is not written by a build
       - name: Write _version.py

@@ -126,6 +126,10 @@ jobs:
       run: |
         python3 -m pip install --upgrade pip
         python3 -m pip install --require-hashes -r requirements.txt
+        # The models of the configuration database (models/). Editable, so that the checks below see the files of the
+        # checkout. Without dependencies: pydantic comes from requirements.txt, `pip check` makes sure it fits.
+        python3 -m pip install --no-deps --editable ./models
+        python3 -m pip check
         python3 -m pip install --group test --group dev
 
     # Kraken is not installed, so _version.py is not written by a build. The version does not matter for the tests,
@@ -160,6 +164,65 @@ jobs:
       # This checks all Markdown and reST files in your repo
       run: |
         git ls-files -z '*.md' '*.rst' | xargs -0 --no-run-if-empty blacken-docs --line-length=120 --check --
+
+  # The models of the configuration database are a distribution of their own, that other programs install without the
+  # daemon: pip install "kraken-config-models @ git+https://github.com/PatrickBaus/sensorDaemon@<tag>#subdirectory=models"
+  # It must install into an environment without the daemon's dependencies and only need pydantic.
+  models-package:
+    name: Check the models package
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    strategy:
+      matrix:
+        python-version: [ "3.12", "3.14" ]
+
+    steps:
+    - name: Checkout source repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up python ${{ matrix.python-version }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install the package into a clean virtual environment
+      run: |
+        python3 -m venv "${RUNNER_TEMP}/models-venv"
+        "${RUNNER_TEMP}/models-venv/bin/python" -m pip install --upgrade pip
+        "${RUNNER_TEMP}/models-venv/bin/python" -m pip install ./models
+        "${RUNNER_TEMP}/models-venv/bin/python" -m pip list
+
+    - name: Check that the package only needs pydantic
+      # Outside of the checkout, so that the package is imported from the virtual environment
+      working-directory: ${{ runner.temp }}
+      run: |
+        "${RUNNER_TEMP}/models-venv/bin/python" - <<'PYTHON'
+        import importlib.metadata
+        import pathlib
+        import sys
+
+        import kraken_config_models
+
+        DATABASE_DRIVERS = {"beanie", "bson", "motor", "pymongo"}
+        imported = DATABASE_DRIVERS & {name.split(".")[0] for name in sys.modules}
+        installed = DATABASE_DRIVERS & {dist.metadata["Name"].lower() for dist in importlib.metadata.distributions()}
+        if imported or installed:
+            sys.exit(f"The models need {sorted(imported | installed)}, but they must only need pydantic")
+        if pathlib.Path(sys.prefix) not in pathlib.Path(kraken_config_models.__file__).parents:
+            sys.exit(f"The models were imported from {kraken_config_models.__file__}, not from the virtual environment")
+        print(f"kraken-config-models {importlib.metadata.version('kraken-config-models')} only needs pydantic")
+        PYTHON
+
+    - name: Run the tests of the package
+      working-directory: models
+      run: |
+        "${RUNNER_TEMP}/models-venv/bin/python" -m pip install --group ../pyproject.toml:test-models
+        "${RUNNER_TEMP}/models-venv/bin/pytest" --verbose
 
   # The tests above also check the documentation, but they do not run for a change that only touches it.
   docs:
@@ -264,6 +327,7 @@ jobs:
     needs:
       - changes
       - tests
+      - models-package
       - docs
       - prepare
       - smoke-test
@@ -289,8 +353,8 @@ jobs:
           def passed($required): .result == "success" or (.result == "skipped" and ($required | not));
           (.changes.outputs.code == "true") as $code |
           ((.changes.outputs.docs == "true") and ($code | not)) as $docs |
-          (.changes.result == "success") and (.tests | passed($code)) and (.prepare | passed($code)) and
-          (."smoke-test" | passed($code)) and (.docs | passed($docs))
+          (.changes.result == "success") and (.tests | passed($code)) and (."models-package" | passed($code)) and
+          (.prepare | passed($code)) and (."smoke-test" | passed($code)) and (.docs | passed($docs))
         ' <<< "${NEEDS}" > /dev/null; then
           echo "All required jobs passed."
         else

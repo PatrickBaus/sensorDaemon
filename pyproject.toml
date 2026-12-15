@@ -68,9 +68,10 @@ line-length = 120
 branch = true
 # python-coverage-comment-action needs relative paths in the .coverage file
 relative_files = true
-# Only the code of Kraken is measured, not the tests
+# Only the code of Kraken is measured, not the tests. This includes the models package in models/, that CI and
+# development install in editable mode, so that it is imported from the checkout.
 source = ["."]
-omit = ["tests/*", "_version.py"]
+omit = ["tests/*", "models/tests/*", "_version.py"]
 
 [tool.coverage.report]
 fail_under = 100
@@ -130,9 +131,14 @@ version = [
 ]
 test = [
     "mongomock-motor~=0.0.36",
-    "pytest~=9.2.0",
     "pytest-asyncio~=1.5.0",
     "pytest-cov~=7.1.0",
+    {include-group = "test-models"},
+]
+# The tests of the models package in models/. They run without the dependencies of the daemon, see the job
+# "models-package" in .github/workflows/ci.yml
+test-models = [
+    "pytest~=9.2.0",
 ]
 
 [tool.setuptools_scm]
