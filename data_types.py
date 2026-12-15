@@ -72,20 +72,26 @@ def _now() -> float:
 
 
 @dataclass(frozen=True)
-class DeviceFoundEvent:
+class DeviceFoundEvent:  # pylint: disable=too-many-instance-attributes
     """
-    Sent when a host has discovered a device, e.g. when a LabNode was enumerated or a Tinkerforge bricklet got its
-    config, and when the label or the enabled flag of its config changed. The device is identified by its uuid, because
+    Sent when a host has discovered a device, e.g. when a LabNode or a Tinkerforge bricklet was enumerated, and when
+    its config or the label or the enabled flag of its config changed. The device is identified by its uuid, because
     the uid of a device can be changed.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport, that found the device
-    # The human-readable type of the device, e.g. Temperature Bricklet 2.0, pid (LabNode) or the *IDN? reply of a SCPI
-    # device, e.g. HEWLETT-PACKARD,34401A,0,11-5-2
+    # The human-readable type of the device, e.g. Temperature Bricklet 2.0, PID Controller (LabNode) or the *IDN? reply
+    # of a SCPI device, e.g. HEWLETT-PACKARD,34401A,0,11-5-2
     driver: str
-    device_uuid: UUID  # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id.
+    # The uuid of the device: the id of its sensor config. A LabNode uses its own uuid as this id. A Tinkerforge device
+    # without a config uses the uuid derived from its uid, see device_presence.unconfigured_device_uuid().
+    device_uuid: UUID
     label: str | None = None  # The label of the sensor config of the device
     enabled: bool = False  # True if the sensor config of the device is enabled
+    # The uid of a Tinkerforge device, which its sensor config refers to, or the serial number of a LabNode. None for
+    # generic sensors.
+    uid: int | None = None
+    configured: bool = True  # False if the device has no sensor config
     timestamp: float = field(default_factory=_now)  # The time, when the device was found
 
 

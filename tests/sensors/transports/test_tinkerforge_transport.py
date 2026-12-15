@@ -640,6 +640,7 @@ async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerfor
         device_uuid=sensor_uuid,
         label="Test bricklet",
         enabled=True,
+        uid=12345,
         timestamp=events[0].timestamp,
     )
     # The sensor stopped first and went offline, then the connection was closed without an error, so all devices of

@@ -14,7 +14,7 @@ import pytest
 import managers
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
-from device_presence import DevicePresence
+from device_presence import DevicePresence, unconfigured_device_uuid
 from node_status import NodeInfo, NodeStatus
 from tests.presence_events import collect_presence_events
 
@@ -191,9 +191,22 @@ def test_the_topics_and_payloads(broker_params):
         ("label", "Lab temperature"),
         ("driver", "Temperature Bricklet 2.0"),  # The type of the device
         ("enabled", True),
+        ("uid", None),
+        ("configured", True),
         ("started", event.timestamp),
         ("node_started", status.started),
     ]
+    # A Tinkerforge device without a config
+    event = found(label=None, enabled=False, uid=12345, configured=False)
+    assert json.loads(manager.device_info(event)) | {"started": 0, "node_started": 0} == {
+        "label": None,
+        "driver": "Temperature Bricklet 2.0",
+        "enabled": False,
+        "uid": 12345,
+        "configured": False,
+        "started": 0,
+        "node_started": 0,
+    }
 
 
 def test_the_client_id(broker_params):
@@ -552,4 +565,66 @@ async def test_the_driver_of_a_device_can_be_changed():
         ("34401A", "DMM", True),
         ("34465A", "DMM", True),
         ("34465A", "DMM", True),
+    ]
+
+
+def test_the_uuid_of_a_device_without_a_config():
+    """
+    A device without a config is announced by a name-based uuid of its driver and uid. It must never change, because
+    clients may remember devices by it, so it is pinned here.
+    """
+    uuid = unconfigured_device_uuid("tinkerforge", 12345)
+    assert uuid == UUID("128349f2-b950-5866-a9d4-fde4941b4348")
+    assert uuid.version == 5
+    assert unconfigured_device_uuid("tinkerforge", 12346) != uuid
+    assert unconfigured_device_uuid("labnode", 12345) != uuid
+
+
+@pytest.mark.asyncio
+async def test_a_device_without_a_config_is_announced_by_its_unconfigured_uuid():
+    """
+    A device with an unconfigured uuid is announced as not configured by it, while it has no config. It moves to the
+    id of its config and back, when it gets a config or its config is removed. A device without an unconfigured uuid
+    and without a config is not announced.
+    """
+    unconfigured = unconfigured_device_uuid("tinkerforge", 7)
+    presence = DevicePresence(host_uuid=HOST, driver="Temperature Bricklet 2.0", uid=7, unconfigured_uuid=unconfigured)
+    without = DevicePresence(host_uuid=HOST, driver="generic_scpi2")
+    collector, events = await collect_presence_events()
+    without.update(None)  # Not announced
+    presence.update(None)
+    presence.update(None)  # No change
+    presence.update(dev(1), {"label": "Lab"})  # It got a config
+    presence.update(None)  # The config was removed
+    presence.lost()  # Offline
+    presence.update(None)  # Found again
+    await asyncio.sleep(0)
+    collector.cancel()
+
+    def unconfigured_found(event):
+        return DeviceFoundEvent(
+            host_uuid=HOST,
+            driver="Temperature Bricklet 2.0",
+            device_uuid=unconfigured,
+            uid=7,
+            configured=False,
+            timestamp=event.timestamp,
+        )
+
+    assert events == [
+        unconfigured_found(events[0]),
+        DeviceLostEvent(host_uuid=HOST, device_uuid=unconfigured, removed=True),
+        DeviceFoundEvent(
+            host_uuid=HOST,
+            driver="Temperature Bricklet 2.0",
+            device_uuid=dev(1),
+            label="Lab",
+            enabled=True,
+            uid=7,
+            timestamp=events[2].timestamp,
+        ),
+        DeviceLostEvent(host_uuid=HOST, device_uuid=dev(1), removed=True),
+        unconfigured_found(events[4]),
+        DeviceLostEvent(host_uuid=HOST, device_uuid=unconfigured),
+        unconfigured_found(events[6]),
     ]
