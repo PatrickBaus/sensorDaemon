@@ -1,107 +1,61 @@
 """
 This file contains all database data models that represent either sensor
 hosts/nodes or sensors.
+
+The fields, defaults and validators are defined by the plain pydantic models of the package `kraken_config_models`
+(see models/ in this repository). The documents here add beanie and the settings of the collections. The order of the
+base classes keeps the order of the fields, and therefore of the keys of model_dump(), the same as before the split.
 """
 
-from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import kraken_config_models as config_models
 import pymongo
 from beanie import Document, PydanticObjectId
-from pydantic import BaseModel, Field, field_validator  # pylint: disable=no-name-in-module  # <-- BaseModel
+from kraken_config_models import CollectionMetadata, FunctionCall, HostBaseModel
+from pydantic import Field
+
+__all__ = [
+    "BaseDocument",
+    "DeviceDocument",
+    "FunctionCall",
+    "GenericSensorModel",
+    "HostBaseModel",
+    "LabnodeSensorConfigModel",
+    "LabnodeSensorModel",
+    "SensorHostModel",
+    "TimeStampedDocument",
+    "TinkerforgeSensorConfigModel",
+    "TinkerforgeSensorModel",
+]
 
 
-class FunctionCall(BaseModel):
-    """
-    Abstracted function call that can be called on a sensor.
-    """
-
-    # pylint: disable=too-few-public-methods
-    function: str = Field(min_length=1)
-    args: list | None = []
-    kwargs: dict | None = {}
-    timeout: float | None = Field(ge=0)
-
-    def execute(self, sensor) -> None:
-        """
-        Execute the function call on a sensor object.
-        Parameters
-        ----------
-        sensor: TinkerforgeSensorModel
-            A sensor that implements the function
-        """
-        assert self.args is not None
-        assert self.kwargs is not None
-        getattr(sensor, self.function)(*self.args, **self.kwargs)
+def _unique_indexes(collection: CollectionMetadata) -> list[pymongo.IndexModel]:
+    """Return the unique index of a collection, if it has one."""
+    if not collection.unique_fields:
+        return []
+    return [pymongo.IndexModel([(field, pymongo.ASCENDING) for field in collection.unique_fields], unique=True)]
 
 
-class HostBaseModel(BaseModel):
-    """
-    The base model all network hosts must implement.
-    """
-
-    # pylint: disable=too-few-public-methods
-    hostname: int | str
-    port: int = Field(ge=1, le=65535)
-    pad: int | None = Field(ge=0, le=30)
-    sad: int | None = None  # Validator below
-    driver: str = Field(min_length=1)
-    node_id: UUID | None = UUID("{00000000-0000-0000-0000-000000000000}")
-    reconnect_interval: float | None = Field(ge=0)
-    # Only used by Tinkerforge hosts: the time in seconds between two enumerations of the devices of the host. It is
-    # optional, so that the host configs, that do not have it, are still valid. None selects the default of the driver.
-    enumeration_interval: float | None = Field(default=None, gt=0)
-
-    @field_validator("sad")
-    def validate_sad(cls, field_value):
-        """Make sure that the secondary address is either 0 or between 96 and 126. 0 means disabled."""
-        if field_value is None or field_value == 0 or 0x60 <= field_value <= 0x7E:
-            # TODO: Move to UnionDoc
-            return field_value
-        raise ValueError("Invalid secondary address. Address must either be 0 or in the range (0x60, 0x7E)")
-
-    class Settings:
-        """
-        The index that makes sure that a (host, port) tuple is unique.
-        """
-
-        indexes = [
-            pymongo.IndexModel(
-                [("hostname", pymongo.ASCENDING), ("port", pymongo.ASCENDING)],
-                unique=True,
-            )
-        ]
-
-
-class BaseDocument(Document):  # pylint: disable=too-many-ancestors
+class BaseDocument(config_models.BaseDocument, Document):  # pylint: disable=too-many-ancestors
     """The base model used by all database entries. It makes sure that the id is a universally/globally unique id"""
 
     # UUIDs instead of Beanie's default ObjectId; Beanie supports overriding the id type
     id: UUID = Field(default_factory=uuid4)  # type: ignore[assignment]
 
 
-class TimeStampedDocument(BaseDocument):  # pylint: disable=too-many-ancestors
+class TimeStampedDocument(BaseDocument, config_models.TimeStampedDocument):  # pylint: disable=too-many-ancestors
     """
     A base class that implements a minimal audit trail by recording the
     creation date and the date of the last change.
     """
 
-    # pylint: disable=too-few-public-methods
-    date_created: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    # A new document has not been modified yet, so both dates are the same instant. Two calls of datetime.now() would
-    # differ by a few microseconds. The factory gets the validated fields declared before date_modified.
-    date_modified: datetime = Field(default_factory=lambda data: data["date_created"])
 
-
-class DeviceDocument(TimeStampedDocument):  # pylint: disable=too-many-ancestors
+class DeviceDocument(TimeStampedDocument, config_models.DeviceDocument):  # pylint: disable=too-many-ancestors
     """The database base model used by device drivers."""
 
-    enabled: bool = True
-    label: str | None
-    description: str | None = ""
 
-
-class SensorHostModel(DeviceDocument, HostBaseModel):  # pylint: disable=too-many-ancestors
+class SensorHostModel(DeviceDocument, config_models.SensorHostModel):  # pylint: disable=too-many-ancestors
     """
     An ethernet connected sensor host (inherited from the HostBaseModel).
     """
@@ -111,103 +65,64 @@ class SensorHostModel(DeviceDocument, HostBaseModel):  # pylint: disable=too-man
     class Settings:
         """Defines the database 'table' name."""
 
-        name = "SensorHost"
+        name = config_models.SENSOR_HOST.name
+        indexes = _unique_indexes(config_models.SENSOR_HOST)
 
 
-class TinkerforgeSensorConfigModel(BaseModel):
+class TinkerforgeSensorConfigModel(config_models.TinkerforgeSensorConfigModel):
     """
     The configuration of a sensor made by Tinkerforge GmbH.
     """
 
     # pylint: disable=too-few-public-methods
-    # The callback period in s. The devices store it as uint32 in ms.
-    interval: float = Field(ge=0, le=(2**32 - 1) / 1000)
-    trigger_only_on_change: bool | None = True
-    description: str | None = ""
-    topic: str = Field(min_length=1)
-    unit: PydanticObjectId | str = ""  # Empty, e.g. for a dimensionless PID output
+    # Old configs may reference a unit document by its ObjectId
+    unit: PydanticObjectId | str = ""  # type: ignore[assignment]
 
 
-class TinkerforgeSensorModel(DeviceDocument):  # pylint: disable=too-many-ancestors
+class TinkerforgeSensorModel(
+    DeviceDocument, config_models.TinkerforgeSensorModel
+):  # pylint: disable=too-many-ancestors
     """
     The configuration of a sensor node, which is called a stack by Tinkerforge.
     """
 
     # pylint: disable=too-few-public-methods
-    uid: int
-    config: dict[str, TinkerforgeSensorConfigModel]  # bson does not allow int keys
-    on_connect: list[FunctionCall] | list[None] = []
+    config: dict[str, TinkerforgeSensorConfigModel]  # type: ignore[assignment]  # bson does not allow int keys
 
     class Settings:  # pylint: disable=too-few-public-methods
         """Sets the index used. Also defines the database 'table' name."""
 
-        name = "TinkerforgeSensor"
-        indexes = [
-            pymongo.IndexModel(
-                [
-                    ("uid", pymongo.ASCENDING),
-                ],
-                unique=True,
-            )
-        ]
+        name = config_models.TINKERFORGE_SENSOR.name
+        indexes = _unique_indexes(config_models.TINKERFORGE_SENSOR)
 
 
-class LabnodeSensorConfigModel(BaseModel):
+class LabnodeSensorConfigModel(config_models.LabnodeSensorConfigModel):
     """
     The configuration of a LabNode sensor.
     """
 
     # pylint: disable=too-few-public-methods
-    interval: int = Field(ge=0, le=2**32 - 1)
-    description: str | None = ""
-    topic: str = Field(min_length=1)
-    unit: PydanticObjectId | str = ""  # Empty, e.g. for a dimensionless PID output
-    timeout: float | None = Field(ge=0)
+    # Old configs may reference a unit document by its ObjectId
+    unit: PydanticObjectId | str = ""  # type: ignore[assignment]
 
 
-class LabnodeSensorModel(DeviceDocument):  # pylint: disable=too-many-ancestors
+class LabnodeSensorModel(DeviceDocument, config_models.LabnodeSensorModel):  # pylint: disable=too-many-ancestors
     """Labnode driver config"""
 
-    uid: int
-    config: dict[str, LabnodeSensorConfigModel]  # bson does not allow int keys
-    on_connect: list[FunctionCall] | list[None] = []
+    config: dict[str, LabnodeSensorConfigModel]  # type: ignore[assignment]  # bson does not allow int keys
 
     class Settings:  # pylint: disable=too-few-public-methods
         """Sets the index used. Also defines the database 'table' name."""
 
-        name = "LabnodeSensor"
-        indexes = [
-            pymongo.IndexModel(
-                [
-                    ("uid", pymongo.ASCENDING),
-                ],
-                unique=True,
-            )
-        ]
+        name = config_models.LABNODE_SENSOR.name
+        indexes = _unique_indexes(config_models.LABNODE_SENSOR)
 
 
-class GenericSensorModel(DeviceDocument):  # pylint: disable=too-many-ancestors
+class GenericSensorModel(DeviceDocument, config_models.GenericSensorModel):  # pylint: disable=too-many-ancestors
     """Generic driver config. Used by the GPIB/SCPI devices."""
 
-    host: UUID
-    driver: str = Field(min_length=1)
-    interval: float = Field(ge=0)
-    on_connect: list[FunctionCall] | list[None] = []
-    on_read: FunctionCall
-    on_after_read: list[FunctionCall] | list[None]
-    on_disconnect: list[FunctionCall] | list[None] = []
-    topic: str = Field(min_length=1)
-    unit: str = ""
-
     class Settings:  # pylint: disable=too-few-public-methods
         """Sets the index used. Also defines the database 'table' name."""
 
-        name = "GenericSensor"
-        indexes = [
-            pymongo.IndexModel(
-                [
-                    ("host", pymongo.ASCENDING),
-                ],
-                unique=True,
-            )
-        ]
+        name = config_models.GENERIC_SENSOR.name
+        indexes = _unique_indexes(config_models.GENERIC_SENSOR)

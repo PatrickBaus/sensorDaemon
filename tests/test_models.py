@@ -1,10 +1,16 @@
-"""Unit tests for the database models."""
+"""
+Unit tests for the database models of the daemon. The fields and validators are tested with the plain pydantic models in
+models/tests, these tests cover what the beanie documents add.
+"""
 
 import time
 from datetime import UTC, datetime
-from unittest.mock import Mock
 
+import kraken_config_models
 import pytest
+import pytest_asyncio
+from beanie import Document, PydanticObjectId, init_beanie
+from mongomock_motor import AsyncMongoMockClient
 from pydantic import ValidationError
 
 from database.models import (
@@ -12,9 +18,30 @@ from database.models import (
     GenericSensorModel,
     HostBaseModel,
     LabnodeSensorConfigModel,
+    LabnodeSensorModel,
+    SensorHostModel,
     TimeStampedDocument,
     TinkerforgeSensorConfigModel,
+    TinkerforgeSensorModel,
 )
+
+# The documents of the daemon and the plain models they are made of
+DOCUMENTS = [
+    (SensorHostModel, kraken_config_models.SensorHostModel),
+    (TinkerforgeSensorModel, kraken_config_models.TinkerforgeSensorModel),
+    (LabnodeSensorModel, kraken_config_models.LabnodeSensorModel),
+    (GenericSensorModel, kraken_config_models.GenericSensorModel),
+]
+
+
+@pytest_asyncio.fixture(name="beanie_database", autouse=True)
+async def beanie_database_fixture():
+    """Beanie validates documents only after it was initialized, so the tests do not depend on the ones before."""
+    database = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
+    await init_beanie(
+        database=database, document_models=[TimeStampedDocument] + [document for document, _ in DOCUMENTS]
+    )
+    return database
 
 
 def test_timestamps_are_set_when_a_document_is_created():
@@ -36,95 +63,57 @@ def test_a_new_document_is_created_and_modified_at_the_same_time(create):
         assert document.date_modified == document.date_created
 
 
-def test_the_modification_date_defaults_to_a_given_creation_date():
-    """A document without date_modified, e.g. an old one from the database, was last modified when it was created."""
-    created = datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC)
-    assert TimeStampedDocument(date_created=created).date_modified == created
-    modified = datetime(2025, 1, 1, tzinfo=UTC)
-    assert TimeStampedDocument(date_created=created, date_modified=modified).date_modified == modified
+def test_the_shared_models_are_used_as_they_are():
+    """Function calls and hosts are not stored as documents of their own, so the daemon uses the plain models."""
+    assert FunctionCall is kraken_config_models.FunctionCall
+    assert HostBaseModel is kraken_config_models.HostBaseModel
 
 
-def test_tinkerforge_interval_is_given_in_s():
-    """The interval of a Tinkerforge sensor is a duration in s, so fractions of a second are allowed."""
-    config = TinkerforgeSensorConfigModel(interval=0.25, topic="sensors/test", unit="K")
-    assert config.interval == 0.25
-    # The devices store the period as uint32 in ms
-    with pytest.raises(ValidationError):
-        TinkerforgeSensorConfigModel(interval=4294967.296, topic="sensors/test", unit="K")
+@pytest.mark.parametrize("document,model", DOCUMENTS)
+def test_the_documents_have_the_fields_of_the_shared_models(document, model):
+    """The documents are beanie documents with the fields, defaults and constraints of the shared models."""
+    assert issubclass(document, Document)
+    assert issubclass(document, model)
+    fields = {name: field for name, field in document.model_fields.items() if name != "revision_id"}
+    assert list(fields) == list(model.model_fields)
+    for name, field in fields.items():
+        assert (field.default, field.metadata, field.default_factory) == (
+            model.model_fields[name].default,
+            model.model_fields[name].metadata,
+            model.model_fields[name].default_factory,
+        ), name
 
 
-def test_function_call_is_executed_on_the_sensor():
-    """A stored function call calls the named function of the sensor with its arguments."""
-    sensor = Mock()
-    FunctionCall(function="set_moving_average", args=[1, 2], kwargs={"enabled": True}, timeout=1).execute(sensor)
-    sensor.set_moving_average.assert_called_once_with(1, 2, enabled=True)
+@pytest.mark.parametrize(
+    "document,collection",
+    [
+        (SensorHostModel, kraken_config_models.SENSOR_HOST),
+        (TinkerforgeSensorModel, kraken_config_models.TINKERFORGE_SENSOR),
+        (LabnodeSensorModel, kraken_config_models.LABNODE_SENSOR),
+        (GenericSensorModel, kraken_config_models.GENERIC_SENSOR),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_collections_are_those_of_the_collection_metadata(beanie_database, document, collection):
+    """Beanie creates the collections and the unique indexes, that the shared collection metadata describes."""
+    assert document.get_collection_name() == collection.name
+    indexes = await beanie_database[collection.name].index_information()
+    unique_indexes = [tuple(field for field, _ in index["key"]) for index in indexes.values() if index.get("unique")]
+    assert unique_indexes == ([collection.unique_fields] if collection.unique_fields else [])
 
 
-@pytest.mark.parametrize("sad", [None, 0, 0x60, 0x7E])
-def test_valid_secondary_gpib_addresses(sad):
-    """The secondary address is either disabled (None or 0) or in the range 0x60 to 0x7E."""
-    host = HostBaseModel(hostname="gpib0", port=1234, pad=1, sad=sad, driver="linux_gpib", reconnect_interval=1)
-    assert host.sad == sad
-
-
-@pytest.mark.parametrize("sad", [1, 0x5F, 0x7F])
-def test_invalid_secondary_gpib_addresses(sad):
-    """Secondary addresses outside of the range 0x60 to 0x7E are rejected."""
-    with pytest.raises(ValidationError, match="Invalid secondary address"):
-        HostBaseModel(hostname="gpib0", port=1234, pad=1, sad=sad, driver="linux_gpib", reconnect_interval=1)
-
-
-def test_the_enumeration_interval_of_a_host_is_optional():
-    """A host config without an enumeration interval, e.g. one created before it existed, is valid."""
-    host = HostBaseModel(hostname="192.0.2.1", port=4223, pad=None, driver="tinkerforge2", reconnect_interval=1)
-    assert host.enumeration_interval is None
-    host = HostBaseModel(
-        hostname="192.0.2.1", port=4223, pad=None, driver="tinkerforge2", reconnect_interval=1, enumeration_interval=2.5
+@pytest.mark.parametrize(
+    "document,config_model",
+    [(TinkerforgeSensorModel, TinkerforgeSensorConfigModel), (LabnodeSensorModel, LabnodeSensorConfigModel)],
+)
+def test_a_unit_may_be_the_object_id_of_a_unit_document(document, config_model):
+    """Old configs reference a unit document by its ObjectId instead of naming the unit."""
+    unit = PydanticObjectId("0123456789abcdef01234567")
+    device = document.model_validate(
+        {"label": None, "uid": 1, "config": {"0": {"interval": 1, "topic": "sensors/t", "unit": unit, "timeout": None}}}
     )
-    assert host.model_dump()["enumeration_interval"] == 2.5
-
-
-@pytest.mark.parametrize("interval", [0, -1])
-def test_the_enumeration_interval_of_a_host_must_be_positive(interval):
-    """The devices cannot be enumerated without a pause."""
-    with pytest.raises(ValidationError, match="enumeration_interval"):
-        HostBaseModel(
-            hostname="192.0.2.1",
-            port=4223,
-            pad=None,
-            driver="tinkerforge2",
-            reconnect_interval=1,
-            enumeration_interval=interval,
-        )
-
-
-@pytest.mark.parametrize("model", [TinkerforgeSensorConfigModel, LabnodeSensorConfigModel])
-def test_a_channel_needs_a_topic_but_may_have_no_unit(model):
-    """An empty topic cannot be published to. The unit is optional, e.g. for a dimensionless PID output."""
-    assert model(interval=1, topic="sensors/test", unit="", timeout=None).unit == ""
-    assert model(interval=1, topic="sensors/test", timeout=None).unit == ""
+    assert isinstance(device.config["0"], config_model)
+    assert device.config["0"].unit == unit
+    assert device.config["0"].model_dump()["unit"] == unit
     with pytest.raises(ValidationError, match="topic"):
-        model(interval=1, topic="", unit="K", timeout=None)
-
-
-def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
-    """The driver, the function to call and the topic of a generic sensor must not be empty."""
-    fields = {
-        "label": None,
-        "host": "00000000-0000-0000-0000-000000000001",
-        "driver": "scpi",
-        "interval": 1,
-        "on_read": {"function": "read", "timeout": None},
-        "on_after_read": [],
-        "topic": "sensors/test",
-    }
-    assert GenericSensorModel.model_validate(fields).unit == ""
-    for field, value in (("driver", ""), ("on_read", {"function": "", "timeout": None}), ("topic", "")):
-        with pytest.raises(ValidationError, match=field):
-            GenericSensorModel.model_validate({**fields, field: value})
-
-
-def test_a_host_needs_a_driver():
-    """A host without a driver cannot be connected."""
-    with pytest.raises(ValidationError, match="driver"):
-        HostBaseModel(hostname="gpib0", port=1234, pad=1, driver="", reconnect_interval=1)
+        config_model(interval=1, topic="", unit=unit, timeout=None)

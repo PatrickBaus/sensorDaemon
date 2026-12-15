@@ -1,0 +1,54 @@
+# The models of the configuration database as a separate distribution, that only needs pydantic. Other programs, e.g. a
+# web interface, install it without the daemon:
+#   pip install "kraken-config-models @ git+https://github.com/PatrickBaus/sensorDaemon@<tag>#subdirectory=models"
+# The daemon installs it from this directory, see the README.
+[project]
+name = "kraken-config-models"
+authors = [
+  { name="Patrick Baus", email="patrick.baus@physik.tu-darmstadt.de" },
+]
+description = "The pydantic models of the configuration database of the Kraken sensor daemon"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
+]
+dynamic = ["version"]
+# The lower bound is the version the daemon pins in ../pyproject.toml. No upper bound below the next major version, so
+# that programs using the models can update pydantic without waiting for a new release of the daemon.
+dependencies = [
+    "pydantic>=2.14.4,<3",
+]
+
+[project.urls]
+"Homepage" = "https://github.com/PatrickBaus/sensorDaemon"
+"Bug Tracker" = "https://github.com/PatrickBaus/sensorDaemon/issues"
+
+[build-system]
+requires = [
+    "setuptools~=84.2.1",
+    "setuptools-scm~=10.3.4",
+]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["kraken_config_models"]
+
+[tool.setuptools.package-data]
+kraken_config_models = ["py.typed"]
+
+[tool.setuptools_scm]
+# The same version as the daemon, taken from the git tags of the repository
+root = ".."
+local_scheme = "no-local-version"
+# There is no git metadata in the Docker build context. The Docker image passes the version of the daemon as
+# SETUPTOOLS_SCM_PRETEND_VERSION_FOR_KRAKEN_CONFIG_MODELS instead, see the Dockerfile.
+fallback_version = "0.0.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

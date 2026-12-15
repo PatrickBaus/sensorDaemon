@@ -51,6 +51,19 @@ COPY . ${WORK_DIR}
 ARG VERSION=unknown
 RUN printf '__version__ = "%s"\n' "${VERSION}" > _version.py
 
+# The models of the configuration database are a distribution of their own in models/, so that other programs can
+# install them without the daemon. They only need pydantic, which is already installed from the hash-pinned
+# requirements.txt, so the package is installed without dependencies, and `pip check` makes sure, that the pinned
+# pydantic satisfies it. setuptools and setuptools-scm are only needed to build it and do not end up in the venv.
+# The build context has no git metadata, so setuptools-scm gets the version of Kraken instead.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    if [ "${VERSION}" != "unknown" ]; then \
+        export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_KRAKEN_CONFIG_MODELS="${VERSION}"; \
+    fi \
+    && pip --python $VIRTUAL_ENV/bin/python install --no-deps ./models \
+    && pip --python $VIRTUAL_ENV/bin/python check \
+    && rm -rf models/build models/kraken_config_models.egg-info
+
 # ============================================
 # Stage 2: Test stage
 # ============================================
@@ -79,9 +92,9 @@ RUN addgroup -g ${APP_USER_ID} ${APP_USER} \
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
 # Copy virtual environment from builder
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
-# Copy application code (without tests and repository metadata)
+# Copy application code (without tests and repository metadata). The models package is already installed in the venv.
 COPY --chown=${APP_USER}:${APP_USER} --from=builder \
-     --exclude=tests --exclude=.git --exclude=.github \
+     --exclude=tests --exclude=.git --exclude=.github --exclude=models \
      ${WORK_DIR} ${WORK_DIR}
 WORKDIR ${WORK_DIR}
 
