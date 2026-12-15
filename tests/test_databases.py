@@ -238,6 +238,63 @@ def test_the_hostname_does_not_contain_the_credentials(host, expected):
 
 
 @pytest.mark.asyncio
+async def test_an_outdated_unique_index_is_replaced(monkeypatch, caplog):
+    """
+    Older versions created a unique index on (hostname, port) of all hosts. It has the same name as the index of the
+    enabled hosts, so MongoDB does not create the new one. It is replaced, other indexes are kept.
+    """
+    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    hosts = client.sensor_config.SensorHost
+    await hosts.create_index([("hostname", 1), ("port", 1)], unique=True)
+    await hosts.create_index([("label", 1)])
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+
+    with caplog.at_level("WARNING"):
+        async with databases.MongoDb(host="mongodb://db.example:27017"):
+            pass
+        async with databases.MongoDb(host="mongodb://db.example:27017"):
+            pass  # The index is up to date now
+
+    assert caplog.text.count("Replacing the index hostname_1_port_1 of the SensorHost collection") == 1
+    indexes = await hosts.index_information()
+    assert indexes["hostname_1_port_1"]["partialFilterExpression"] == {"enabled": True}
+    assert "label_1" in indexes
+    host = host_document().model_dump(exclude={"id", "enabled"})
+    for enabled in (True, False, False):
+        await SensorHostModel(**host, enabled=enabled).insert()
+    with pytest.raises(pymongo.errors.DuplicateKeyError):
+        await SensorHostModel(**host, enabled=True).insert()
+
+
+@pytest.mark.parametrize(
+    "error,message",
+    [
+        (
+            pymongo.errors.OperationFailure("failed", 86, {"errmsg": "Index conflict."}),
+            "database: Index conflict. Running",
+        ),
+        (pymongo.errors.OperationFailure("Not allowed."), "database: Not allowed. Running"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_configs_are_served_if_the_indexes_cannot_be_created(monkeypatch, caplog, error, message):
+    """An error while creating the indexes is logged once. The daemon runs without the indexes instead of retrying."""
+    init = AsyncMock(side_effect=[error, None])
+    monkeypatch.setattr(databases, "init_beanie", init)
+    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+
+    with caplog.at_level("ERROR"):
+        async with databases.MongoDb(host="mongodb://db.example:27017"):
+            pass
+
+    assert caplog.text.count("Cannot create the indexes of the config database") == 1
+    assert message in caplog.text
+    assert init.await_count == 2
+    assert init.await_args.kwargs["skip_indexes"] is True
+
+
+@pytest.mark.asyncio
 async def test_existing_duplicates_are_logged_and_the_indexes_skipped(monkeypatch, caplog):
     """Enabled hosts, that share a hostname and port, from before the index, do not stop the daemon."""
     client = AsyncMongoMockClient(uuidRepresentation="standard")
@@ -264,7 +321,8 @@ async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, c
     """The connection is retried until the database is reachable. The error is logged once."""
     init = AsyncMock(side_effect=[pymongo.errors.AutoReconnect("down"), pymongo.errors.AutoReconnect("down"), None])
     monkeypatch.setattr(databases, "init_beanie", init)
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock())
+    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
     monkeypatch.setattr(databases.asyncio, "sleep", AsyncMock())
 
     with caplog.at_level("INFO"):

@@ -330,7 +330,9 @@ for collection in COLLECTIONS:
 `COLLECTIONS` lists the MongoDB collections, the model of their documents and the fields of their unique index. If
 `unique_filter` is set, the index only applies to the matching documents: only one enabled host may use a hostname and
 port. If existing configs violate a unique index, the daemon logs them and runs without the indexes until they are
-fixed. The package has the version of the daemon release it was taken from. The daemon uses it as the base of its
+fixed. An index on the unique fields with other options, e.g. the unique index on (hostname, port) of all hosts that
+older versions created, is replaced. If the indexes cannot be created for another reason, the daemon logs it and serves
+the configs without them. The package has the version of the daemon release it was taken from. The daemon uses it as the base of its
 beanie documents in `database/models.py`. The Docker image installs it, when running Kraken from a git checkout, install it next to the
 other dependencies:
 
