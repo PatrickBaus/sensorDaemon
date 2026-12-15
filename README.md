@@ -20,7 +20,25 @@ experiments in real time.
 `LabKraken` is written in Python using the [asyncio](https://docs.python.org/3/library/asyncio.html) framework and runs on
 both large scale servers and small [Raspberry Pis](https://www.raspberrypi.com/).
 
-# Setup
+<!-- START doctoc generated TOC please keep comment here to allow auto update -->
+<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
+
+## Contents
+
+- [Setup](#setup)
+- [... via `docker-compose`](#-via-docker-compose)
+- [Node status](#node-status)
+- [Host configs](#host-configs)
+- [Dependencies](#dependencies)
+- [Models of the configuration database](#models-of-the-configuration-database)
+- [Versioning](#versioning)
+- [Documentation](#documentation)
+- [Authors](#authors)
+- [License](#license)
+
+<!-- END doctoc -->
+
+## Setup
 `LabKraken` is best installed via the Docker image provided with this repository.
 
 ## ... via [`docker-compose`](https://github.com/docker/compose)
