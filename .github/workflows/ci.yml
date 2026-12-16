@@ -290,7 +290,7 @@ jobs:
       run: |
         docker run -d --name kraken \
             -e MQTT_HOST=127.0.0.1 \
-            -e SENSORS_DATABASE_HOST=mongodb://127.0.0.1:27017 \
+            -e CONFIG_DATABASE_HOST=mongodb://127.0.0.1:27017 \
             kraken:prod
 
     - name: Smoke Test
