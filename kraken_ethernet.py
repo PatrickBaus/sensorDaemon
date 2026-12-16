@@ -112,14 +112,14 @@ class Kraken:
     @staticmethod
     def load_database_parameters():
         """Loads database parameters from env variables"""
-        result = {"host": config("SENSORS_DATABASE_HOST")}
+        result = {"host": config("CONFIG_DATABASE_HOST")}
         # Optionally use a username and password from the env param (or secret file)
         try:
-            result["username"] = load_secret("SENSORS_DATABASE_USERNAME")
+            result["username"] = load_secret("CONFIG_DATABASE_USER")
         except UndefinedValueError:
             pass
         try:
-            result["password"] = load_secret("SENSORS_DATABASE_PASSWORD")
+            result["password"] = load_secret("CONFIG_DATABASE_PASSWORD")
         except UndefinedValueError:
             pass
 

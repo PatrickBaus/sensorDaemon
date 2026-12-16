@@ -19,11 +19,11 @@ from node_logs import NodeLogHandler, not_published_below_info
 @pytest.fixture(name="environment")
 def environment_fixture(monkeypatch):
     """The environment variables that Kraken needs to start."""
-    for name in ("NODE_ID", "MQTT_CLIENT_USER", "MQTT_CLIENT_PASSWORD", "SENSORS_DATABASE_USERNAME"):
+    for name in ("NODE_ID", "MQTT_CLIENT_USER", "MQTT_CLIENT_PASSWORD", "CONFIG_DATABASE_USER"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(f"{name}_FILE", raising=False)
     monkeypatch.setenv("MQTT_HOST", "broker.example")
-    monkeypatch.setenv("SENSORS_DATABASE_HOST", "mongodb://db.example")
+    monkeypatch.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")
     monkeypatch.setattr(kraken_ethernet, "running_in_container", lambda: False)
     return monkeypatch
 
@@ -57,8 +57,8 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
 
     password_file = tmp_path / "password"
     password_file.write_text("secret", encoding="utf-8")
-    environment.setenv("SENSORS_DATABASE_USERNAME", "kraken")
-    environment.setenv("SENSORS_DATABASE_PASSWORD_FILE", str(password_file))
+    environment.setenv("CONFIG_DATABASE_USER", "kraken")
+    environment.setenv("CONFIG_DATABASE_PASSWORD_FILE", str(password_file))
     environment.setenv("MQTT_CLIENT_USER", "kraken")
     assert Kraken.load_database_parameters() == {
         "host": "mongodb://db.example",
