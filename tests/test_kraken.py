@@ -166,6 +166,57 @@ async def test_kraken_exits_with_an_error_if_a_worker_stops(environment, caplog,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["CONFIG_DATABASE_HOST", "MQTT_HOST"])
+async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, caplog, name):
+    """A missing setting is logged without a traceback and Kraken exits with 1, it cannot be retried."""
+    environment.delenv(name)
+    fake_managers(environment, None)
+
+    with caplog.at_level("WARNING"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
+    assert [record.getMessage() for record in errors] == [
+        f"Cannot start Kraken: {name} not found. Declare it as envvar or define a default value."
+    ]
+    assert errors[0].exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_kraken_exits_with_an_error_if_the_node_id_is_invalid(environment, caplog):
+    """A NODE_ID that is not a UUID stops Kraken with 1."""
+    environment.setenv("NODE_ID", "node-1")
+    fake_managers(environment, None)
+
+    with caplog.at_level("CRITICAL"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    assert "Cannot start Kraken: NODE_ID is not a valid UUID: 'node-1'." in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_renamed_variables_are_named(environment, caplog):
+    """The old names of the variables are not read, but a warning names the new ones."""
+    environment.delenv("CONFIG_DATABASE_HOST")
+    environment.setenv("SENSORS_DATABASE_HOST", "mongodb://old.example")
+    environment.setenv("SENSORS_DATABASE_PASSWORD_FILE", "/run/secrets/old")
+    for name in ("SENSORS_DATABASE_HOST_FILE", "SENSORS_DATABASE_USERNAME", "SENSORS_DATABASE_USERNAME_FILE"):
+        environment.delenv(name, raising=False)
+    environment.delenv("SENSORS_DATABASE_PASSWORD", raising=False)
+    fake_managers(environment, None)
+
+    with caplog.at_level("WARNING"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    assert "SENSORS_DATABASE_HOST is no longer read. Rename it to CONFIG_DATABASE_HOST." in caplog.text
+    assert (
+        "SENSORS_DATABASE_PASSWORD_FILE is no longer read. Rename it to CONFIG_DATABASE_PASSWORD_FILE." in caplog.text
+    )
+    assert "Cannot start Kraken: CONFIG_DATABASE_HOST not found" in caplog.text
+    assert "USERNAME" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_errors_while_stopping_the_workers_are_logged(caplog):
     """If a worker fails while it is stopped, the error is logged."""
 

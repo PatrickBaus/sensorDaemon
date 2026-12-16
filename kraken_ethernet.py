@@ -55,6 +55,31 @@ from sensor_registry import sensor_registry
 MQTT_LOGGER = "mqtt"
 
 
+# The variables that were renamed: the old names are no longer read, but a warning names the new ones.
+RENAMED_VARIABLES = {
+    "SENSORS_DATABASE_HOST": "CONFIG_DATABASE_HOST",
+    "SENSORS_DATABASE_USERNAME": "CONFIG_DATABASE_USER",
+    "SENSORS_DATABASE_PASSWORD": "CONFIG_DATABASE_PASSWORD",
+}
+
+
+def renamed_variables() -> list[tuple[str, str]]:
+    """
+    Return the renamed variables that are still set, with their new names, also as secret files (``_FILE``).
+
+    Returns
+    -------
+    list of tuple of str
+        The pairs of the old and the new name.
+    """
+    return [
+        (f"{old}{suffix}", f"{new}{suffix}")
+        for old, new in RENAMED_VARIABLES.items()
+        for suffix in ("", "_FILE")
+        if config(f"{old}{suffix}", default=None) is not None
+    ]
+
+
 def load_secret(name: str, *args, **kwargs) -> str:
     """
     Loads a sensitive parameter either from the environment variable or Docker secret file. See
@@ -108,6 +133,28 @@ class Kraken:
         """
         self.__logger = logging.getLogger(__name__)
         self.__shutdown_event = asyncio.Event()
+
+    @staticmethod
+    def load_node_id() -> UUID | None:
+        """
+        Load the id of the node from the environment.
+
+        Returns
+        -------
+        UUID or None
+            The id, None if it is not set.
+
+        Raises
+        ------
+        ValueError
+            If NODE_ID is not a UUID.
+        """
+        try:
+            return config("NODE_ID", cast=UUID)
+        except UndefinedValueError:
+            return None
+        except ValueError:
+            raise ValueError(f"NODE_ID is not a valid UUID: {config('NODE_ID')!r}.") from None
 
     @staticmethod
     def load_database_parameters():
@@ -289,7 +336,8 @@ class Kraken:
         Returns
         -------
         int
-            The exit code. 0 if Kraken was shut down on request, 1 if a worker stopped unexpectedly.
+            The exit code. 0 if Kraken was shut down on request, 1 if a setting is missing or invalid, or if a worker
+            stopped unexpectedly.
         """
         exit_code = 0
         self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
@@ -301,12 +349,16 @@ class Kraken:
         for sig in signals:
             asyncio.get_running_loop().add_signal_handler(sig, lambda: asyncio.create_task(self.__shutdown()))
 
-        database_params = self.load_database_parameters()
-        mqtt_params = self.load_mqtt_parameters()
+        for old, new in renamed_variables():
+            self.__logger.warning("%s is no longer read. Rename it to %s.", old, new, extra=NOT_PUBLISHED)
         try:
-            node_id = config("NODE_ID", cast=UUID)
-        except UndefinedValueError:
-            node_id = None
+            database_params = self.load_database_parameters()
+            mqtt_params = self.load_mqtt_parameters()
+            node_id = self.load_node_id()
+        except (UndefinedValueError, ValueError) as exc:
+            # A missing or invalid setting: there is nothing to retry
+            self.__logger.critical("Cannot start Kraken: %s", exc, extra=NOT_PUBLISHED)
+            return 1
 
         if node_id is None:
             self.__logger.warning(
