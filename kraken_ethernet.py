@@ -110,6 +110,28 @@ class Kraken:
         self.__shutdown_event = asyncio.Event()
 
     @staticmethod
+    def load_node_id() -> UUID | None:
+        """
+        Load the id of the node from the environment.
+
+        Returns
+        -------
+        UUID or None
+            The id, None if it is not set.
+
+        Raises
+        ------
+        ValueError
+            If NODE_ID is not a UUID.
+        """
+        try:
+            return config("NODE_ID", cast=UUID)
+        except UndefinedValueError:
+            return None
+        except ValueError:
+            raise ValueError(f"NODE_ID is not a valid UUID: {config('NODE_ID')!r}.") from None
+
+    @staticmethod
     def load_database_parameters():
         """Loads database parameters from env variables"""
         result = {"host": config("CONFIG_DATABASE_HOST")}
@@ -289,7 +311,8 @@ class Kraken:
         Returns
         -------
         int
-            The exit code. 0 if Kraken was shut down on request, 1 if a worker stopped unexpectedly.
+            The exit code. 0 if Kraken was shut down on request, 1 if a setting is missing or invalid, or if a worker
+            stopped unexpectedly.
         """
         exit_code = 0
         self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
@@ -301,12 +324,14 @@ class Kraken:
         for sig in signals:
             asyncio.get_running_loop().add_signal_handler(sig, lambda: asyncio.create_task(self.__shutdown()))
 
-        database_params = self.load_database_parameters()
-        mqtt_params = self.load_mqtt_parameters()
         try:
-            node_id = config("NODE_ID", cast=UUID)
-        except UndefinedValueError:
-            node_id = None
+            database_params = self.load_database_parameters()
+            mqtt_params = self.load_mqtt_parameters()
+            node_id = self.load_node_id()
+        except (UndefinedValueError, ValueError) as exc:
+            # A missing or invalid setting: there is nothing to retry
+            self.__logger.critical("Cannot start Kraken: %s", exc, extra=NOT_PUBLISHED)
+            return 1
 
         if node_id is None:
             self.__logger.warning(
