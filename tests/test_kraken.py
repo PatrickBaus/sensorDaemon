@@ -195,28 +195,6 @@ async def test_kraken_exits_with_an_error_if_the_node_id_is_invalid(environment,
 
 
 @pytest.mark.asyncio
-async def test_the_renamed_variables_are_named(environment, caplog):
-    """The old names of the variables are not read, but a warning names the new ones."""
-    environment.delenv("CONFIG_DATABASE_HOST")
-    environment.setenv("SENSORS_DATABASE_HOST", "mongodb://old.example")
-    environment.setenv("SENSORS_DATABASE_PASSWORD_FILE", "/run/secrets/old")
-    for name in ("SENSORS_DATABASE_HOST_FILE", "SENSORS_DATABASE_USERNAME", "SENSORS_DATABASE_USERNAME_FILE"):
-        environment.delenv(name, raising=False)
-    environment.delenv("SENSORS_DATABASE_PASSWORD", raising=False)
-    fake_managers(environment, None)
-
-    with caplog.at_level("WARNING"):
-        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
-
-    assert "SENSORS_DATABASE_HOST is no longer read. Rename it to CONFIG_DATABASE_HOST." in caplog.text
-    assert (
-        "SENSORS_DATABASE_PASSWORD_FILE is no longer read. Rename it to CONFIG_DATABASE_PASSWORD_FILE." in caplog.text
-    )
-    assert "Cannot start Kraken: CONFIG_DATABASE_HOST not found" in caplog.text
-    assert "USERNAME" not in caplog.text
-
-
-@pytest.mark.asyncio
 async def test_errors_while_stopping_the_workers_are_logged(caplog):
     """If a worker fails while it is stopped, the error is logged."""
 

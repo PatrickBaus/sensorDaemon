@@ -55,31 +55,6 @@ from sensor_registry import sensor_registry
 MQTT_LOGGER = "mqtt"
 
 
-# The variables that were renamed: the old names are no longer read, but a warning names the new ones.
-RENAMED_VARIABLES = {
-    "SENSORS_DATABASE_HOST": "CONFIG_DATABASE_HOST",
-    "SENSORS_DATABASE_USERNAME": "CONFIG_DATABASE_USER",
-    "SENSORS_DATABASE_PASSWORD": "CONFIG_DATABASE_PASSWORD",
-}
-
-
-def renamed_variables() -> list[tuple[str, str]]:
-    """
-    Return the renamed variables that are still set, with their new names, also as secret files (``_FILE``).
-
-    Returns
-    -------
-    list of tuple of str
-        The pairs of the old and the new name.
-    """
-    return [
-        (f"{old}{suffix}", f"{new}{suffix}")
-        for old, new in RENAMED_VARIABLES.items()
-        for suffix in ("", "_FILE")
-        if config(f"{old}{suffix}", default=None) is not None
-    ]
-
-
 def load_secret(name: str, *args, **kwargs) -> str:
     """
     Loads a sensitive parameter either from the environment variable or Docker secret file. See
@@ -349,8 +324,6 @@ class Kraken:
         for sig in signals:
             asyncio.get_running_loop().add_signal_handler(sig, lambda: asyncio.create_task(self.__shutdown()))
 
-        for old, new in renamed_variables():
-            self.__logger.warning("%s is no longer read. Rename it to %s.", old, new, extra=NOT_PUBLISHED)
         try:
             database_params = self.load_database_parameters()
             mqtt_params = self.load_mqtt_parameters()
