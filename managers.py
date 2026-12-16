@@ -1058,6 +1058,22 @@ class HostManager:  # pylint: disable=too-few-public-methods
             config["node_id"] in UNASSIGNED_NODE_IDS or node_id is None or config["node_id"] == node_id
         )
 
+    def _served_config(self, config: dict[str, Any] | None) -> dict[str, Any] | None:
+        """
+        Filter out the configs, that are not served by this node.
+
+        Parameters
+        ----------
+        config: dict or None
+            The configuration dictionary
+
+        Returns
+        -------
+        dict or None
+            The config if it is served by this node, else None.
+        """
+        return config if self._is_served(self.__node_id, config) else None
+
     async def run(self) -> None:
         """
         The main task that reads data from the sensors and pushes it onto the event_bus.
@@ -1073,7 +1089,7 @@ class HostManager:  # pylint: disable=too-few-public-methods
             )
             | pipe.until(lambda config: config is None)
             # A disabled host is still served, so that its state is published
-            | pipe.map(lambda config: config if self._is_served(self.__node_id, config) else None)
+            | pipe.map(self._served_config)
             | pipe.map(lambda config: (self._create_transport(config), config is not None and config["enabled"]))
             | pipe.switchmap(lambda item: stream.empty() if item[0] is None else self._serve_host(*item))
             | pipe.action(lambda data: event_bus.publish("wamp/publish", data))
