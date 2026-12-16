@@ -1,8 +1,9 @@
 """Fixtures shared by the tests."""
 
 import copy
+from typing import Any
 
-import mongomock
+import mongomock.collection
 import pytest
 
 from async_event_bus import event_bus
@@ -32,7 +33,7 @@ def mongomock_partial_indexes(monkeypatch):
 @pytest.fixture(name="tinkerforge_database")
 def tinkerforge_database_fixture():
     """Serve the configs of Tinkerforge bricklets over the event bus, like the database does."""
-    configs = {}
+    configs: dict[Any, Any] = {}
 
     async def get_config(uid):
         # The database returns a new document for each query. The sensor changes the config it receives.

@@ -250,7 +250,12 @@ class TestGenericDriverMixin:
         on_read = partial(read_generator)
         config = {"on_read": (on_read, 0.75), "interval": 10}
         timeouts = []
-        monkeypatch.setattr(driver, "_timeout", lambda func, timeout: timeouts.append((func, timeout)) or Pipeable())
+
+        def fake_timeout(func, timeout):
+            timeouts.append((func, timeout))
+            return Pipeable()
+
+        monkeypatch.setattr(driver, "_timeout", fake_timeout)
 
         result = driver._read_device(config)
 
@@ -270,7 +275,12 @@ class TestGenericDriverMixin:
         on_read = partial(lambda: [1, 2, 3])
         config = {"on_read": (on_read, 0.5), "interval": 2.0}
         timeouts = []
-        monkeypatch.setattr(driver, "_timeout", lambda func, timeout: timeouts.append((func, timeout)) or Pipeable())
+
+        def fake_timeout(func, timeout):
+            timeouts.append((func, timeout))
+            return Pipeable()
+
+        monkeypatch.setattr(driver, "_timeout", fake_timeout)
 
         result = driver._read_device(config)
 

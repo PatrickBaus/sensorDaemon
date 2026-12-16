@@ -30,7 +30,7 @@ import sys
 
 # noinspection PyPackageRequirements
 import uuid
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 from uuid import UUID
 
 from decouple import UndefinedValueError, config
@@ -350,7 +350,7 @@ class Kraken:
 
         self._attach_node_log(log_handler)
 
-        tasks = set()
+        tasks: set[asyncio.Task[Any]] = set()
         mqtt_task = asyncio.create_task(mqtt_manager.run(), name="MQTT manager")
         tasks.add(mqtt_task)
         # Start the presence manager before the host manager, so that it is subscribed to the event bus before the

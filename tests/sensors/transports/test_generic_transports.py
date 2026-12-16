@@ -9,7 +9,7 @@ import dataclasses
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from aiostream import operator, pipe
@@ -109,7 +109,7 @@ def scpi_sensor_config(host_uuid, sensor_uuid):
 @pytest.fixture(name="generic_sensor_database")
 def generic_sensor_database_fixture():
     """Serve the configs of generic sensors over the event bus, like the database does."""
-    configs = {}
+    configs: dict[UUID, dict[str, Any]] = {}
 
     async def get_config(host_uuid):
         # The database returns a new document for each query. The sensor changes the config it receives.

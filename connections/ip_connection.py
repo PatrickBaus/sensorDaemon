@@ -280,6 +280,7 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         """
         if not self.is_connected:
             return
+        assert self.__writer is not None
         # Flush data
         try:
             self.__writer.write_eof()

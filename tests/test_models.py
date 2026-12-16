@@ -5,14 +5,15 @@ models/tests, these tests cover what the beanie documents add.
 
 import time
 from datetime import UTC, datetime
+from typing import Any
 
 import kraken_config_models
 import pymongo
 import pytest
 import pytest_asyncio
 from beanie import Document, PydanticObjectId, init_beanie
-from mongomock_motor import AsyncMongoMockClient
-from pydantic import ValidationError
+from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockDatabase
+from pydantic import BaseModel, ValidationError
 
 from database.models import (
     FunctionCall,
@@ -27,7 +28,7 @@ from database.models import (
 )
 
 # The documents of the daemon and the plain models they are made of
-DOCUMENTS = [
+DOCUMENTS: list[tuple[type[Document], type[BaseModel]]] = [
     (SensorHostModel, kraken_config_models.SensorHostModel),
     (TinkerforgeSensorModel, kraken_config_models.TinkerforgeSensorModel),
     (LabnodeSensorModel, kraken_config_models.LabnodeSensorModel),
@@ -38,7 +39,7 @@ DOCUMENTS = [
 @pytest_asyncio.fixture(name="beanie_database", autouse=True)
 async def beanie_database_fixture():
     """Beanie validates documents only after it was initialized, so the tests do not depend on the ones before."""
-    database = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
+    database: AsyncMongoMockDatabase[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
     await init_beanie(
         database=database, document_models=[TimeStampedDocument] + [document for document, _ in DOCUMENTS]
     )
@@ -110,7 +111,7 @@ async def test_the_collections_are_those_of_the_collection_metadata(beanie_datab
 @pytest.mark.asyncio
 async def test_only_one_enabled_host_may_use_a_hostname_and_port():
     """A hostname may move to another device, so a disabled host may keep it. Two enabled hosts may not share it."""
-    host = {
+    host: dict[str, Any] = {
         "hostname": "192.0.2.1",
         "port": 1234,
         "pad": None,

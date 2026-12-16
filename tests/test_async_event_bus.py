@@ -91,7 +91,7 @@ async def test_unsubscribing_removes_the_topic_when_the_last_subscriber_leaves()
     await second.aclose()  # no subscriber left
     event_bus.publish("test/topic", 2)
 
-    assert event_bus._AsyncEventBus__subscribers == {}  # pylint: disable=protected-access
+    assert event_bus._AsyncEventBus__subscribers == {}  # type: ignore[attr-defined]  # pylint: disable=protected-access
 
 
 def test_a_topic_can_only_be_registered_once():

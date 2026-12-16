@@ -8,6 +8,7 @@ import gc
 import struct
 from decimal import Decimal
 from functools import partial
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from tinkerforge_async.bricklet_ptc_v2 import BrickletPtcV2
 from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, CallbackID
 from tinkerforge_async.bricklet_thermocouple_v2 import BrickletThermocoupleV2
 from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallbackConfiguration, ThresholdOption
-from tinkerforge_async.ip_connection import NotConnectedError
+from tinkerforge_async.ip_connection import IPConnectionAsync, NotConnectedError
 from tinkerforge_async.ip_connection_helper import pack_payload
 
 from async_event_bus import TopicNotRegisteredError, event_bus
@@ -97,7 +98,8 @@ async def test_invalid_sid_disables_only_this_sensor(device_class, sid, caplog):
 @pytest.mark.asyncio
 async def test_a_configuration_without_threshold_option_is_applied():
     """A configuration read back from a device has no option (None) if the channel has no thresholds."""
-    device = BrickletTemperatureV2(12345, fake_ip_connection())
+    ipcon = fake_ip_connection()
+    device = BrickletTemperatureV2(12345, ipcon)
     config = AdvancedCallbackConfiguration(
         period=Decimal("0.5"), value_has_to_change=True, option=None, minimum=None, maximum=None
     )
@@ -105,7 +107,7 @@ async def test_a_configuration_without_threshold_option_is_applied():
     await TinkerforgeSensor(device)._apply_callback_configuration(0, config)
 
     # Payload: period (uint32, ms), value_has_to_change (bool), option (char), minimum, maximum
-    request = device.ipcon.send_request.await_args_list[0].kwargs
+    request = ipcon.send_request.await_args_list[0].kwargs
     period, value_has_to_change, option = struct.unpack_from("<I?c", request["data"])
     assert (period, value_has_to_change, option) == (500, True, ThresholdOption.OFF.value.encode())
 
@@ -113,13 +115,14 @@ async def test_a_configuration_without_threshold_option_is_applied():
 @pytest.mark.asyncio
 async def test_a_simple_configuration_is_applied():
     """The Isolator Bricklet returns a SimpleCallbackConfiguration, which has no thresholds."""
-    device = BrickletIsolator(12345, fake_ip_connection())
+    ipcon = fake_ip_connection()
+    device = BrickletIsolator(12345, ipcon)
 
     await TinkerforgeSensor(device)._apply_callback_configuration(
         0, SimpleCallbackConfiguration(period=Decimal(2), value_has_to_change=False)
     )
 
-    request = device.ipcon.send_request.await_args_list[0].kwargs
+    request = ipcon.send_request.await_args_list[0].kwargs
     assert struct.unpack_from("<I?", request["data"]) == (2000, False)
 
 
@@ -138,7 +141,7 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
     when the bricklet is disconnected.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
     tinkerforge_database[12345] = tinkerforge_config(
         12345,
@@ -201,7 +204,7 @@ async def test_a_bricklet_without_a_config_is_announced(tinkerforge_database, ca
     del tinkerforge_database  # The database is empty
     host_uuid, sensor_uuid = uuid4(), uuid4()
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     collector, events = await collect_presence_events()
     with caplog.at_level("INFO"):
         async with streamcontext(TinkerforgeSensor(device, host=host_uuid).stream_data()) as data:
@@ -239,7 +242,7 @@ async def test_a_reset_bricklet_is_configured_again(tinkerforge_database, monkey
     """
     monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(
         12345,
         uuid4(),
@@ -285,7 +288,7 @@ async def test_a_bricklet_is_monitored_once_for_all_of_its_sensors(tinkerforge_d
     """
     monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
-    device = BrickletHumidityV2(12345, connection)
+    device = BrickletHumidityV2(12345, cast(IPConnectionAsync, connection))
     config = tinkerforge_config(12345, uuid4())
     config["config"]["1"] = dict(config["config"]["0"], topic="sensors/humidity_temperature")
     tinkerforge_database[12345] = config
@@ -322,7 +325,7 @@ async def test_a_bricklet_without_sensors_is_not_monitored(tinkerforge_database,
     """
     monkeypatch.setattr("sensors.drivers.tinkerforge.MONITOR_INTERVAL", 0.01)
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     config = tinkerforge_config(
         12345,
         uuid4(),
@@ -363,7 +366,7 @@ async def test_the_edge_counter_is_stopped_with_its_sensor(tinkerforge_database)
     by a task, that was never stopped.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletIO4V2(4444, connection)
+    device = BrickletIO4V2(4444, cast(IPConnectionAsync, connection))
     tinkerforge_database[4444] = edge_count_config(4444)
 
     def polls():
@@ -380,14 +383,14 @@ async def test_the_edge_counter_is_stopped_with_its_sensor(tinkerforge_database)
 
 
 @pytest.mark.asyncio
-async def test_an_edge_counter_that_lost_its_connection_ends_the_sensor(tinkerforge_database, caplog):
+async def test_an_edge_counter_that_lost_its_connection_ends_the_sensor(tinkerforge_database, caplog, monkeypatch):
     """
     When the connection to the host is closed, e.g. because the host is served by another node now, polling the edge
     counter fails with a NotConnectedError. The error ends the sensor like any other connection error. Up to
     tinkerforge_async 3.2.1, it was lost in a task and reported as "Task exception was never retrieved".
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletIO4V2(4444, connection)
+    device = BrickletIO4V2(4444, cast(IPConnectionAsync, connection))
     tinkerforge_database[4444] = edge_count_config(4444)
     original = connection.send_request
     polls = 0
@@ -399,7 +402,7 @@ async def test_an_edge_counter_that_lost_its_connection_ends_the_sensor(tinkerfo
             raise NotConnectedError("Tinkerforge IP Connection to 192.0.2.1:4223 not connected.")
         return await original(device, function_id, *args, **kwargs)
 
-    connection.send_request = send_request
+    monkeypatch.setattr(connection, "send_request", send_request)
 
     with caplog.at_level("DEBUG"):
         async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
@@ -419,7 +422,7 @@ async def test_an_edge_counter_that_lost_its_connection_ends_the_sensor(tinkerfo
 async def test_a_config_with_an_unknown_on_connect_function_is_ignored(tinkerforge_database, caplog):
     """A config whose on_connect functions do not exist is logged and the bricklet is not configured."""
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(
         12345, uuid4(), on_connect=[{"function": "does_not_exist", "args": [], "kwargs": {}, "timeout": 1}]
     )
@@ -456,7 +459,7 @@ async def test_an_invalid_on_connect_call_disables_only_this_sensor(tinkerforge_
     again.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletIO4V2(4444, connection)
+    device = BrickletIO4V2(4444, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
     valid_call = {"function": "set_status_led_config", "args": [0], "kwargs": {}, "timeout": 1}
     tinkerforge_database[4444] = tinkerforge_config(4444, sensor_uuid, on_connect=[call, valid_call])
@@ -498,11 +501,13 @@ async def test_a_timeout_of_an_on_connect_call_is_not_a_configuration_error():
 
 
 @pytest.mark.asyncio
-async def test_a_sensor_rejected_by_the_device_is_disabled(caplog):
+async def test_a_sensor_rejected_by_the_device_is_disabled(caplog, monkeypatch):
     """If the device does not accept the callback period (it reads back 0), the sensor is disabled."""
     device = BrickletTemperatureV2(12345, fake_ip_connection())
-    device.get_callback_configuration = AsyncMock(
-        return_value=AdvancedCallbackConfiguration(Decimal(0), False, ThresholdOption.OFF, None, None)
+    monkeypatch.setattr(
+        device,
+        "get_callback_configuration",
+        AsyncMock(return_value=AdvancedCallbackConfiguration(Decimal(0), False, ThresholdOption.OFF, None, None)),
     )
     callback_config = AdvancedCallbackConfiguration(Decimal(1), False, ThresholdOption.OFF, None, None)
 
@@ -577,15 +582,12 @@ async def test_a_bricklet_is_announced_by_the_id_of_its_config():
     ]
 
 
-def test_a_bricklet_without_a_host_is_not_announced():
+def test_a_bricklet_without_a_host_is_not_announced(monkeypatch):
     """Without a host, a bricklet cannot be announced."""
     sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()))
     published = Mock()
-    original, event_bus.publish = event_bus.publish, published
-    try:
-        sensor._announce({"uuid": uuid4()})  # pylint: disable=protected-access
-    finally:
-        event_bus.publish = original
+    monkeypatch.setattr(event_bus, "publish", published)
+    sensor._announce({"uuid": uuid4()})  # pylint: disable=protected-access
     published.assert_not_called()
 
 
@@ -598,7 +600,7 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
     """
     connection = FakeTinkerforgeConnection()
     connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
-    device = BrickletPtcV2(5555, connection)
+    device = BrickletPtcV2(5555, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
     on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
     tinkerforge_database[5555] = tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
@@ -636,7 +638,7 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enum
     """
     connection = FakeTinkerforgeConnection()
     connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
-    device = BrickletPtcV2(5555, connection)
+    device = BrickletPtcV2(5555, cast(IPConnectionAsync, connection))
     on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
     tinkerforge_database[5555] = tinkerforge_config(5555, uuid4(), on_connect=on_connect)
 

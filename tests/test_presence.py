@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+from typing import Any
 from uuid import UUID, uuid4
 
 import aiomqtt
@@ -100,7 +101,9 @@ class FakeBroker:  # pylint: disable=too-few-public-methods
 @pytest.fixture
 def broker_params():
     """Return valid MQTT broker parameters."""
-    return managers.MQTTParams(hosts="broker.example:1883,other.example:1884", username="user", password="secret")
+    return managers.MQTTParams.model_validate(
+        {"hosts": "broker.example:1883,other.example:1884", "username": "user", "password": "secret"}
+    )
 
 
 @pytest.fixture
@@ -123,13 +126,17 @@ def dev(number):
 
 def found(number=12345, host=HOST, **kwargs):
     """A DeviceFoundEvent of a device, whose uuid is derived from a number"""
-    values = {"driver": "Temperature Bricklet 2.0", "label": "Lab temperature", "enabled": True} | kwargs
+    values: dict[str, Any] = {
+        "driver": "Temperature Bricklet 2.0",
+        "label": "Lab temperature",
+        "enabled": True,
+    } | kwargs
     return DeviceFoundEvent(host_uuid=host, device_uuid=dev(number), **values)
 
 
 def host_state(host=HOST, **kwargs):
     """A HostStateEvent of a host"""
-    values = {
+    values: dict[str, Any] = {
         "driver": "tinkerforge2",
         "label": "Stack",
         "address": "192.0.2.1:4223",
@@ -214,7 +221,7 @@ def test_the_topics_and_payloads(broker_params):
 def test_the_client_id(broker_params):
     """The presence manager connects with the node id as client id."""
     manager = managers.PresenceManager(node_status(), broker_params)
-    assert manager._PresenceManager__client_id == str(NODE_ID)
+    assert getattr(manager, "_PresenceManager__client_id") == str(NODE_ID)
 
 
 def test_the_lifecycle_of_a_device(broker_params, caplog):
@@ -230,7 +237,7 @@ def test_the_lifecycle_of_a_device(broker_params, caplog):
 
     manager.handle_event(found(1))  # Enumerated again: nothing changed
     assert manager.devices[(HOST, dev(1))] is first
-    manager._PresenceManager__pending.clear()  # Published
+    getattr(manager, "_PresenceManager__pending").clear()  # Published
     manager.handle_event(found(1, label="Renamed", enabled=False))  # The config changed: the start is kept
     assert list(manager.pending) == [info]  # It is still online
     renamed = manager.devices[(HOST, dev(1))]
@@ -278,7 +285,7 @@ def test_all_devices_of_a_host_are_removed_when_it_disconnects_gracefully(broker
     manager.handle_event(found(2))
     manager.handle_event(found(3, host=OTHER_HOST))
     manager.handle_event(DeviceLostEvent(host_uuid=HOST, device_uuid=dev(2)))  # The sensor stopped first: offline
-    manager._PresenceManager__pending.clear()  # Published
+    getattr(manager, "_PresenceManager__pending").clear()  # Published
     manager.handle_event(DeviceLostEvent(host_uuid=HOST, removed=True))
     assert manager.online == {(OTHER_HOST, dev(3)): True}
     assert manager.pending == {
@@ -315,13 +322,13 @@ def test_the_lifecycle_of_a_host(broker_params):
     assert manager.pending[info] == manager.host_info(host_state())
     assert manager.pending[online] == "false"
 
-    manager._PresenceManager__pending.clear()  # Published
+    getattr(manager, "_PresenceManager__pending").clear()  # Published
     manager.handle_event(host_state(connected=True))  # Connected: the info, i.e. the start, does not change
     assert manager.hosts[HOST] == host_state(connected=True)
     assert manager.pending == {online: "true"}
     manager.handle_event(host_state(connected=True))  # Announced again without a change: nothing to publish
     assert manager.pending == {online: "true"}
-    manager._PresenceManager__pending.clear()  # Published
+    getattr(manager, "_PresenceManager__pending").clear()  # Published
     manager.handle_event(host_state(connected=True, label="New"))  # Still connected
     assert list(manager.pending) == [info]
     assert json.loads(manager.pending[info])["started"] == 1700000000.0
@@ -382,7 +389,7 @@ async def test_hosts_and_devices_are_published_updated_and_deleted(broker_params
 
 
 @pytest.mark.asyncio
-async def test_changes_while_publishing(broker_params, broker):
+async def test_changes_while_publishing(broker_params, broker, monkeypatch):
     """A change of a topic while its previous message is being published is published afterwards."""
     manager = managers.PresenceManager(node_status(), broker_params)
     manager.handle_event(found())
@@ -394,13 +401,10 @@ async def test_changes_while_publishing(broker_params, broker):
         if len(self.published) == 1:
             manager.handle_event(DeviceLostEvent(host_uuid=HOST, removed=True))
 
-    RecordingClient.publish = publish_and_remove
-    try:
-        task = asyncio.create_task(manager._publisher())
-        await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 3)
-        await stop(task)
-    finally:
-        RecordingClient.publish = publish
+    monkeypatch.setattr(RecordingClient, "publish", publish_and_remove)
+    task = asyncio.create_task(manager._publisher())
+    await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 3)
+    await stop(task)
     assert [(short(topic), payload is None) for topic, payload, _, _ in broker.clients[0].published] == [
         ("12345/info", False),
         ("12345/info", True),  # Deleted again, because it changed while it was published

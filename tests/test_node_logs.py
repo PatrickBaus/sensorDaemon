@@ -164,7 +164,7 @@ def test_long_messages_and_exceptions_are_shortened(handler):
 
 def test_a_broken_log_record_is_handled_by_logging(handler, monkeypatch):
     """A record that cannot be formatted is reported by the logging module and not stored."""
-    handle_error = []
+    handle_error: list[logging.LogRecord] = []
     monkeypatch.setattr(handler, "handleError", handle_error.append)
     record = logging.LogRecord("test_node_logs", logging.ERROR, __file__, 1, "%i", ("not a number",), None)
     handler.emit(record)

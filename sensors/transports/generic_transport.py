@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from aiostream import pipe, stream
+from aiostream import Stream, pipe, stream
 
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceLostEvent
@@ -52,6 +52,16 @@ class GenericTransport:
             The name of the transport. Like Ethernet, GPIB, etc.
         """
         return self.__name
+
+    @property
+    def uri(self) -> str:
+        """
+        Returns
+        -------
+        str
+            The address of the transport. Must be implemented by the transport.
+        """
+        raise NotImplementedError
 
     @property
     def label(self) -> str:
@@ -103,7 +113,7 @@ class GenericTransport:
         self.__presences: dict[tuple[UUID, str], DevicePresence] = {}
 
     @staticmethod
-    def _create_device(transport: Any, config: dict[str, Any]):
+    def _create_device(transport: Any, config: dict[str, Any] | None) -> tuple[dict[str, Any] | None, Any]:
         if config is None:
             return None, None
         try:
@@ -116,6 +126,27 @@ class GenericTransport:
             # database updates.
             logging.getLogger(__name__).exception("Error while creating device '%s'", config["driver"])
         return None, None
+
+    def _stream_device(self, config: dict[str, Any] | None, device: Any) -> Stream:
+        """
+        Stream the data of a device. A config without a device, because it was removed or has no driver, streams
+        nothing.
+
+        Parameters
+        ----------
+        config: dict or None
+            The sensor config of the device
+        device: Any
+            The sensor driver of the device or None
+
+        Returns
+        -------
+        Stream of DataEvent
+            The data of the device
+        """
+        if config is None or device is None:
+            return stream.empty()
+        return device.stream_data(config, self._presence(config, device))
 
     def _presence(self, config: dict[str, Any], device: Any) -> DevicePresence:
         """
@@ -191,11 +222,7 @@ class GenericTransport:
                 stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{transport.uuid}/add")),
             )
             | pipe.map(lambda config: self._create_device(transport, config))
-            | pipe.starmap(
-                lambda config, device: (
-                    stream.empty() if device is None else device.stream_data(config, self._presence(config, device))
-                )
-            )
+            | pipe.map(lambda item: self._stream_device(*item))
             | pipe.switch()
             | context.pipe(
                 transport,

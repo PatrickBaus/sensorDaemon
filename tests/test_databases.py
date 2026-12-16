@@ -5,6 +5,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -12,13 +13,13 @@ import pymongo
 import pytest
 import pytest_asyncio
 from beanie import init_beanie
-from mongomock_motor import AsyncMongoMockClient
+from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockDatabase
 
 import databases
 from async_event_bus import TopicNotRegisteredError, event_bus
 from data_types import ChangeType
 from database.models import (
-    BaseDocument,
+    DeviceDocument,
     FunctionCall,
     GenericSensorModel,
     LabnodeSensorConfigModel,
@@ -162,14 +163,12 @@ async def test_monitor_database_skips_invalid_documents(caplog):
 # The connection and the contexts that serve the configs. The queries run on an in-memory MongoDB (mongomock-motor).
 # ----------------------------------------------------------------------------------------------------------------------
 
-DOCUMENT_MODELS = [BaseDocument, SensorHostModel, TinkerforgeSensorModel, LabnodeSensorModel, GenericSensorModel]
-
 
 @pytest_asyncio.fixture(name="database")
 async def database_fixture():
     """An empty in-memory configuration database."""
-    database = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
-    await init_beanie(database=database, document_models=DOCUMENT_MODELS)
+    database: AsyncMongoMockDatabase[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
+    await init_beanie(database=database, document_models=databases.DOCUMENT_MODELS)
     return database
 
 
@@ -243,7 +242,7 @@ async def test_an_outdated_unique_index_is_replaced(monkeypatch, caplog):
     Older versions created a unique index on (hostname, port) of all hosts. It has the same name as the index of the
     enabled hosts, so MongoDB does not create the new one. It is replaced, other indexes are kept.
     """
-    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
     hosts = client.sensor_config.SensorHost
     await hosts.create_index([("hostname", 1), ("port", 1)], unique=True)
     await hosts.create_index([("label", 1)])
@@ -281,7 +280,7 @@ async def test_the_configs_are_served_if_the_indexes_cannot_be_created(monkeypat
     """An error while creating the indexes is logged once. The daemon runs without the indexes instead of retrying."""
     init = AsyncMock(side_effect=[error, None])
     monkeypatch.setattr(databases, "init_beanie", init)
-    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
     monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
 
     with caplog.at_level("ERROR"):
@@ -291,14 +290,15 @@ async def test_the_configs_are_served_if_the_indexes_cannot_be_created(monkeypat
     assert caplog.text.count("Cannot create the indexes of the config database") == 1
     assert message in caplog.text
     assert init.await_count == 2
+    assert init.await_args is not None
     assert init.await_args.kwargs["skip_indexes"] is True
 
 
 @pytest.mark.asyncio
 async def test_existing_duplicates_are_logged_and_the_indexes_skipped(monkeypatch, caplog):
     """Enabled hosts, that share a hostname and port, from before the index, do not stop the daemon."""
-    client = AsyncMongoMockClient(uuidRepresentation="standard")
-    await init_beanie(database=client.sensor_config, document_models=DOCUMENT_MODELS, skip_indexes=True)
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
+    await init_beanie(database=client.sensor_config, document_models=databases.DOCUMENT_MODELS, skip_indexes=True)
     host = host_document().model_dump(exclude={"id", "enabled"})
     for label, enabled in (("Old", True), ("New", True), ("Disabled", False)):
         await SensorHostModel(**{**host, "label": label}, enabled=enabled).insert()
@@ -321,7 +321,7 @@ async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, c
     """The connection is retried until the database is reachable. The error is logged once."""
     init = AsyncMock(side_effect=[pymongo.errors.AutoReconnect("down"), pymongo.errors.AutoReconnect("down"), None])
     monkeypatch.setattr(databases, "init_beanie", init)
-    client = AsyncMongoMockClient(uuidRepresentation="standard")
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
     monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
     monkeypatch.setattr(databases.asyncio, "sleep", AsyncMock())
 
@@ -364,7 +364,7 @@ async def test_the_base_context_must_be_implemented():
 def test_database_errors_are_logged_once(error_code, message, caplog):
     """Each error is logged with a description. A repeated error is not logged again."""
     context = databases.Context(topic="test")
-    model = SimpleNamespace(get_settings=lambda: SimpleNamespace(name="SensorHost"))
+    model = cast(type[DeviceDocument], SimpleNamespace(get_settings=lambda: SimpleNamespace(name="SensorHost")))
     with caplog.at_level("INFO"):
         context._log_database_error(model, error_code, previous_error_code=0, timeout=1)
         context._log_database_error(model, error_code, previous_error_code=error_code, timeout=1)
@@ -374,7 +374,7 @@ def test_database_errors_are_logged_once(error_code, message, caplog):
 
 def test_the_name_of_a_model_without_settings():
     """A model without a collection name is named by its class."""
-    model = SimpleNamespace(get_settings=lambda: None)
+    model = cast(type[DeviceDocument], SimpleNamespace(get_settings=lambda: None))
     assert databases.Context._database_name(model) == str(model)
 
 

@@ -8,6 +8,7 @@ import dataclasses
 import errno
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID, uuid4
 
@@ -25,6 +26,9 @@ from database.models import HostBaseModel
 from errors import UnknownDriverError
 from node_status import NodeInfo, NodeStatus
 from sensor_registry import sensor_registry
+
+# The queue between the MQTT producer and its workers
+WorkerQueue = asyncio.Queue[tuple[str, dict[str, str | float | int]]]
 
 
 class FakeMqttClient:
@@ -58,7 +62,9 @@ class FakeMqttClient:
 @pytest.fixture
 def broker_params():
     """Return valid MQTT broker parameters."""
-    return managers.MQTTParams(hosts="broker.example:1883", username="user", password="secret")
+    return managers.MQTTParams.model_validate(
+        {"hosts": "broker.example:1883", "username": "user", "password": "secret"}
+    )
 
 
 @pytest.fixture
@@ -72,25 +78,29 @@ class TestMQTTParams:
 
     def test_single_host_uses_explicit_port(self):
         """Parse a single host and explicit port."""
-        params = managers.MQTTParams(hosts="broker.example:1234", username=None, password=None)
+        params = managers.MQTTParams.model_validate(
+            {"hosts": "broker.example:1234", "username": None, "password": None}
+        )
 
         assert params.hosts == [("broker.example", 1234)]
 
     def test_single_host_uses_default_port(self):
         """Use MQTT's default port when no port is supplied."""
-        params = managers.MQTTParams(hosts="broker.example", username=None, password=None)
+        params = managers.MQTTParams.model_validate({"hosts": "broker.example", "username": None, "password": None})
 
         assert params.hosts == [("broker.example", 1883)]
 
     def test_zero_port_uses_default_port(self):
         """Treat port zero as a request for the default port."""
-        params = managers.MQTTParams(hosts="broker.example:0", username=None, password=None)
+        params = managers.MQTTParams.model_validate({"hosts": "broker.example:0", "username": None, "password": None})
 
         assert params.hosts == [("broker.example", 1883)]
 
     def test_multiple_hosts_are_split_and_stripped(self):
         """Parse and trim a comma-separated host list."""
-        params = managers.MQTTParams(hosts=" broker1.example:1883,broker2.example:1884 ", username=None, password=None)
+        params = managers.MQTTParams.model_validate(
+            {"hosts": " broker1.example:1883,broker2.example:1884 ", "username": None, "password": None}
+        )
 
         assert params.hosts == [("broker1.example", 1883), ("broker2.example", 1884)]
 
@@ -98,7 +108,7 @@ class TestMQTTParams:
     def test_invalid_host_is_rejected(self, host):
         """Reject malformed hostnames and ports."""
         with pytest.raises((ValidationError, ValueError)):
-            managers.MQTTParams(hosts=host, username=None, password=None)
+            managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None})
 
     @pytest.mark.parametrize(
         "host,expected",
@@ -113,23 +123,27 @@ class TestMQTTParams:
     )
     def test_container_names_and_ip_addresses_are_accepted(self, host, expected):
         """Accept hostnames with underscores, IPv4 addresses and IPv6 addresses in brackets."""
-        assert managers.MQTTParams(hosts=host, username=None, password=None).hosts == [expected]
+        assert managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None}).hosts == [
+            expected
+        ]
 
     @pytest.mark.parametrize("host", ["::1", "[::1", "[not-an-ip]:1883", "host:", "host.-example", "a" * 64])
     def test_malformed_addresses_are_rejected(self, host):
         """Reject bare IPv6 addresses, invalid IPv6 addresses, empty ports and invalid labels."""
         with pytest.raises((ValidationError, ValueError)):
-            managers.MQTTParams(hosts=host, username=None, password=None)
+            managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None})
 
     def test_maximum_port_is_accepted(self):
         """Accept port 65535."""
-        params = managers.MQTTParams(hosts="broker.example:65535", username=None, password=None)
+        params = managers.MQTTParams.model_validate(
+            {"hosts": "broker.example:65535", "username": None, "password": None}
+        )
 
         assert params.hosts == [("broker.example", 65535)]
 
     def test_credentials_can_be_none(self):
         """Allow unauthenticated broker configuration."""
-        params = managers.MQTTParams(hosts="broker.example", username=None, password=None)
+        params = managers.MQTTParams.model_validate({"hosts": "broker.example", "username": None, "password": None})
 
         assert params.username is None
         assert params.password is None
@@ -224,7 +238,7 @@ class TestMqttManager:
             await asyncio.sleep(0)
 
         monkeypatch.setattr(managers.event_bus, "subscribe", subscribe)
-        queue = asyncio.Queue()
+        queue: WorkerQueue = asyncio.Queue()
 
         task = asyncio.create_task(mqtt_manager.producer(queue))
         await asyncio.sleep(0)
@@ -253,7 +267,7 @@ class TestMqttManager:
             await asyncio.sleep(0)
 
         monkeypatch.setattr(managers.event_bus, "subscribe", subscribe)
-        queue = asyncio.Queue()
+        queue: WorkerQueue = asyncio.Queue()
 
         with caplog.at_level("ERROR"):
             task = asyncio.create_task(mqtt_manager.producer(queue))
@@ -279,8 +293,8 @@ class TestMqttManager:
 
         monkeypatch.setattr(managers.aiomqtt, "Client", fake_client_factory)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-        queue = asyncio.Queue()
-        payload = {"value": 12.5, "unit": "V"}
+        queue: WorkerQueue = asyncio.Queue()
+        payload: dict[str, str | float | int] = {"value": 12.5, "unit": "V"}
         queue.put_nowait(("sensors/test", payload))
 
         task = asyncio.create_task(mqtt_manager.consumer(queue, "worker", reconnect_interval=0))
@@ -310,7 +324,7 @@ class TestMqttManager:
         fake_client = FakeMqttClient()
         monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: fake_client)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-        queue = asyncio.Queue()
+        queue: WorkerQueue = asyncio.Queue()
         queue.put_nowait(("sensors/test", {"value": value, "unit": "V"}))
 
         task = asyncio.create_task(mqtt_manager.consumer(queue, "worker", reconnect_interval=0))
@@ -329,7 +343,8 @@ class TestMqttManager:
         fake_client = FakeMqttClient()
         monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: fake_client)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-        real_queue = asyncio.Queue()
+        # The payload cannot be serialized, which is not covered by the type of the queue
+        real_queue: asyncio.Queue[Any] = asyncio.Queue()
         payload = {
             "timestamp": datetime(2100, 1, 1, 0, 0, 0, 0),
             "uuid": str(UUID("12345678-1234-5678-1234-567812345678")),
@@ -369,7 +384,7 @@ class TestMqttManager:
                 return None
 
         monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: RefusingClient())
-        queue = asyncio.Queue()
+        queue: WorkerQueue = asyncio.Queue()
 
         with caplog.at_level("ERROR"):
             task = asyncio.create_task(mqtt_manager.consumer(queue, "worker", reconnect_interval=0))
@@ -383,7 +398,7 @@ class TestMqttManager:
         """Delegate task cancellation to cancel_all_tasks."""
         cancel = AsyncMock()
         monkeypatch.setattr(managers, "cancel_all_tasks", cancel)
-        tasks = {Mock()}
+        tasks: set[asyncio.Task[Any]] = {Mock()}
 
         await mqtt_manager.cancel_tasks(tasks)
 
@@ -416,7 +431,7 @@ class TestDatabaseManager:
         manager = managers.DatabaseManager(host="mongodb://localhost")
 
         mongo.assert_called_once_with(host="mongodb://localhost")
-        assert manager._DatabaseManager__database_driver is database
+        assert manager._DatabaseManager__database_driver is database  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
     async def test_cancel_tasks_delegates_to_helper(self, monkeypatch):
@@ -424,7 +439,7 @@ class TestDatabaseManager:
         database = managers.DatabaseManager(host="mongodb://localhost")
         cancel = AsyncMock()
         monkeypatch.setattr(managers, "cancel_all_tasks", cancel)
-        tasks = {Mock()}
+        tasks: set[asyncio.Task[Any]] = {Mock()}
 
         await database.cancel_tasks(tasks)
 
@@ -520,8 +535,8 @@ class TestHostManager:
         node_id = UUID("12345678-1234-5678-1234-567812345678")
         manager = managers.HostManager(node_id)
 
-        assert manager._HostManager__node_id == node_id
-        assert manager._HostManager__topic == "db_autodiscovery_sensors"
+        assert manager._HostManager__node_id == node_id  # type: ignore[attr-defined]
+        assert manager._HostManager__topic == "db_autodiscovery_sensors"  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
     async def test_stream_transport_restarts_after_unexpected_error(self, caplog):
@@ -586,7 +601,7 @@ class TestMqttConsumerReconnects:
 
         monkeypatch.setattr(managers.aiomqtt, "Client", connect)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-        queue = asyncio.Queue()
+        queue: WorkerQueue = asyncio.Queue()
         queue.put_nowait(("sensors/test", {"value": 1}))
 
         with caplog.at_level("INFO"):
@@ -637,6 +652,7 @@ async def test_mqtt_manager_publishes_the_data_of_the_event_bus(broker_params, m
     with pytest.raises(asyncio.CancelledError):
         await task
 
+    assert client.publish.await_args is not None
     topic, payload = client.publish.await_args.args[0], client.publish.await_args.kwargs["payload"]
     assert topic == "sensors/t"
     assert '"uuid": "12345678-1234-5678-1234-567812345678"' in payload and '"value": 1' in payload

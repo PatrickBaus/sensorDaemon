@@ -41,4 +41,4 @@ def test_mqtt_hostnames_fail(hosts, expectation):
     Test parsing hostname(s) from env variables. Test invalid hostnames.
     """
     with expectation:
-        MQTTParams(hosts=hosts, identifier="foo", username="bar", password="12345")
+        MQTTParams(hosts=hosts, username="bar", password="12345")

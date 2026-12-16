@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import socket
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -230,7 +231,7 @@ async def test_errors_while_disconnecting_are_ignored(error):
     async with FakeHost(echo) as host:
         connection = GenericIpConnection("127.0.0.1", host.port)
         await connection.connect()
-        writer = connection._GenericIpConnection__writer  # pylint: disable=protected-access
+        writer = getattr(connection, "_GenericIpConnection__writer")
         writer.write_eof = Mock(side_effect=error)
         await connection.disconnect()
         writer.close()
@@ -243,7 +244,7 @@ async def test_other_errors_while_disconnecting_are_raised():
     async with FakeHost(echo) as host:
         connection = GenericIpConnection("127.0.0.1", host.port)
         await connection.connect()
-        writer = connection._GenericIpConnection__writer  # pylint: disable=protected-access
+        writer = getattr(connection, "_GenericIpConnection__writer")
         writer.write_eof = Mock(side_effect=OSError(errno.EACCES, "Permission denied"))
         with pytest.raises(OSError):
             await connection.disconnect()
@@ -302,7 +303,7 @@ async def test_keepalive_is_enabled_on_the_socket(caplog):
     async with FakeHost(echo) as host:
         async with GenericIpConnection("127.0.0.1", host.port) as connection:
             assert keepalive_options(connection) == (1, 10, 5, 3, 25000)
-        settings = {"keepalive_idle": 30, "keepalive_interval": 2.4, "keepalive_count": 7}
+        settings: dict[str, Any] = {"keepalive_idle": 30, "keepalive_interval": 2.4, "keepalive_count": 7}
         async with GenericIpConnection("127.0.0.1", host.port, **settings) as connection:
             assert keepalive_options(connection) == (1, 30, 2, 7, 44000)
     assert "TCP keepalive cannot be fully configured" not in caplog.text
@@ -341,7 +342,7 @@ async def test_a_connection_timed_out_by_the_operating_system_is_lost(caplog):
     """
     async with FakeHost(echo) as host:
         async with GenericIpConnection("127.0.0.1", host.port) as connection:
-            reader = connection._GenericIpConnection__reader  # pylint: disable=protected-access
+            reader = getattr(connection, "_GenericIpConnection__reader")
             reader.set_exception(TimeoutError(errno.ETIMEDOUT, "Connection timed out"))
             with pytest.raises(ConnectionLostError):
                 await connection.read(timeout=1)

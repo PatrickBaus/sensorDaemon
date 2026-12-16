@@ -340,8 +340,8 @@ class TinkerforgeTransport(IPConnectionAsync):
         data_stream = (
             stream.just(self)
             | pipe.action(
-                lambda transport: logging.getLogger(__name__).info(
-                    "Connecting to Tinkerforge host at %s (%s).", transport.uri, transport.label
+                lambda _: logging.getLogger(__name__).info(
+                    "Connecting to Tinkerforge host at %s (%s).", self.uri, self.label
                 )
             )
             | pipe.switchmap(self._stream_transport)
