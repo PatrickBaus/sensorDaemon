@@ -6,9 +6,15 @@ programs, e.g. a web interface, can validate the documents with them without ins
 """
 
 from datetime import UTC, datetime
+from typing import Annotated
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, field_validator  # pylint: disable=no-name-in-module  # <-- BaseModel
+from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
+    BaseModel,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 
 class FunctionCall(BaseModel):
@@ -41,7 +47,9 @@ class HostBaseModel(BaseModel):
     """
 
     # pylint: disable=too-few-public-methods
-    hostname: int | str
+    # Surrounding whitespace is stripped, so that " 192.0.2.1 " is stored, and found as a duplicate, as "192.0.2.1". A
+    # hostname must not be empty.
+    hostname: int | Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     port: int = Field(ge=1, le=65535)
     pad: int | None = Field(ge=0, le=30)
     sad: int | None = None  # Validator below

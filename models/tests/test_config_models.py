@@ -137,6 +137,29 @@ def test_the_enumeration_interval_of_a_host_must_be_positive(interval):
         )
 
 
+@pytest.mark.parametrize(
+    "hostname, stored",
+    [
+        ("192.0.2.1", "192.0.2.1"),
+        (" 192.0.2.1 ", "192.0.2.1"),
+        ("\tgpib0\n", "gpib0"),
+        ("sensor-host.example", "sensor-host.example"),
+        (5, 5),
+    ],
+)
+def test_the_hostname_is_stored_without_surrounding_whitespace(hostname, stored):
+    """Surrounding whitespace is stripped, so that the hostname is stored, and found as a duplicate, as it is."""
+    host = HostBaseModel(hostname=hostname, port=4223, pad=None, driver="tinkerforge2", reconnect_interval=1)
+    assert host.hostname == stored
+
+
+@pytest.mark.parametrize("hostname", ["", " ", "\t\n"])
+def test_a_host_needs_a_hostname(hostname):
+    """An empty hostname, also one of whitespace only, cannot be connected."""
+    with pytest.raises(ValidationError, match="hostname"):
+        HostBaseModel(hostname=hostname, port=4223, pad=None, driver="tinkerforge2", reconnect_interval=1)
+
+
 def test_a_host_needs_a_driver():
     """A host without a driver cannot be connected."""
     with pytest.raises(ValidationError, match="driver"):
