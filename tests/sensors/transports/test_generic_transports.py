@@ -190,6 +190,19 @@ def test_create_device_without_config():
     assert GenericTransport._create_device(Mock(), None) == (None, None)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [None, {"driver": "unknown"}], ids=["removed", "no driver"])
+async def test_a_config_without_a_device_streams_nothing(config):
+    """A removed config or one without a driver has no device, so there is no data to stream."""
+    assert await (GenericTransport._stream_device(Mock(), config, None) | pipe.list()) == []
+
+
+def test_a_transport_must_implement_its_uri():
+    """The uri depends on the connection, so the base class has none."""
+    with pytest.raises(NotImplementedError):
+        GenericTransport.uri.fget(Mock())  # type: ignore[attr-defined]
+
+
 def test_create_device_with_an_unknown_driver(caplog):
     """A config with an unknown driver creates no device and logs a warning."""
     with caplog.at_level("WARNING"):
