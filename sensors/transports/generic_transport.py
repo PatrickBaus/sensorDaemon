@@ -4,6 +4,7 @@ devices.
 """
 
 import logging
+from abc import ABC, abstractmethod
 from typing import Any
 from uuid import UUID
 
@@ -18,7 +19,7 @@ from sensor_registry import sensor_registry
 from sensors.factories.sensor_factory import sensor_factory
 
 
-class GenericTransport:
+class GenericTransport(ABC):
     """
     The transport base class for a generic connection.
     """
@@ -54,6 +55,7 @@ class GenericTransport:
         return self.__name
 
     @property
+    @abstractmethod
     def uri(self) -> str:
         """
         Returns
@@ -61,7 +63,6 @@ class GenericTransport:
         str
             The address of the transport. Must be implemented by the transport.
         """
-        raise NotImplementedError
 
     @property
     def label(self) -> str:
