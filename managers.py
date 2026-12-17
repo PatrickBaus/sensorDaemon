@@ -51,9 +51,9 @@ MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}/{ki
 
 # A host with an optional port: Either "[IPv6 address]:port" or "hostname:port". The port is optional.
 HOST_PORT_REGEX = re.compile(r"^(?:\[(?P<ipv6>[^\]]+)\]|(?P<hostname>[^:\[\]]+))(?::(?P<port>[0-9]{1,5}))?$")
-# A hostname label as defined by RFC 1035 (https://www.rfc-editor.org/rfc/rfc1035), but also allowing underscores,
-# because they are commonly used in container names, e.g. by Docker Compose.
-HOSTNAME_LABEL_REGEX = re.compile(r"^[0-9A-Za-z_](?:[0-9A-Za-z_-]{0,61}[0-9A-Za-z_])?$")
+# A label of a hostname (RFC 1123, https://www.rfc-editor.org/rfc/rfc1123): letters, digits and hyphens, not at the
+# start or the end, at most 63 characters. Internationalized names in their ASCII form (xn--...) are such labels, too.
+HOSTNAME_LABEL_REGEX = re.compile(r"^[0-9A-Za-z](?:[0-9A-Za-z-]{0,61}[0-9A-Za-z])?$")
 DEFAULT_MQTT_PORT = 1883
 
 
@@ -64,7 +64,7 @@ def parse_host(host: str) -> tuple[str, int]:
     Parameters
     ----------
     host: str
-        The host to parse, e.g. "example.com:1883", "mqtt_broker", "192.168.1.2:1883" or "[::1]:1883"
+        The host to parse, e.g. "example.com:1883", "mqtt-broker", "192.168.1.2:1883" or "[::1]:1883"
 
     Returns
     -------
@@ -85,16 +85,67 @@ def parse_host(host: str) -> tuple[str, int]:
     port = port or DEFAULT_MQTT_PORT
 
     if match.group("ipv6") is not None:
-        try:
-            return str(ipaddress.IPv6Address(match.group("ipv6"))), port
-        except ValueError:
-            raise ValueError(f"'{host}' is not a valid IPv6 address.") from None
+        address = ip_address(match.group("ipv6"))
+        if address is None or ":" not in address:
+            raise ValueError(f"'{host}' is not a valid IPv6 address.")
+        return address, port
 
     hostname = match.group("hostname")
-    labels = hostname[:-1].split(".") if hostname.endswith(".") else hostname.split(".")
-    if len(hostname) > 255 or not all(HOSTNAME_LABEL_REGEX.match(label) for label in labels):
+    address = ip_address(hostname)
+    if address is not None:
+        return address, port
+    if not is_hostname(hostname):
         raise ValueError(f"'{host}' is not a valid hostname.")
     return hostname, port
+
+
+def ip_address(text: str) -> str | None:
+    """
+    Return the IP address in `text` in its normal form, None if `text` is no IP address.
+
+    Parameters
+    ----------
+    text: str
+        An IPv4 or IPv6 address (without brackets), or anything else.
+
+    Returns
+    -------
+    str or None
+        The address, or None.
+
+    Raises
+    ------
+    ValueError
+        If `text` is the unspecified address (0.0.0.0 or ::), which is no host to connect to.
+    """
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if address.is_unspecified:
+        raise ValueError(f"'{text}' is the unspecified address, not a host.")
+    return str(address)
+
+
+def is_hostname(hostname: str) -> bool:
+    """
+    Return whether `hostname` is a valid hostname: labels of letters, digits and hyphens (see HOSTNAME_LABEL_REGEX),
+    at most 253 characters, a trailing dot allowed. The last label is not all digits, so that an invalid IPv4 address
+    like 999.1.1.1 is no hostname either.
+
+    Parameters
+    ----------
+    hostname: str
+        The name to check.
+
+    Returns
+    -------
+    bool
+        True if it is a valid hostname.
+    """
+    name = hostname[:-1] if hostname.endswith(".") else hostname
+    labels = name.split(".")
+    return len(name) <= 253 and all(HOSTNAME_LABEL_REGEX.match(label) for label in labels) and not labels[-1].isdigit()
 
 
 class MQTTParams(BaseModel):

@@ -113,8 +113,8 @@ class TestMQTTParams:
     @pytest.mark.parametrize(
         "host,expected",
         [
-            ("mqtt_broker", ("mqtt_broker", 1883)),  # Docker Compose service name
-            ("kraken_mqtt_1:1884", ("kraken_mqtt_1", 1884)),  # Docker Compose container name
+            ("mqtt-broker", ("mqtt-broker", 1883)),  # Docker Compose service name
+            ("kraken-mqtt-1:1884", ("kraken-mqtt-1", 1884)),  # Docker Compose (v2) container name
             ("10.0.0.5:1883", ("10.0.0.5", 1883)),
             ("[::1]:1884", ("::1", 1884)),
             ("[fd00::1]", ("fd00::1", 1883)),
@@ -122,12 +122,14 @@ class TestMQTTParams:
         ],
     )
     def test_container_names_and_ip_addresses_are_accepted(self, host, expected):
-        """Accept hostnames with underscores, IPv4 addresses and IPv6 addresses in brackets."""
+        """Accept container names, IPv4 addresses and IPv6 addresses in brackets."""
         assert managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None}).hosts == [
             expected
         ]
 
-    @pytest.mark.parametrize("host", ["::1", "[::1", "[not-an-ip]:1883", "host:", "host.-example", "a" * 64])
+    @pytest.mark.parametrize(
+        "host", ["::1", "[::1", "[not-an-ip]:1883", "host:", "host.-example", "a" * 64, "mqtt_broker", "kraken_mqtt_1"]
+    )
     def test_malformed_addresses_are_rejected(self, host):
         """Reject bare IPv6 addresses, invalid IPv6 addresses, empty ports and invalid labels."""
         with pytest.raises((ValidationError, ValueError)):
