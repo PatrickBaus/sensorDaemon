@@ -56,6 +56,9 @@ ignore = ["_version.py"]
 [tool.pylint.'MISCELLANEOUS']
 notes = ["FIXME",]
 
+[tool.mypy]
+check_untyped_defs = true
+
 [tool.isort]
 line_length = 120
 profile = "black"

@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+from typing import cast
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -74,6 +75,11 @@ class FakeClient:
                 yield received.result()
 
         return iterate()
+
+
+def as_client(client: FakeClient) -> aiomqtt.Client:
+    """The fake implements the part of the MQTT client used by the node status."""
+    return cast(aiomqtt.Client, client)
 
 
 @pytest.mark.asyncio
@@ -198,7 +204,7 @@ async def test_a_session_publishes_the_info_then_that_the_node_is_online(info):
     client = FakeClient()
     status = NodeStatus(info)
 
-    session = asyncio.create_task(status.run_session(client, "192.168.1.23"))
+    session = asyncio.create_task(status.run_session(as_client(client), "192.168.1.23"))
     while len(client.messages_published) < 2:
         await asyncio.sleep(0.01)
     session.cancel()
@@ -219,7 +225,7 @@ async def test_a_session_ends_when_the_connection_is_lost(info):
     client = FakeClient()
     status = NodeStatus(info)
 
-    session = asyncio.create_task(status.run_session(client, None))
+    session = asyncio.create_task(status.run_session(as_client(client), None))
     while len(client.messages_published) < 2:
         await asyncio.sleep(0.01)
     client.disconnect()
@@ -236,10 +242,10 @@ async def test_a_broker_that_does_not_answer_does_not_block_the_shutdown(info, m
     client = FakeClient()
     status = NodeStatus(info)
 
-    session = asyncio.create_task(status.run_session(client, None))
+    session = asyncio.create_task(status.run_session(as_client(client), None))
     while len(client.messages_published) < 2:
         await asyncio.sleep(0.01)
-    client.publish = AsyncMock(side_effect=asyncio.Event().wait)  # never returns
+    client.publish = AsyncMock(side_effect=asyncio.Event().wait)  # type: ignore[method-assign]  # never returns
     session.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(session, timeout=1)
@@ -263,8 +269,10 @@ async def test_messages_received_during_a_session_are_passed_to_the_handlers(inf
             return iterate()
 
     client = ClientWithMessages()
-    handled = []
-    await asyncio.wait_for(NodeStatus(info, message_handlers=[handled.append]).run_session(client, None), timeout=1)
+    handled: list[aiomqtt.Message] = []
+    await asyncio.wait_for(
+        NodeStatus(info, message_handlers=[handled.append]).run_session(as_client(client), None), timeout=1
+    )
     assert handled == [received]
     assert [topic for topic, _, _, _ in client.messages_published] == [INFO_TOPIC, ONLINE_TOPIC]
 
@@ -276,11 +284,11 @@ async def test_the_status_is_published_again_when_a_client_asks_for_it(info):
     nodes to publish their status again instead. The request is not passed to the message handlers.
     """
     client = FakeClient()
-    handled = []
+    handled: list[aiomqtt.Message] = []
     announced = []
     status = NodeStatus(info, message_handlers=[handled.append], announce_handlers=[lambda: announced.append(True)])
 
-    session = asyncio.create_task(status.run_session(client, "192.168.1.23"))
+    session = asyncio.create_task(status.run_session(as_client(client), "192.168.1.23"))
     while len(client.messages_published) < 2:
         await asyncio.sleep(0.01)
     assert client.subscriptions == [("nodes/announce", 1)]
@@ -337,7 +345,7 @@ async def test_a_flood_of_requests_is_throttled(info):
     client = FakeClient()
     status = NodeStatus(info, announce_interval=0.05)
 
-    session = asyncio.create_task(status.run_session(client, None))
+    session = asyncio.create_task(status.run_session(as_client(client), None))
     while len(client.messages_published) < 2:
         await asyncio.sleep(0.01)
     for _ in range(10):
@@ -364,7 +372,7 @@ async def test_the_publishers_run_while_the_node_is_connected(info):
 
     status = NodeStatus(info, publishers=[publisher])
     with pytest.raises(aiomqtt.MqttError, match="Disconnected"):
-        await asyncio.wait_for(status.run_session(client, None), timeout=1)
+        await asyncio.wait_for(status.run_session(as_client(client), None), timeout=1)
     assert started.is_set()
 
 
@@ -385,7 +393,7 @@ async def test_the_details_are_published_periodically(info, caplog):
     assert status.detail_topic("statistics/load") == f"nodes/{NODE_ID}/statistics/load"
 
     with caplog.at_level("ERROR"):
-        session = asyncio.create_task(status.run_session(client, None))
+        session = asyncio.create_task(status.run_session(as_client(client), None))
         while len(calls) < 2:
             await asyncio.sleep(0.01)
         session.cancel()

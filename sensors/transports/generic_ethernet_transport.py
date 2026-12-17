@@ -12,7 +12,9 @@ from helper_functions import retry
 from sensors.transports.generic_transport import GenericTransport
 
 
-class GenericEthernetTransport(GenericTransport):
+class GenericEthernetTransport(
+    GenericTransport
+):  # pylint: disable=abstract-method  # uri is implemented by the transports
     """
     The transport base class for a generic ethernet connection.
     """
@@ -30,8 +32,8 @@ class GenericEthernetTransport(GenericTransport):
         data_stream = (
             stream.just(self)
             | pipe.action(
-                lambda transport: logging.getLogger(__name__).info(
-                    "Connecting to %s at %s (%s).", transport.name, transport.uri, transport.label
+                lambda _: logging.getLogger(__name__).info(
+                    "Connecting to %s at %s (%s).", self.name, self.uri, self.label
                 )
             )
             | pipe.switchmap(self._stream_data)

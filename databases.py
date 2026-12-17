@@ -51,7 +51,7 @@ class MongoDb:
 
     def __init__(self, **kwargs: Unpack[DatabaseParams]) -> None:
         self.__params = kwargs
-        self.__client = None
+        self.__client: motor.motor_asyncio.AsyncIOMotorClient | None = None
         self.__logger = logging.getLogger(__name__)
 
     @property

@@ -75,8 +75,8 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
         data_stream = (
             stream.just(self)
             | pipe.action(
-                lambda transport: logging.getLogger(__name__).info(
-                    "Connecting to %s at %s (%s).", transport.name, transport.uri, transport.label
+                lambda _: logging.getLogger(__name__).info(
+                    "Connecting to %s at %s (%s).", self.name, self.uri, self.label
                 )
             )
             | pipe.switchmap(self._stream_data)

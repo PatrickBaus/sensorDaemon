@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import signal
+from typing import Any, Awaitable, Callable
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -87,7 +88,7 @@ def test_parse_log_level(value, level):
 class FakeManager:  # pylint: disable=too-few-public-methods
     """Replaces a manager. Its run() is given by the test."""
 
-    behaviour = None
+    behaviour: Callable[[], Awaitable[Any]] | None = None
 
     def __init__(self, *_args, **_kwargs):
         pass
@@ -96,7 +97,8 @@ class FakeManager:  # pylint: disable=too-few-public-methods
         """Run the behaviour of the test, or run until cancelled."""
         if self.behaviour is None:
             await asyncio.Event().wait()
-        await self.behaviour()  # pylint: disable=not-callable
+        else:
+            await self.behaviour()  # pylint: disable=not-callable
 
 
 def fake_managers(monkeypatch, host_manager_behaviour):
@@ -140,7 +142,9 @@ async def end():
 
 async def cancel():
     """A worker that is cancelled"""
-    asyncio.current_task().cancel()
+    task = asyncio.current_task()
+    assert task is not None
+    task.cancel()
     await asyncio.sleep(0)
 
 
@@ -237,6 +241,7 @@ def test_the_status_of_a_node_defaults_to_its_hostname(environment):
 
     status = Kraken.load_node_status(node_id)
 
+    assert status is not None
     assert status.info.model_dump() == {
         "node_id": node_id,
         "label": "lab1-pi",
@@ -255,7 +260,9 @@ def test_the_address_is_not_detected_in_a_container(environment, caplog):
     node_id = UUID("12345678-1234-5678-1234-567812345678")
 
     with caplog.at_level("WARNING"):
-        info = Kraken.load_node_status(node_id).info
+        status = Kraken.load_node_status(node_id)
+    assert status is not None
+    info = status.info
     assert (info.address, info.resolve_hostname, info.in_container) == (None, False, True)
     assert "Set 'NODE_HOSTNAME' or 'NODE_ADDRESS'" in caplog.text
 
@@ -275,10 +282,12 @@ def test_the_status_of_a_node_is_configured_by_the_environment(environment):
 
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
 
+    assert status is not None
     assert (status.info.label, status.info.hostname, status.info.address) == ("Lab 1", "lab1-pi", None)
     assert status.info.resolve_hostname  # the address of a configured hostname is published
     environment.setenv("NODE_ADDRESS", "10.0.0.5")
-    assert Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678")).info.address == "10.0.0.5"
+    status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
+    assert status is not None and status.info.address == "10.0.0.5"
 
 
 @pytest.mark.asyncio
@@ -288,7 +297,7 @@ async def test_the_logs_of_a_node_are_published_while_it_runs(environment):
     published meanwhile.
     """
     environment.setenv("NODE_ID", "12345678-1234-5678-1234-567812345678")
-    attached = []
+    attached: list[Any] = []
     mqtt_logger = logging.getLogger("mqtt")
 
     async def check_handler():
@@ -313,9 +322,10 @@ def test_the_details_of_a_node(environment):
 
     status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"), details={"extra": provider})
 
-    details = status._NodeStatus__details  # pylint: disable=protected-access
+    assert status is not None
+    details = status._NodeStatus__details  # type: ignore[attr-defined]  # pylint: disable=protected-access
     assert set(details) == {"statistics/load", "statistics/sensors", "extra"}
-    assert status._NodeStatus__interval == 30  # pylint: disable=protected-access
+    assert status._NodeStatus__interval == 30  # type: ignore[attr-defined]  # pylint: disable=protected-access
 
 
 @pytest.mark.usefixtures("environment")
@@ -326,10 +336,12 @@ def test_the_statistics_of_the_datagrams_are_published():
         UUID("12345678-1234-5678-1234-567812345678"), statistics
     )
 
-    assert log_handler is not None
+    assert status is not None and log_handler is not None
     # The logs are published again, when a client asks for the status via nodes/announce
-    assert status._NodeStatus__announce_handlers == (log_handler.republish,)  # pylint: disable=protected-access
-    details = status._NodeStatus__details  # pylint: disable=protected-access
+    assert status._NodeStatus__announce_handlers == (  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        log_handler.republish,
+    )
+    details = status._NodeStatus__details  # type: ignore[attr-defined]  # pylint: disable=protected-access
     assert set(details) == {"statistics/load", "statistics/sensors", "statistics/datagrams"}
     assert details["statistics/datagrams"].__self__ is statistics
 
@@ -341,7 +353,7 @@ async def test_only_a_node_with_an_id_publishes_its_hosts_and_devices(monkeypatc
     status and the presence manager is not started, so nothing is published.
     """
     monkeypatch.setattr(kraken_ethernet, "PresenceManager", FakeManager)
-    params = kraken_ethernet.MQTTParams(hosts="localhost", username=None, password=None)
+    params = kraken_ethernet.MQTTParams.model_validate({"hosts": "localhost", "username": None, "password": None})
     assert not Kraken._start_presence_manager(None, params)  # pylint: disable=protected-access
     tasks = Kraken._start_presence_manager(Mock(), params)  # pylint: disable=protected-access
     assert len(tasks) == 1 and tasks[0].get_name() == "MQTT presence manager"

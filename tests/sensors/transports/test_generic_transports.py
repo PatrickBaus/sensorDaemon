@@ -9,7 +9,7 @@ import dataclasses
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from aiostream import operator, pipe
@@ -109,7 +109,7 @@ def scpi_sensor_config(host_uuid, sensor_uuid):
 @pytest.fixture(name="generic_sensor_database")
 def generic_sensor_database_fixture():
     """Serve the configs of generic sensors over the event bus, like the database does."""
-    configs = {}
+    configs: dict[UUID, dict[str, Any]] = {}
 
     async def get_config(host_uuid):
         # The database returns a new document for each query. The sensor changes the config it receives.
@@ -188,6 +188,13 @@ async def test_ethernet_transport_streams_the_data_of_its_device(generic_sensor_
 def test_create_device_without_config():
     """Without a config, there is no device."""
     assert GenericTransport._create_device(Mock(), None) == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [None, {"driver": "unknown"}], ids=["removed", "no driver"])
+async def test_a_config_without_a_device_streams_nothing(config):
+    """A removed config or one without a driver has no device, so there is no data to stream."""
+    assert await (GenericTransport._stream_device(Mock(), config, None) | pipe.list()) == []
 
 
 def test_create_device_with_an_unknown_driver(caplog):

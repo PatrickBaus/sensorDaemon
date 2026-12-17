@@ -4,7 +4,7 @@
 
 import asyncio
 from functools import partial
-from typing import AsyncIterator
+from typing import AsyncIterator, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -416,7 +416,7 @@ class TestCreateDeviceFunction:
         """Build a partial with positional and keyword arguments."""
         device = Mock()
         device.measure = Mock(return_value=42)
-        config = {
+        config: helper_functions.FunctionCallConfig = {
             "function": "measure",
             "args": [1, 2],
             "kwargs": {"unit": "V"},
@@ -434,7 +434,8 @@ class TestCreateDeviceFunction:
         """Support function calls without optional arguments."""
         device = Mock()
         device.reset = Mock(return_value=True)
-        config = {"function": "reset", "timeout": 1.0}
+        # The database may omit the optional arguments
+        config = cast(helper_functions.FunctionCallConfig, {"function": "reset", "timeout": 1.0})
 
         function, timeout = helper_functions.create_device_function(device, config)
 
@@ -444,7 +445,7 @@ class TestCreateDeviceFunction:
     def test_create_device_function_raises_configuration_error_for_missing_function(self):
         """Translate a missing device method into ConfigurationError."""
         device = Mock(spec=[])
-        config = {"function": "missing", "timeout": 1.0}
+        config = cast(helper_functions.FunctionCallConfig, {"function": "missing", "timeout": 1.0})
 
         with pytest.raises(ConfigurationError, match="Function 'missing' not found"):
             helper_functions.create_device_function(device, config)

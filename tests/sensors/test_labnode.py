@@ -6,11 +6,13 @@
 import asyncio
 import dataclasses
 from decimal import Decimal
-from uuid import uuid4
+from typing import Any, cast
+from uuid import UUID, uuid4
 
 import pytest
 from aiostream import pipe, streamcontext
 from labnode_async.devices import DeviceIdentifier
+from labnode_async.labnode import Labnode
 
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
@@ -93,7 +95,7 @@ def labnode_config(uuid, enabled=True, on_connect=None):
 @pytest.fixture(name="labnode_database")
 def labnode_database_fixture():
     """Serve the configs of LabNodes over the event bus, like the database does."""
-    configs = {}
+    configs: dict[UUID, dict[str, Any]] = {}
 
     async def get_config(uuid):
         return configs.get(uuid)
@@ -173,7 +175,7 @@ async def test_a_labnode_without_config_waits_for_one(labnode_database):
     del labnode_database  # The database has no config for the LabNode
     device = FakeLabnode()
     host_uuid = uuid4()
-    sensor = LabnodeSensor(device, host=host_uuid)
+    sensor = LabnodeSensor(cast(Labnode, device), host=host_uuid)
     await sensor.enumerate()
 
     async with streamcontext(sensor.stream_data()) as data:
@@ -204,7 +206,7 @@ async def test_a_labnode_without_config_waits_for_one(labnode_database):
 
 def test_a_config_with_an_unknown_on_connect_function_is_rejected(caplog):
     """A config whose on_connect functions do not exist on the LabNode is logged and ignored."""
-    sensor = LabnodeSensor(FakeLabnode())
+    sensor = LabnodeSensor(cast(Labnode, FakeLabnode()))
     config = labnode_config(
         uuid4(), on_connect=[{"function": "does_not_exist", "args": [], "kwargs": {}, "timeout": 1}]
     )
@@ -217,7 +219,7 @@ def test_a_config_with_an_unknown_on_connect_function_is_rejected(caplog):
 @pytest.mark.asyncio
 async def test_a_sensor_must_be_enumerated_before_reading():
     """The uuid of the LabNode is needed for the data, so it must be enumerated first."""
-    sensor = LabnodeSensor(FakeLabnode())
+    sensor = LabnodeSensor(cast(Labnode, FakeLabnode()))
     with pytest.raises(SensorNotReady):
         sensor._read_sensor(0, interval=1, unit="K", topic="t", timeout=1)
     with pytest.raises(SensorNotReady):

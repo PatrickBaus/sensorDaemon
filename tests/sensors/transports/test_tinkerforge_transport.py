@@ -2,6 +2,7 @@
 
 import asyncio
 from decimal import Decimal
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ import pytest
 from aiostream import pipe
 from tinkerforge_async.bricklet_ptc_v2 import BrickletPtcV2
 from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, CallbackID
-from tinkerforge_async.ip_connection import EnumerationType, NotConnectedError
+from tinkerforge_async.ip_connection import EnumerationType, IPConnectionAsync, NotConnectedError
 
 from async_event_bus import event_bus
 from data_types import DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
@@ -37,7 +38,7 @@ def test_only_the_first_enumeration_of_a_device_creates_a_sensor():
     The first enumeration of a uid creates a sensor stream. Later enumerations of the same uid do not create a second
     one, but a CONNECTED enumeration restarts the existing sensor. Disconnected devices are not created.
     """
-    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
     queues: dict = {}
     assert TinkerforgeTransport.route_enumeration(queues, (EnumerationType.DISCONNECTED, device)) is None
     assert not queues
@@ -71,7 +72,7 @@ async def test_the_sensor_of_the_host_is_notified(enumeration_type, kind):
     the sensor of a device with the same uid on another host. A CONNECTED enumeration replaces the sensor, so it is not
     notified.
     """
-    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
     transport = stack()
     notified = event_bus.subscribe(enumeration_topic(12345, kind))
     waiting = asyncio.ensure_future(anext(notified))
@@ -91,7 +92,7 @@ async def test_the_sensor_of_the_host_is_notified(enumeration_type, kind):
 async def test_the_transport_streams_the_data_of_the_devices_it_finds(tinkerforge_database, monkeypatch):
     """The transport connects, enumerates the devices, creates a sensor for each new device, and streams its data."""
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
     tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
 
@@ -124,7 +125,7 @@ async def test_a_reset_device_is_configured_again(tinkerforge_database, monkeypa
     with an EventRegisteredError and restarted the whole transport. Instead, the sensor must be replaced.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
     tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
 
@@ -180,7 +181,7 @@ async def test_flashing_a_bricklet_does_not_restart_the_transport(tinkerforge_da
     it sends a CONNECTED enumeration and is configured again.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletPtcV2(5555, connection)
+    device = BrickletPtcV2(5555, cast(IPConnectionAsync, connection))
     tinkerforge_database[5555] = tinkerforge_config(
         5555,
         uuid4(),
@@ -266,7 +267,9 @@ async def test_the_transport_listens_before_it_requests_the_enumeration(tinkerfo
     the request was sent, and a bricklet that has just finished booting announces itself at the same time.
     """
     connection = FakeTinkerforgeConnection()
-    known, booted = BrickletTemperatureV2(1111, connection), BrickletTemperatureV2(2222, connection)
+    known, booted = BrickletTemperatureV2(1111, cast(IPConnectionAsync, connection)), BrickletTemperatureV2(
+        2222, cast(IPConnectionAsync, connection)
+    )
     tinkerforge_database[1111] = tinkerforge_config(1111, uuid4())
     tinkerforge_database[2222] = tinkerforge_config(2222, uuid4())
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
@@ -318,7 +321,7 @@ async def test_the_transport_listens_before_it_connects(tinkerforge_database, mo
     connection is established, and does not answer the enumeration that is requested afterwards.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
     listeners: list[asyncio.Queue] = []
@@ -358,7 +361,7 @@ async def test_the_devices_are_enumerated_again_when_the_connection_is_lost(tink
     so a device, that announced itself while there was no connection, is found.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
     connect = AsyncMock()
@@ -414,7 +417,7 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_answers
     """
     connection = FakeTinkerforgeConnection()
     connection.unsupported = {"SET_TEMPERATURE_CALLBACK_CONFIGURATION"}
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
     connect = AsyncMock()
@@ -459,7 +462,7 @@ async def test_the_devices_are_enumerated_regularly(tinkerforge_database, monkey
     therefore asks for the devices again and again. A bricklet, that was not there before, is found by its answer.
     """
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(12345, uuid4())
     transport = TinkerforgeTransport(
         "192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4(), enumeration_interval=0.01
@@ -468,7 +471,7 @@ async def test_the_devices_are_enumerated_regularly(tinkerforge_database, monkey
     monkeypatch.setattr(transport, "connect", connect)
     monkeypatch.setattr(transport, "disconnect", AsyncMock())
     enumerations: asyncio.Queue = asyncio.Queue()
-    present = []  # The devices, that answer an enumeration
+    present: list[BrickletTemperatureV2] = []  # The devices, that answer an enumeration
     requests = 0
 
     async def enumerate_devices():
@@ -554,7 +557,7 @@ def test_the_factory_creates_the_transport_from_the_host_config():
     used by the transport.
     """
     host_uuid = uuid4()
-    config = {
+    config: dict[str, Any] = {
         "driver": "tinkerforge2",
         "hostname": "192.0.2.1",
         "port": 4223,
@@ -573,7 +576,8 @@ def test_the_factory_creates_the_transport_from_the_host_config():
     assert (transport.uuid, transport.label) == (host_uuid, "Stack")
     assert transport.enumeration_interval == 2.5
     # A host config without an enumeration interval uses the default
-    assert transport_factory.get(**(config | {"enumeration_interval": None})).enumeration_interval == 5
+    config_without_interval: dict[str, Any] = config | {"enumeration_interval": None}
+    assert transport_factory.get(**config_without_interval).enumeration_interval == 5
 
 
 @pytest.mark.asyncio
@@ -602,7 +606,7 @@ async def test_all_devices_of_a_host_are_gone_when_it_disconnects(exit_code, rem
 async def test_the_devices_of_a_host_are_gone_when_the_connection_ends(tinkerforge_database, monkeypatch):
     """The devices with a config are published by their sensors. When the connection is closed, they are all gone."""
     connection = FakeTinkerforgeConnection()
-    device = BrickletTemperatureV2(12345, connection)
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
     tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
     host_uuid = uuid4()
@@ -660,7 +664,7 @@ async def test_a_disconnected_bricklet_is_removed(tinkerforge_database, monkeypa
     transport is cancelled, e.g. because the host config changed, the connection is closed without an error and all
     devices of the host are removed.
     """
-    device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
     sensor_uuid = uuid4()
     tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
     host_uuid = uuid4()
@@ -715,7 +719,7 @@ async def test_a_disconnected_bricklet_is_removed(tinkerforge_database, monkeypa
     # The presence manager deletes the topics of the disconnected bricklet
     manager = PresenceManager(
         NodeStatus(NodeInfo(node_id=uuid4(), label="Lab", hostname="lab", address=None, version="5.1.0")),
-        MQTTParams(hosts="broker.example:1883", username="user", password="secret"),
+        MQTTParams.model_validate({"hosts": "broker.example:1883", "username": "user", "password": "secret"}),
     )
     for event in events[:4]:
         manager.handle_event(event)
@@ -735,7 +739,7 @@ class FakeHost:
 
     def __init__(self, monkeypatch, address):
         self.transport = stack(address)
-        self.device = BrickletTemperatureV2(12345, FakeTinkerforgeConnection())
+        self.device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
         self.enumerations: asyncio.Queue = asyncio.Queue()
         for name in ("connect", "disconnect", "enumerate"):
             monkeypatch.setattr(self.transport, name, AsyncMock())
@@ -802,7 +806,10 @@ async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, 
         with caplog.at_level("WARNING"):
             hosts[0].send(EnumerationType.CONNECTED)
             await wait_until(lambda: found_on() == [(hosts[0].uuid, 12345)])
-            hosts[1].send(EnumerationType.CONNECTED, BrickletTemperatureV2(777, FakeTinkerforgeConnection()))
+            hosts[1].send(
+                EnumerationType.CONNECTED,
+                BrickletTemperatureV2(777, cast(IPConnectionAsync, FakeTinkerforgeConnection())),
+            )
             hosts[1].send(EnumerationType.CONNECTED)
             hosts[2].send(EnumerationType.CONNECTED)
             await wait_until(lambda: len(warnings()) == 2 and (hosts[1].uuid, 777) in served())
@@ -879,7 +886,8 @@ async def test_a_device_with_the_same_uid_takes_over_after_a_connection_error(ti
     assert not [event for event in device_events if isinstance(event, DeviceLostEvent) and event.removed]
     node_info = NodeInfo(node_id=uuid4(), label="Lab", hostname="lab", address=None, version="5.1.0")
     manager = PresenceManager(
-        NodeStatus(node_info), MQTTParams(hosts="broker.example:1883", username="user", password="secret")
+        NodeStatus(node_info),
+        MQTTParams.model_validate({"hosts": "broker.example:1883", "username": "user", "password": "secret"}),
     )
     for event in device_events:
         manager.handle_event(event)

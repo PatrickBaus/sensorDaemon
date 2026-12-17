@@ -1,5 +1,6 @@
 """Unit tests for the DataEvent type."""
 
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -32,7 +33,7 @@ class TestDataEvent:
     )
     def test_data_event_rejects_invalid_types(self, field, value):
         """Test that DataEvent rejects values with invalid types."""
-        values = {
+        values: dict[str, Any] = {
             "sender": UUID("12345678-1234-5678-1234-567812345678"),
             "sid": 3,
             "topic": "temperature",
