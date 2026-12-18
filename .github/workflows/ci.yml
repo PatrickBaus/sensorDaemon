@@ -287,6 +287,7 @@ jobs:
     # There is no MQTT broker or database here: Kraken must start, keep retrying the
     # connections without crashing, and shut down cleanly on SIGTERM.
     - name: Start container
+      id: start
       run: |
         docker run -d --name kraken \
             -e MQTT_HOST=127.0.0.1 \
@@ -312,11 +313,11 @@ jobs:
         fi
 
     - name: Show container logs
-      if: always()
+      if: always() && steps.start.outcome != 'skipped'
       run: docker logs kraken || true
 
     - name: Cleanup
-      if: always()
+      if: always() && steps.start.outcome != 'skipped'
       run: docker rm -f kraken
 
   # The one status check to require in the rulesets. It summarises the jobs it needs, so the rulesets only have to
