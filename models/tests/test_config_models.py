@@ -99,6 +99,19 @@ def test_function_call_is_executed_on_the_sensor():
     sensor.set_moving_average.assert_called_once_with(1, 2, enabled=True)
 
 
+@pytest.mark.parametrize("key", ["", "1st", "not valid", "nul\x00", "a-b"])
+def test_the_keyword_arguments_of_a_function_call_are_python_names(key):
+    """The keys of the keyword arguments are passed as names of arguments, so they must be Python identifiers."""
+    with pytest.raises(ValidationError, match="Invalid name of a keyword argument"):
+        FunctionCall(function="set_moving_average", kwargs={key: True}, timeout=1)
+
+
+def test_a_function_call_may_have_no_keyword_arguments():
+    """The keyword arguments are optional."""
+    assert FunctionCall(function="reset", kwargs=None, timeout=1).kwargs is None
+    assert not FunctionCall(function="reset", timeout=1).kwargs
+
+
 @pytest.mark.parametrize("sad", [None, 0, 0x60, 0x7E])
 def test_valid_secondary_gpib_addresses(sad):
     """The secondary address is either disabled (None or 0) or in the range 0x60 to 0x7E."""
@@ -194,6 +207,21 @@ def test_the_sensors_are_configured_by_their_sid(model):
     )
     assert device.config["0"].topic == "sensors/test"
     assert device.on_connect == []
+
+
+@pytest.mark.parametrize("model", [TinkerforgeSensorModel, LabnodeSensorModel])
+@pytest.mark.parametrize("uid", [0, 2**32 - 1])
+def test_the_uid_of_a_device_is_a_uint32(model, uid):
+    """The uid of a Tinkerforge device and the serial number of a LabNode are a uint32."""
+    assert model.model_validate({"label": None, "uid": uid, "config": {}}).uid == uid
+
+
+@pytest.mark.parametrize("model", [TinkerforgeSensorModel, LabnodeSensorModel])
+@pytest.mark.parametrize("uid", [-1, 2**32, 2**64])
+def test_a_uid_outside_of_a_uint32_is_rejected(model, uid):
+    """A uid that no device can have is rejected, e.g. one that the database cannot store as an integer."""
+    with pytest.raises(ValidationError):
+        model.model_validate({"label": None, "uid": uid, "config": {}})
 
 
 def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
