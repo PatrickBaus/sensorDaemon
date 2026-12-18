@@ -25,8 +25,18 @@ class FunctionCall(BaseModel):
     # pylint: disable=too-few-public-methods
     function: str = Field(min_length=1)
     args: list | None = []
+    # The keys are passed as keyword arguments, so they must be names that Python accepts as such
     kwargs: dict | None = {}
     timeout: float | None = Field(ge=0)
+
+    @field_validator("kwargs")
+    @classmethod
+    def validate_kwargs(cls, field_value: dict | None) -> dict | None:
+        """Make sure that every key of the keyword arguments is a valid name of a Python argument."""
+        for key in field_value or {}:
+            if not isinstance(key, str) or not key.isidentifier():
+                raise ValueError(f"Invalid name of a keyword argument: {key!r}. It must be a Python identifier.")
+        return field_value
 
     def execute(self, sensor) -> None:
         """
@@ -125,7 +135,7 @@ class TinkerforgeSensorModel(DeviceDocument):
     """
 
     # pylint: disable=too-few-public-methods
-    uid: int
+    uid: int = Field(ge=0, le=2**32 - 1)  # The devices use a uint32 as their uid, base58 encoded for humans
     config: dict[str, TinkerforgeSensorConfigModel]  # bson does not allow int keys
     on_connect: list[FunctionCall] | list[None] = []
 
@@ -146,7 +156,7 @@ class LabnodeSensorConfigModel(BaseModel):
 class LabnodeSensorModel(DeviceDocument):
     """Labnode driver config"""
 
-    uid: int
+    uid: int = Field(ge=0, le=2**32 - 1)  # The serial number of the LabNode, a uint32
     config: dict[str, LabnodeSensorConfigModel]  # bson does not allow int keys
     on_connect: list[FunctionCall] | list[None] = []
 
