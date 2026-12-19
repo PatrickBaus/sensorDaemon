@@ -17,3 +17,9 @@ class SensorNotReady(Exception):
 
 class MigrationError(Exception):
     """Raised when the configuration database cannot be migrated to the schema of this version of Kraken."""
+
+
+class SchemaChangedError(Exception):
+    """
+    Raised when the configuration database was migrated to another schema, while this version of Kraken was running.
+    """

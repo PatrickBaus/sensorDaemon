@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from async_event_bus import event_bus
 from data_types import ChangeType
-from database.migrations import migrate
+from database.migrations import migrate, watch_schema
 from database.models import (
     BaseDocument,
     DeviceDocument,
@@ -113,6 +113,24 @@ class MongoDb:
             finally:
                 connection_attempt += 1
             break
+
+    async def watch_schema(self, timeout: float) -> None:
+        """
+        Watch the schema of the database and raise an error, when another instance of Kraken migrated it to a schema
+        other than the one of this version.
+
+        Parameters
+        ----------
+        timeout: float
+            The time in seconds to wait after a connection error
+
+        Raises
+        ------
+        errors.SchemaChangedError
+            If the database was migrated to another schema
+        """
+        assert self.__client is not None, "Not connected"
+        await watch_schema(self.__client.sensor_config, timeout=timeout)
 
     async def __init_database(
         self, client: motor.motor_asyncio.AsyncIOMotorClient, database: motor.motor_asyncio.AsyncIOMotorDatabase

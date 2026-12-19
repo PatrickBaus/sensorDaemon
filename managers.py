@@ -34,7 +34,7 @@ from data_types import (
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
-from errors import UnknownDriverError
+from errors import SchemaChangedError, UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
 from node_status import ANNOUNCE_INTERVAL, ANNOUNCE_TOPIC, NodeStatus, RequestThrottle
 from sensor_registry import HostEntry, tracked_host
@@ -973,7 +973,8 @@ class DatabaseManager:
                     tasks: set[asyncio.Task] = set()
                     stack.push_async_callback(self.cancel_tasks, tasks)
 
-                    await stack.enter_async_context(self.__database_driver)
+                    database = await stack.enter_async_context(self.__database_driver)
+                    tasks.add(asyncio.create_task(database.watch_schema(timeout=5), name="Schema watcher"))
                     context_managers = await asyncio.gather(
                         *[stack.enter_async_context(context()) for context in DATABASE_CONTEXTS]
                     )
@@ -984,6 +985,10 @@ class DatabaseManager:
                         tasks.add(task)
 
                     await asyncio.gather(*tasks)
+            except SchemaChangedError:
+                # This version cannot read the configs of the new schema. Stop Kraken, including the sensors, that are
+                # running with the old configs.
+                raise
             except Exception:  # pylint: disable=broad-except
                 # Catch all exceptions, log them, then try to restart the worker.
                 self.__logger.exception("Error while processing database.")

@@ -7,6 +7,9 @@ beanie command line tool. See the README for how to write one.
 
 beanie records the last migration applied in the collection `migrations_log`. Before a migration is applied, the daemon
 takes a lock in the collection `migrations_lock`, so that only one instance of Kraken migrates the database at a time.
+
+While Kraken is running, it watches the collection `migrations_log`. If another instance migrates the database to a
+schema other than the one of this version, Kraken stops, because it cannot read the new schema.
 """
 
 import asyncio
@@ -21,10 +24,11 @@ from beanie.migrations.database import DBHandler
 from beanie.migrations.models import MigrationLog
 from beanie.migrations.runner import MigrationNode
 
-from errors import MigrationError
+from errors import MigrationError, SchemaChangedError
 
 MIGRATIONS_PATH = Path(__file__).resolve().parent.parent / "migrations"
 LOCK_COLLECTION = "migrations_lock"
+LOG_COLLECTION = MigrationLog.Settings.name  # "migrations_log"
 
 
 class MigrationLock:
@@ -167,3 +171,94 @@ async def migrate(
             except Exception as exc:
                 raise MigrationError(f"Cannot apply the migration {current_node.name}: {exc!r}") from exc
         logger.info("Worker (MongoDB): Migrated the config database to %s.", current_node.name)
+
+
+def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
+    """
+    Return the name of the last migration of this version of Kraken, i.e. the schema version it reads and writes. The
+    migrations are ordered by their names, like the migration runner of beanie does.
+
+    Parameters
+    ----------
+    path: Path
+        The directory of the migration modules
+
+    Returns
+    -------
+    str or None
+        The file name of the last migration, as recorded by beanie, or None if there are no migrations
+    """
+    names = sorted(module_path.name for module_path in path.glob("[!_]*.py"))
+    return names[-1] if names else None
+
+
+async def current_migration(database: Any) -> str | None:
+    """
+    Return the name of the last migration applied to the database.
+
+    Parameters
+    ----------
+    database: Any
+        The motor database
+
+    Returns
+    -------
+    str or None
+        The name of the migration, or None if no migration was applied
+    """
+    log = await database[LOG_COLLECTION].find_one({"is_current": True})
+    return None if log is None else _schema_version(log["name"])
+
+
+def _schema_version(name: str) -> str | None:
+    """Return the schema version of a migration recorded by beanie. None is the initial schema."""
+    # beanie records the start of the chain as "root", when all migrations were rolled back
+    return None if name == "root" else name
+
+
+async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS_PATH) -> None:
+    """
+    Watch the migration log of the database, and return only by raising an error, when the database was migrated to a
+    schema other than the one of this version of Kraken, e.g. by a newer version on another node. The configs of the new
+    schema cannot be read by this version, so it must stop.
+
+    Parameters
+    ----------
+    database: Any
+        The motor database
+    timeout: float
+        The time in seconds to wait after a connection error
+    path: Path
+        The directory of the migration modules
+
+    Raises
+    ------
+    SchemaChangedError
+        If the database was migrated to another schema
+    """
+    logger = logging.getLogger(__name__)
+    expected = latest_migration(path)
+
+    def check(current: str | None) -> None:
+        if current != expected:
+            raise SchemaChangedError(
+                f"The config database was migrated to {current or 'the initial schema'}, but this version of Kraken"
+                f" uses {expected or 'the initial schema'}. Stopping. Update Kraken on this node."
+            )
+
+    # beanie marks the new migration as current by inserting a log entry
+    pipeline = [{"$match": {"operationType": "insert", "fullDocument.is_current": True}}]
+    while "loop not cancelled":
+        try:
+            async with database[LOG_COLLECTION].watch(pipeline) as change_stream:
+                # Check after the change stream was opened, so that no migration is missed, neither one applied while
+                # the connection was down, nor one applied while opening the stream.
+                check(await current_migration(database))
+                async for change in change_stream:
+                    check(_schema_version(change["fullDocument"]["name"]))
+        except pymongo.errors.PyMongoError as exc:
+            # The workers of the configs log the connection errors
+            logger.debug(
+                "Worker (MongoDB): Cannot watch the migration log. Retrying in %.2f s. Error: %s", timeout, exc
+            )
+            await asyncio.sleep(timeout)

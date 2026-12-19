@@ -1,5 +1,6 @@
 """Unit tests for the schema migrations of the configuration database."""
 
+import asyncio
 import shutil
 import types
 from datetime import datetime, timedelta, timezone
@@ -23,9 +24,18 @@ from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockCollection
 from mongomock_motor import AsyncMongoMockDatabase as MockDatabase
 
 import databases
+import managers
 from database import migrations
-from database.migrations import LOCK_COLLECTION, MIGRATIONS_PATH, MigrationLock, migrate
-from errors import MigrationError
+from database.migrations import (
+    LOCK_COLLECTION,
+    LOG_COLLECTION,
+    MIGRATIONS_PATH,
+    MigrationLock,
+    latest_migration,
+    migrate,
+    watch_schema,
+)
+from errors import MigrationError, SchemaChangedError
 
 TEST_MIGRATIONS = Path(__file__).parent / "migrations"
 ADD_LOCATION = "20260101000000_add_location.py"
@@ -415,3 +425,213 @@ async def test_the_migration_log_is_not_a_config_collection(database):
     config_collections = {collection.name for collection in config_models.COLLECTIONS}
     assert MigrationLog.get_settings().name not in config_collections
     assert LOCK_COLLECTION not in config_collections
+
+
+# The schema watcher, that stops Kraken, when another instance migrates the database. mongomock has no change streams.
+
+
+class StopWatching(Exception):
+    """Raised by the fake migration log, when the test has no more change streams to serve."""
+
+
+class FakeLogStream:
+    """A change stream of the migration log, that yields the given changes and then ends."""
+
+    def __init__(self, changes: list[dict[str, Any]]) -> None:
+        self.changes = changes
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc_info):
+        return None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.changes:
+            raise StopAsyncIteration
+        return self.changes.pop(0)
+
+
+class FakeLogDatabase:
+    """
+    A database, whose migration log serves one change stream per item of `streams`. An item is either the list of
+    changes of the stream or an exception raised when opening it. The log entries are stored in a mongomock database.
+    """
+
+    def __init__(self, database, streams: list[Any]) -> None:
+        self.database = database
+        self.streams = streams
+        self.pipelines: list[Any] = []
+
+    def __getitem__(self, name: str):
+        assert name == LOG_COLLECTION
+        return self
+
+    async def find_one(self, *args, **kwargs):
+        """Query the migration log"""
+        return await self.database[LOG_COLLECTION].find_one(*args, **kwargs)
+
+    def watch(self, pipeline) -> FakeLogStream:
+        """Open a change stream"""
+        self.pipelines.append(pipeline)
+        if not self.streams:
+            raise StopWatching()
+        stream = self.streams.pop(0)
+        if isinstance(stream, Exception):
+            raise stream
+        return FakeLogStream(stream)
+
+
+def migration_applied(name: str) -> dict[str, Any]:
+    """The change of the migration log, when beanie marks a migration as the current one."""
+    return {"operationType": "insert", "fullDocument": {"name": name, "is_current": True}}
+
+
+async def set_current_migration(database, name: str | None) -> None:
+    """Record a migration as the last one applied, like beanie does."""
+    await database[LOG_COLLECTION].update_many({}, {"$set": {"is_current": False}})
+    if name is not None:
+        await database[LOG_COLLECTION].insert_one({"name": name, "is_current": True})
+
+
+def test_the_latest_migration_is_the_schema_version(tmp_path):
+    """The last migration, in the order of the names, is the schema of this version. Templates are skipped."""
+    assert latest_migration(TEST_MIGRATIONS) == RENAME_LABEL
+    assert latest_migration(migrations_directory(tmp_path, ADD_LOCATION)) == ADD_LOCATION
+    (tmp_path / "_template.py").write_text("")
+    assert latest_migration(tmp_path) == ADD_LOCATION
+
+
+def test_without_migrations_there_is_no_schema_version(tmp_path):
+    """Without migrations, the database keeps its initial schema."""
+    assert latest_migration(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_kraken_stops_if_another_instance_migrates_the_database(database, tmp_path):
+    """A migration applied by a newer version of Kraken stops this one."""
+    await set_current_migration(database, ADD_LOCATION)
+    log = FakeLogDatabase(database, [[migration_applied(ADD_LOCATION), migration_applied(RENAME_LABEL)]])
+
+    with pytest.raises(SchemaChangedError, match=f"migrated to {RENAME_LABEL}, but this version.* uses {ADD_LOCATION}"):
+        await watch_schema(log, timeout=5, path=migrations_directory(tmp_path, ADD_LOCATION))
+
+    # Only the migrations marked as the current one are watched
+    assert log.pipelines == [[{"$match": {"operationType": "insert", "fullDocument.is_current": True}}]]
+
+
+@pytest.mark.asyncio
+async def test_a_migration_while_disconnected_stops_kraken(database, tmp_path, monkeypatch):
+    """A migration applied while the connection was down is found, when the change stream is opened again."""
+    sleep = AsyncMock()
+    monkeypatch.setattr(migrations.asyncio, "sleep", sleep)
+    # The connection is lost, then another instance migrates the database
+    log = FakeLogDatabase(database, [pymongo.errors.AutoReconnect("connection lost"), []])
+    await set_current_migration(database, RENAME_LABEL)
+
+    with pytest.raises(SchemaChangedError, match=f"migrated to {RENAME_LABEL}"):
+        await watch_schema(log, timeout=5, path=migrations_directory(tmp_path, ADD_LOCATION))
+
+    sleep.assert_awaited_once_with(5)
+
+
+@pytest.mark.asyncio
+async def test_kraken_keeps_running_while_the_schema_is_unchanged(database, tmp_path, monkeypatch):
+    """The watcher reopens ended change streams and ignores the migration of this version."""
+    await set_current_migration(database, ADD_LOCATION)
+    monkeypatch.setattr(migrations.asyncio, "sleep", AsyncMock())
+    log = FakeLogDatabase(database, [[], [migration_applied(ADD_LOCATION)], pymongo.errors.OperationFailure("x"), []])
+
+    with pytest.raises(StopWatching):
+        await watch_schema(log, timeout=5, path=migrations_directory(tmp_path, ADD_LOCATION))
+
+    assert len(log.pipelines) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current", [None, "root"])
+async def test_the_initial_schema_matches_a_version_without_migrations(database, tmp_path, current):
+    """A database without migrations, or with all of them rolled back, has the schema of a version without any."""
+    await set_current_migration(database, current)
+    log = FakeLogDatabase(database, [[]])
+
+    with pytest.raises(StopWatching):
+        await watch_schema(log, timeout=5, path=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_stops_kraken(database):
+    """Kraken cannot read a database, that was migrated back to an older schema."""
+    await set_current_migration(database, RENAME_LABEL)
+    log = FakeLogDatabase(database, [[migration_applied("root")]])
+
+    with pytest.raises(SchemaChangedError, match=f"migrated to the initial schema, but this version.* {RENAME_LABEL}"):
+        await watch_schema(log, timeout=5, path=TEST_MIGRATIONS)
+
+
+@pytest.mark.asyncio
+async def test_the_daemon_watches_the_schema_of_its_database(monkeypatch):
+    """The daemon watches the schema of the database it is connected to."""
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+    monkeypatch.setattr(databases, "migrate", AsyncMock())
+    monkeypatch.setattr(databases, "init_beanie", AsyncMock())
+    watch = AsyncMock()
+    monkeypatch.setattr(databases, "watch_schema", watch)
+
+    async with databases.MongoDb(host="mongodb://db.example") as database:
+        await database.watch_schema(timeout=5)
+
+    (watched_database,), kwargs = watch.call_args
+    assert watched_database.name == "sensor_config"
+    assert kwargs == {"timeout": 5}
+
+
+@pytest.mark.asyncio
+async def test_database_manager_stops_if_the_schema_changes(monkeypatch):
+    """Kraken stops, when another instance migrated the database to a schema this version cannot read."""
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class Context:
+        """A database context whose worker runs until cancelled."""
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc_info):
+            return None
+
+        async def monitor_changes(self, timeout):  # pylint: disable=unused-argument
+            """Run until cancelled."""
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+    class MigratedDatabase:
+        """A database, that is migrated by another instance."""
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc_info):
+            return None
+
+        async def watch_schema(self, timeout):  # pylint: disable=unused-argument
+            """Stop, once the configs are served."""
+            await started.wait()
+            raise SchemaChangedError("migrated")
+
+    monkeypatch.setattr(managers, "MongoDb", lambda **kwargs: MigratedDatabase())
+    monkeypatch.setattr(managers, "DATABASE_CONTEXTS", {Context})
+    manager = managers.DatabaseManager(host="mongodb://localhost")
+
+    with pytest.raises(SchemaChangedError):
+        await asyncio.wait_for(manager.run(), timeout=5)
+
+    assert cancelled.is_set()  # The workers serving the configs were stopped

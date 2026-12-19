@@ -669,6 +669,10 @@ class FakeDatabase:
     async def __aexit__(self, *_exc_info):
         return None
 
+    async def watch_schema(self, timeout):  # pylint: disable=unused-argument
+        """The schema does not change."""
+        await asyncio.Event().wait()
+
 
 @pytest.mark.asyncio
 async def test_database_manager_restarts_the_workers_after_an_error(monkeypatch, caplog):

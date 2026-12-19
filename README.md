@@ -386,8 +386,12 @@ collection `migrations_log`.
   connection loss.
 * If the database was migrated by a newer version of Kraken, i.e. `migrations_log` names a migration unknown to this
   version, Kraken refuses to use it, instead of applying the migrations again.
-* Update all instances of Kraken and the programs, that edit the configs, e.g. the web interface, at the same time. An
-  older instance, that is still running, ignores the documents, that it cannot validate.
+* While Kraken is running, it watches `migrations_log`. If another instance migrates the database to a schema other
+  than the one of this version, e.g. a newer version of Kraken on another node, this instance logs the reason and stops
+  with exit code 1, including its sensors, because it cannot read the configs of the new schema. After a restart, it
+  refuses the database, see above, until it is updated. Instances older than this check do not stop. Update them
+  first.
+* Update the programs, that edit the configs, e.g. the web interface, together with Kraken.
 
 ### Writing a migration
 Copy the template to a module named after the current time (UTC) and the change. Modules starting with an underscore
@@ -464,8 +468,9 @@ beanie migrate -uri "mongodb://<user>:<password>@database-server:27017/?uuidRepr
 ```
 
 `--backward --distance 1` migrates the database back by one migration, e.g. before going back to an older version of
-Kraken. A newer version of Kraken applies the migration again, when it connects. Unlike Kraken, the command line tool
-takes no lock, so stop all instances of Kraken first.
+Kraken. A running instance of Kraken stops, when the database is migrated back, and a newer version applies the
+migration again, when it connects. Unlike Kraken, the command line tool takes no lock, so stop all instances of Kraken
+first.
 
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.
