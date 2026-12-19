@@ -153,16 +153,16 @@ async def test_an_outdated_unique_index_is_replaced_by_the_partial_index(mongodb
     assert index["partialFilterExpression"] == {"enabled": True}
     host = HOST | {"label": "Host"}
     for enabled in (True, False, False):
-        await SensorHostModel(**host, enabled=enabled).insert()
+        await SensorHostModel.model_validate(host | {"enabled": enabled}).insert()
     with pytest.raises(pymongo.errors.DuplicateKeyError):
-        await SensorHostModel(**host, enabled=True).insert()
+        await SensorHostModel.model_validate(host | {"enabled": True}).insert()
 
 
 @pytest.mark.asyncio
 async def test_existing_duplicates_are_logged_and_the_indexes_skipped(mongodb, caplog):
     """MongoDB refuses to create a unique index over duplicates. They are logged and the configs are still served."""
     for label, enabled in (("Old", True), ("New", True), ("Disabled", False)):
-        document = SensorHostModel(**HOST, label=label, enabled=enabled).model_dump(by_alias=True)
+        document = SensorHostModel.model_validate(HOST | {"label": label, "enabled": enabled}).model_dump(by_alias=True)
         await mongodb.SensorHost.insert_one(document)
 
     with caplog.at_level("ERROR"):
