@@ -34,7 +34,10 @@ updates:
         - "tinkerforge-async"
 
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      # The MongoDB of the tests
+      - "/tests/mongodb"
     schedule:
       interval: "daily"
     commit-message:

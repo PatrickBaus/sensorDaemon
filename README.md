@@ -488,8 +488,9 @@ pytest --cov
 
 Most tests of the configuration database run on an in-memory database (mongomock-motor). The tests marked `mongodb`,
 e.g. of the transactions and change streams, need a real MongoDB replica set. Without one they are skipped. With
-[Docker](https://www.docker.com/), [`scripts/start-test-mongodb.sh`](scripts/start-test-mongodb.sh) starts a single-node
-replica set of the MongoDB version the CI uses and prints its URI:
+[Docker](https://www.docker.com/), [`scripts/start-test-mongodb.sh`](scripts/start-test-mongodb.sh) builds
+[`tests/mongodb/Dockerfile`](tests/mongodb/Dockerfile), starts it as a single-node replica set and prints its URI. The
+CI uses the same script, and Dependabot keeps the image of the Dockerfile up to date:
 
 ```bash
 export KRAKEN_TEST_MONGODB_URI="$(scripts/start-test-mongodb.sh)"

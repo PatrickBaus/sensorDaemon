@@ -10,29 +10,29 @@
 # another port than 27017 on the loopback interface.
 set -euo pipefail
 
-# The MongoDB release, that Kraken is tested against: the major version of the development stack of Kraken-WebUI
-# (mongo:9.0), pinned by digest
-IMAGE="mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b"
+# The image and the command of mongod are in tests/mongodb/Dockerfile, so that Dependabot keeps the image up to date
+DOCKERFILE_DIR="$(dirname "$0")/../tests/mongodb"
+IMAGE="kraken-test-mongodb"
 CONTAINER="kraken-test-mongodb"
 PORT="${KRAKEN_TEST_MONGODB_PORT:-27017}"
-REPLICA_SET="rs0"
+REPLICA_SET="rs0" # as in the Dockerfile
 TIMEOUT=60 # in s
+
+docker build --quiet --tag "${IMAGE}" "${DOCKERFILE_DIR}" > /dev/null
 
 # Start from a fresh database. The name belongs to this script.
 docker rm --force "${CONTAINER}" > /dev/null 2>&1 || true
 
-# A service container of GitHub Actions cannot pass arguments to mongod, so the replica set is started here.
-# The member is announced as 127.0.0.1:<port>, the address the tests connect to, so the port is the same inside and
-# outside of the container.
+# mongod listens on 27017 inside of the container. The tests connect directly to the published port, without the
+# discovery of the replica set, which would use the address of the member inside of the container.
 docker run --detach --name "${CONTAINER}" \
-    --publish "127.0.0.1:${PORT}:${PORT}" \
+    --publish "127.0.0.1:${PORT}:27017" \
     --tmpfs /data/db \
-    "${IMAGE}" \
-    mongod --replSet "${REPLICA_SET}" --bind_ip_all --port "${PORT}" > /dev/null
+    "${IMAGE}" > /dev/null
 
 mongosh() {
     # DO_NOT_TRACK: no telemetry of mongosh
-    docker exec --env DO_NOT_TRACK=1 "${CONTAINER}" mongosh --quiet --port "${PORT}" --eval "$1"
+    docker exec --env DO_NOT_TRACK=1 "${CONTAINER}" mongosh --quiet --eval "$1"
 }
 
 # Initiate the replica set, once mongod accepts connections, then wait until the node is the primary and accepts
@@ -42,7 +42,7 @@ until mongosh "
     try {
         rs.status();
     } catch (error) {
-        rs.initiate({_id: '${REPLICA_SET}', members: [{_id: 0, host: '127.0.0.1:${PORT}'}]});
+        rs.initiate({_id: '${REPLICA_SET}', members: [{_id: 0, host: '127.0.0.1:27017'}]});
     }
     if (!db.hello().isWritablePrimary) { quit(1); }
 " > /dev/null 2>&1; do
@@ -60,4 +60,4 @@ until mongosh "
 done
 
 echo "MongoDB $(mongosh 'db.version()') is running as the primary of the replica set ${REPLICA_SET}." >&2
-echo "mongodb://127.0.0.1:${PORT}/?replicaSet=${REPLICA_SET}"
+echo "mongodb://127.0.0.1:${PORT}/?directConnection=true"

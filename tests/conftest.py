@@ -54,7 +54,7 @@ def tinkerforge_database_fixture():
 # that use these fixtures, are marked with @pytest.mark.mongodb. See "Running the tests" in the README.
 # ----------------------------------------------------------------------------------------------------------------------
 
-# The URI of a MongoDB replica set, e.g. mongodb://127.0.0.1:27017/?replicaSet=rs0. The tests, that need it, are
+# The URI of a MongoDB replica set, e.g. mongodb://127.0.0.1:27017/?directConnection=true. The tests, that need it, are
 # skipped without it.
 MONGODB_URI_VARIABLE = "KRAKEN_TEST_MONGODB_URI"
 # Set to 1 by CI, so that the tests fail instead of being skipped, if the URI is missing
