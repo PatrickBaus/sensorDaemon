@@ -58,6 +58,9 @@ notes = ["FIXME",]
 
 [tool.mypy]
 check_untyped_defs = true
+# Read the models package from models/. It is installed in editable mode, through an import hook that mypy cannot
+# follow, so that mypy would treat it as Any (--ignore-missing-imports). tests/test_models.py makes sure it does not.
+mypy_path = "models"
 
 [tool.isort]
 line_length = 120
