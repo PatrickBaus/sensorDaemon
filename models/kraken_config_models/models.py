@@ -6,7 +6,7 @@ programs, e.g. a web interface, can validate the documents with them without ins
 """
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Self
 from uuid import UUID, uuid4
 
 from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
@@ -14,6 +14,7 @@ from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
     Field,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 
 
@@ -151,8 +152,27 @@ class LabnodeSensorModel(DeviceDocument):
     on_connect: list[FunctionCall] | list[None] = []
 
 
+class GenericSensorConfigModel(BaseModel):
+    """
+    The configuration of a further reading of a generic sensor: its own topic and unit.
+    """
+
+    # pylint: disable=too-few-public-methods
+    description: str | None = ""
+    topic: str = Field(min_length=1)
+    unit: str = ""  # Empty, e.g. for a dimensionless value
+
+
 class GenericSensorModel(DeviceDocument):
-    """Generic driver config. Used by the GPIB/SCPI devices."""
+    """
+    Generic driver config. Used by the GPIB/SCPI devices.
+
+    A read of a generic sensor may return several readings, e.g. the channels of a wavemeter. The readings are numbered
+    by their position in the reply, which is their sid. The first reading (sid 0) is published to `topic` with `unit`.
+    Each further reading needs an entry in `config`, keyed by its sid as a str like the configs of the Tinkerforge and
+    LabNode sensors, with its own topic and unit. Readings without a topic are not published. All topics of a sensor
+    must differ, so that each reading is a channel of its own.
+    """
 
     host: UUID
     driver: str = Field(min_length=1)
@@ -161,5 +181,31 @@ class GenericSensorModel(DeviceDocument):
     on_read: FunctionCall
     on_after_read: list[FunctionCall] | list[None]
     on_disconnect: list[FunctionCall] | list[None] = []
-    topic: str = Field(min_length=1)
-    unit: str = ""
+    topic: str = Field(min_length=1)  # The topic of the first reading (sid 0)
+    unit: str = ""  # The unit of the first reading (sid 0)
+    # The further readings by their sid (1, 2, ...). Optional, so that the configs of the sensors, that return a single
+    # reading, are still valid. bson does not allow int keys.
+    config: dict[str, GenericSensorConfigModel] = {}
+
+    @field_validator("config")
+    @classmethod
+    def validate_sids(cls, config: dict[str, GenericSensorConfigModel]) -> dict[str, GenericSensorConfigModel]:
+        """The keys are the sids of the further readings: positive integers in their canonical decimal form."""
+        for sid in config:
+            if not (sid.isascii() and sid.isdecimal()) or str(int(sid)) != sid:
+                raise ValueError(f"Invalid sid {sid!r}. The sids of the readings are integers, e.g. '1'.")
+            if sid == "0":
+                raise ValueError("The first reading (sid 0) is configured by 'topic' and 'unit', not in 'config'.")
+        return config
+
+    @model_validator(mode="after")
+    def validate_unique_topics(self) -> Self:
+        """Each reading is published to a topic of its own."""
+        sids_by_topic: dict[str, list[str]] = {self.topic: ["0"]}
+        for sid, channel in self.config.items():
+            sids_by_topic.setdefault(channel.topic, []).append(sid)
+        duplicates = {topic: sids for topic, sids in sids_by_topic.items() if len(sids) > 1}
+        if duplicates:
+            details = ", ".join(f"{topic!r} (sids {', '.join(sids)})" for topic, sids in duplicates.items())
+            raise ValueError(f"Each reading needs a topic of its own. Topics used more than once: {details}")
+        return self

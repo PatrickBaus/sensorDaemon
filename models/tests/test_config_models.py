@@ -1,5 +1,6 @@
 """Unit tests for the plain pydantic models of the configuration database."""
 
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ import pytest
 from kraken_config_models import (
     COLLECTIONS,
     FunctionCall,
+    GenericSensorConfigModel,
     GenericSensorModel,
     HostBaseModel,
     LabnodeSensorConfigModel,
@@ -202,6 +204,60 @@ def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
     for field, value in (("driver", ""), ("on_read", {"function": "", "timeout": None}), ("topic", "")):
         with pytest.raises(ValidationError, match=field):
             GenericSensorModel.model_validate({**GENERIC_SENSOR, field: value})
+
+
+def test_a_generic_sensor_without_further_readings_is_still_valid():
+    """The configs of the sensors, that return a single reading, have no 'config'. They are valid as they are."""
+    sensor = GenericSensorModel.model_validate(GENERIC_SENSOR)
+    assert sensor.config == {}
+    assert sensor.model_dump()["config"] == {}
+
+
+def test_each_further_reading_of_a_generic_sensor_has_its_own_topic_and_unit():
+    """The further readings are configured by their sid as a str, like the channels of Tinkerforge and LabNode."""
+    sensor = GenericSensorModel.model_validate(
+        {
+            **GENERIC_SENSOR,
+            "unit": "nm",
+            "config": {"1": {"topic": "sensors/test/power", "unit": "W"}, "3": {"topic": "sensors/test/other"}},
+        }
+    )
+    assert sensor.config == {
+        "1": GenericSensorConfigModel(topic="sensors/test/power", unit="W"),
+        "3": GenericSensorConfigModel(topic="sensors/test/other", unit="", description=""),
+    }
+
+
+def test_a_further_reading_of_a_generic_sensor_needs_a_topic():
+    """An empty topic cannot be published to."""
+    with pytest.raises(ValidationError, match="topic"):
+        GenericSensorModel.model_validate({**GENERIC_SENSOR, "config": {"1": {"topic": "", "unit": "W"}}})
+
+
+@pytest.mark.parametrize("sid", ["", "a", "-1", "1.0", "01", " 1", "\uff11"])
+def test_the_further_readings_of_a_generic_sensor_are_keyed_by_an_integer_sid(sid):
+    """The key is the position of the reading in the reply of the sensor, written as a plain decimal integer."""
+    with pytest.raises(ValidationError, match="Invalid sid"):
+        GenericSensorModel.model_validate({**GENERIC_SENSOR, "config": {sid: {"topic": "sensors/test/other"}}})
+
+
+def test_the_first_reading_of_a_generic_sensor_is_configured_at_the_top_level():
+    """sid 0 has its topic and unit at the top level, so it cannot be configured a second time in 'config'."""
+    with pytest.raises(ValidationError, match="sid 0"):
+        GenericSensorModel.model_validate({**GENERIC_SENSOR, "config": {"0": {"topic": "sensors/test/other"}}})
+
+
+@pytest.mark.parametrize(
+    "config, duplicate",
+    [
+        ({"1": {"topic": "sensors/test"}}, "'sensors/test' (sids 0, 1)"),
+        ({"1": {"topic": "sensors/test/a"}, "2": {"topic": "sensors/test/a"}}, "'sensors/test/a' (sids 1, 2)"),
+    ],
+)
+def test_the_readings_of_a_generic_sensor_need_different_topics(config, duplicate):
+    """Readings with the same topic would be published as a single channel, so their topics must differ."""
+    with pytest.raises(ValidationError, match=re.escape(duplicate)):
+        GenericSensorModel.model_validate({**GENERIC_SENSOR, "config": config})
 
 
 def test_the_collections_of_the_configuration_database():
