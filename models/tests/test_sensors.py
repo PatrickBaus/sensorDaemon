@@ -1,5 +1,9 @@
 """Unit tests for the models of the shared Sensor collection."""
 
+# The tests compare the exact types of the models and channels: isinstance() would also accept a subclass, e.g. a
+# TinkerforgeChannel instead of the StoredTinkerforgeChannel subclass requested.
+# pylint: disable=unidiomatic-typecheck
+
 from typing import Any
 from uuid import UUID
 
@@ -14,12 +18,12 @@ from kraken_config_models import (
     LabnodeChannel,
     LabnodeSensor,
     Sensor,
+    SensorOf,
     TinkerforgeChannel,
     TinkerforgeSensor,
     UniqueIndex,
-    sensor_union,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 SENSOR_ID = UUID("00000000-0000-4000-8000-000000000001")
 HOST_ID = UUID("00000000-0000-4000-8000-000000000002")
@@ -68,9 +72,8 @@ class StoredLabnodeChannel(LabnodeChannel, StoredChannel):
     """A LabNode channel, whose data is kept for some days."""
 
 
-StoredSensor, STORED_SENSOR_ADAPTER = sensor_union(
-    tinkerforge=StoredTinkerforgeChannel, labnode=StoredLabnodeChannel, generic=StoredChannel
-)
+StoredSensor = SensorOf[StoredTinkerforgeChannel, StoredLabnodeChannel, StoredChannel]
+STORED_SENSOR_ADAPTER: TypeAdapter[StoredSensor] = TypeAdapter(StoredSensor)
 
 
 @pytest.mark.parametrize(
@@ -164,7 +167,7 @@ def test_the_union_is_a_type():
         """A request, that carries a sensor"""
 
         sensor: Sensor
-        stored: StoredSensor  # type: ignore[valid-type]
+        stored: StoredSensor
 
     request = Request.model_validate({"sensor": LABNODE, "stored": GENERIC})
 

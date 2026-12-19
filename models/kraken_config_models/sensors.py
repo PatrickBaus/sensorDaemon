@@ -12,9 +12,8 @@ of a channel is kept:
 
     class StoredTinkerforgeChannel(TinkerforgeChannel, StoredChannel): ...
 
-    StoredSensor, STORED_SENSOR_ADAPTER = sensor_union(
-        tinkerforge=StoredTinkerforgeChannel, labnode=StoredLabnodeChannel, generic=StoredChannel
-    )
+    StoredSensor = SensorOf[StoredTinkerforgeChannel, StoredLabnodeChannel, StoredChannel]
+    STORED_SENSOR_ADAPTER: TypeAdapter[StoredSensor] = TypeAdapter(StoredSensor)
 
 Notes for the programs sharing the documents:
 
@@ -27,9 +26,7 @@ Notes for the programs sharing the documents:
   can be validated from the database (`_id`) and from Python (`id`).
 """
 
-from functools import reduce
-from operator import or_
-from typing import Annotated, Any, Generic, Literal, TypeAlias, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 from uuid import UUID, uuid4
 
 from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
@@ -138,37 +135,14 @@ class GenericSensor(SensorBase[ChannelT], Generic[ChannelT]):
     on_disconnect: list[FunctionCall] = []
 
 
-def sensor_union(
-    *, tinkerforge: type[TinkerforgeChannel], labnode: type[LabnodeChannel], generic: type[Channel]
-) -> tuple[Any, TypeAdapter[Any]]:
-    """
-    Build the union of the sensor types with the given channel types, that tells the types apart by their `type`
-    field.
-
-    Parameters
-    ----------
-    tinkerforge: type of TinkerforgeChannel
-        The channels of the Tinkerforge sensors
-    labnode: type of LabnodeChannel
-        The channels of the LabNodes
-    generic: type of Channel
-        The channels of the generic sensors
-
-    Returns
-    -------
-    tuple
-        The union, to be used as a type, e.g. of a field, and a TypeAdapter, that validates a document of any sensor
-        type and returns the model of its type
-    """
-    members = (TinkerforgeSensor[tinkerforge], LabnodeSensor[labnode], GenericSensor[generic])  # type: ignore[valid-type]
-    # Built at runtime from the channel types, so the type checker cannot follow it
-    union: Any = Annotated[reduce(or_, members), Field(discriminator="type")]
-    return union, TypeAdapter(union)
-
-
-# The models of the daemon
-Sensor: TypeAlias = Annotated[
-    TinkerforgeSensor[TinkerforgeChannel] | LabnodeSensor[LabnodeChannel] | GenericSensor[Channel],
+# The union of the sensor types with the given channel types, that tells the types apart by their `type` field. Use it
+# as a type, e.g. of a field, or with a TypeAdapter, that validates a document of any sensor type and returns the model
+# of its type. The type checker knows the channel types of each sensor type.
+type SensorOf[TinkerforgeT: TinkerforgeChannel, LabnodeT: LabnodeChannel, GenericT: Channel] = Annotated[
+    TinkerforgeSensor[TinkerforgeT] | LabnodeSensor[LabnodeT] | GenericSensor[GenericT],
     Field(discriminator="type"),
 ]
+
+# The models of the daemon
+Sensor = SensorOf[TinkerforgeChannel, LabnodeChannel, Channel]
 SENSOR_ADAPTER: TypeAdapter[Sensor] = TypeAdapter(Sensor)

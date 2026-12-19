@@ -375,10 +375,11 @@ use it. Each sensor has a `type` and a list of `channels`, one per reading (`sid
 are unique across all sensors, which MongoDB enforces with a unique index.
 
 The sensor models are generic in the type of their channels, so that another program can store more settings per
-channel in the same document. `sensor_union()` builds the union and its `TypeAdapter` for its channel types:
+channel in the same document. `SensorOf` is the union of the sensor types for its channel types:
 
 ```python
-from kraken_config_models import Channel, LabnodeChannel, TinkerforgeChannel, sensor_union
+from kraken_config_models import Channel, LabnodeChannel, SensorOf, TinkerforgeChannel
+from pydantic import TypeAdapter
 
 
 class StoredChannel(Channel):
@@ -391,9 +392,8 @@ class StoredTinkerforgeChannel(TinkerforgeChannel, StoredChannel): ...
 class StoredLabnodeChannel(LabnodeChannel, StoredChannel): ...
 
 
-StoredSensor, STORED_SENSOR_ADAPTER = sensor_union(
-    tinkerforge=StoredTinkerforgeChannel, labnode=StoredLabnodeChannel, generic=StoredChannel
-)
+StoredSensor = SensorOf[StoredTinkerforgeChannel, StoredLabnodeChannel, StoredChannel]
+STORED_SENSOR_ADAPTER: TypeAdapter[StoredSensor] = TypeAdapter(StoredSensor)
 ```
 
 The daemon ignores the fields it does not know. Store the documents with `model_dump(by_alias=True)`, which writes the

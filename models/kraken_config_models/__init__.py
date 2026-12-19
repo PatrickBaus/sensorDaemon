@@ -36,9 +36,9 @@ from .sensors import (
     LabnodeSensor,
     Sensor,
     SensorBase,
+    SensorOf,
     TinkerforgeChannel,
     TinkerforgeSensor,
-    sensor_union,
 )
 
 __all__ = [
@@ -62,6 +62,7 @@ __all__ = [
     "SENSOR_HOST",
     "Sensor",
     "SensorBase",
+    "SensorOf",
     "SensorHostModel",
     "TINKERFORGE_SENSOR",
     "TimeStampedDocument",
@@ -70,5 +71,4 @@ __all__ = [
     "TinkerforgeSensorConfigModel",
     "TinkerforgeSensorModel",
     "UniqueIndex",
-    "sensor_union",
 ]
