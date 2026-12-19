@@ -5,7 +5,7 @@ models/tests, these tests cover what the beanie documents add.
 
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, assert_type
 
 import kraken_config_models
 import pymongo
@@ -63,6 +63,15 @@ def test_a_new_document_is_created_and_modified_at_the_same_time(create):
     for _ in range(100):
         document = create()
         assert document.date_modified == document.date_created
+
+
+def test_mypy_checks_the_use_of_the_shared_models():
+    """
+    The models package is installed in editable mode, through an import hook that mypy cannot follow. mypy reads it
+    from models/ instead (mypy_path in pyproject.toml). Otherwise mypy would silently treat it as Any, and this
+    assert_type() would fail the type check, not the test.
+    """
+    assert_type(kraken_config_models.SENSOR_HOST.unique_fields, tuple[str, ...])
 
 
 def test_the_shared_models_are_used_as_they_are():
