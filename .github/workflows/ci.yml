@@ -166,7 +166,8 @@ jobs:
 
     - name: Run MyPy
       run: |
-        mypy --ignore-missing-imports .
+        # Without --ignore-missing-imports: the exceptions are listed in pyproject.toml
+        mypy .
 
     - name: Run Black
       run: |

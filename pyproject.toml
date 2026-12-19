@@ -59,8 +59,15 @@ notes = ["FIXME",]
 [tool.mypy]
 check_untyped_defs = true
 # Read the models package from models/. It is installed in editable mode, through an import hook that mypy cannot
-# follow, so that mypy would treat it as Any (--ignore-missing-imports). tests/test_models.py makes sure it does not.
+# follow, so that mypy could not analyse it. tests/test_models.py makes sure, that mypy sees its types.
 mypy_path = "models"
+
+# CI runs mypy without --ignore-missing-imports, so that a dependency without type hints is not silently treated as Any.
+# The exceptions are listed here.
+[[tool.mypy.overrides]]
+# python-decouple has no type hints and there are no stubs for it
+module = ["decouple"]
+ignore_missing_imports = true
 
 [tool.isort]
 line_length = 120
