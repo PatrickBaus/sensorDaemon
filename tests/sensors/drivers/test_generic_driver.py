@@ -9,6 +9,7 @@ import asyncio
 import inspect
 from functools import partial
 from unittest.mock import AsyncMock, Mock, call
+from uuid import UUID
 
 import pytest
 from aiostream import operator, pipe
@@ -469,3 +470,80 @@ async def test_a_read_without_a_reply_names_the_device_the_function_and_the_time
     driver = DriverUnderTest()
     with pytest.raises(TimeoutError, match=r"^Test driver: read_all\(\) got no reply within the timeout of 0.01 s$"):
         await (driver._read_device({"on_read": (partial(read_all), 0.01), "interval": 1}) | pipe.list())
+
+
+class TestReadingsArePublishedByTheirSid:
+    """Each reading of a read is published to the topic and with the unit, that the config has for its sid."""
+
+    @staticmethod
+    def _config(read, **kwargs):
+        """A parsed config, that reads the device with `read`."""
+        return {
+            "uuid": UUID("00000000-0000-0000-0000-0000000000aa"),
+            "on_connect": (),
+            "on_read": (partial(read), 1),
+            "on_after_read": (),
+            "on_disconnect": (),
+            "interval": 0,
+            "topic": "sensors/fictitious/wavelength",
+            "unit": "nm",
+            **kwargs,
+        }
+
+    def test_the_first_reading_is_configured_at_the_top_level(self):
+        """The topic and unit at the top level belong to sid 0. The further readings are configured by their sid."""
+        assert GenericDriverMixin._channels({"topic": "a", "unit": "K"}) == {0: ("a", "K")}
+        assert GenericDriverMixin._channels({"topic": "a", "unit": "K", "config": None}) == {0: ("a", "K")}
+        assert GenericDriverMixin._channels(
+            {"topic": "a", "unit": "K", "config": {"2": {"topic": "b", "unit": "W", "description": ""}}}
+        ) == {0: ("a", "K"), 2: ("b", "W")}
+
+    @pytest.mark.asyncio
+    async def test_a_config_without_further_readings_publishes_a_single_reading(self, driver):
+        """The configs of the sensors, that return a single reading, have no further readings and work as before."""
+
+        async def read():
+            """Provide a test helper."""
+            return ["632.991"]
+
+        events = await asyncio.wait_for(
+            driver._configure_and_stream(self._config(read)) | pipe.take(2) | pipe.list(), timeout=1
+        )
+
+        assert [(event.sid, event.topic, event.value, event.unit) for event in events] == [
+            (0, "sensors/fictitious/wavelength", "632.991", "nm"),
+        ] * 2
+        assert all(event.sender == UUID("00000000-0000-0000-0000-0000000000aa") for event in events)
+
+    @pytest.mark.asyncio
+    async def test_each_reading_is_published_to_its_own_topic_and_unconfigured_readings_are_dropped(
+        self, driver, caplog
+    ):
+        """The readings without a topic are not published. That is logged once per sid, not with every read."""
+
+        async def read():
+            """Provide a test helper."""
+            return ["632.991", "0.001", "1.5", "2.5"]
+
+        config = self._config(
+            read,
+            config={
+                "1": {"topic": "sensors/fictitious/power", "unit": "W", "description": ""},
+                "3": {"topic": "sensors/fictitious/other", "unit": "", "description": ""},
+            },
+        )
+        with caplog.at_level("WARNING"):
+            events = await asyncio.wait_for(
+                driver._configure_and_stream(config) | pipe.take(6) | pipe.list(), timeout=1
+            )
+
+        assert [(event.sid, event.topic, event.value, event.unit) for event in events] == [
+            (0, "sensors/fictitious/wavelength", "632.991", "nm"),
+            (1, "sensors/fictitious/power", "0.001", "W"),
+            (3, "sensors/fictitious/other", "2.5", ""),
+        ] * 2
+        warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+        assert warnings == [
+            "Test driver returned a reading with sid 2, which has no topic in its config. The reading is not "
+            "published. Add the sid to the key 'config' of the sensor config to publish it."
+        ]

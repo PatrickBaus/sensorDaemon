@@ -29,6 +29,7 @@ both large scale servers and small [Raspberry Pis](https://www.raspberrypi.com/)
 - [... via `docker-compose`](#-via-docker-compose)
 - [Node status](#node-status)
 - [Host configs](#host-configs)
+- [Generic sensor configs](#generic-sensor-configs)
 - [Dependencies](#dependencies)
 - [Models of the configuration database](#models-of-the-configuration-database)
 - [Versioning](#versioning)
@@ -309,6 +310,26 @@ sensor reads one of its callback configurations back once a second instead and c
 configuration is gone. This includes its `on_connect` functions and is independent of this interval. A bricklet
 without a sensor, that sends data, has nothing to read back, so its `on_connect` functions are not called again after
 a reset.
+
+## Generic sensor configs
+A read of a generic sensor (Ethernet or GPIB, e.g. SCPI) may return several readings, e.g. the comma-separated values
+of a SCPI reply. The readings are numbered by their position in the reply, starting at `0`, which is their `sid`. The
+first reading is published to `topic` with `unit`. Each further reading needs an entry in `config`, keyed by its sid as
+a string, with a topic and unit of its own:
+
+```json
+{
+  "topic": "sensors/wavemeter/wavelength",
+  "unit": "nm",
+  "config": {
+    "1": {"topic": "sensors/wavemeter/power", "unit": "W", "description": ""}
+  }
+}
+```
+
+The config model rejects a key `"0"`, keys that are not plain integers, and topics used by more than one reading. Readings
+without a topic are not published. The daemon logs a warning, once per sid and config, when a read returns such a
+reading. A config without `config` publishes the first reading only.
 
 ## Dependencies
 Version ranges are declared in `pyproject.toml`. The Docker image and the CI install the exact, hash-checked versions
