@@ -6,9 +6,10 @@ the databases.
 import asyncio
 import logging
 import re
+import socket
 from types import TracebackType
 from typing import Any, AsyncGenerator, NotRequired, Self, TypedDict, Unpack
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import kraken_config_models as config_models
 import motor.motor_asyncio
@@ -18,6 +19,7 @@ from pydantic import ValidationError
 
 from async_event_bus import event_bus
 from data_types import ChangeType
+from database.migrations import migrate
 from database.models import (
     BaseDocument,
     DeviceDocument,
@@ -53,6 +55,8 @@ class MongoDb:
         self.__params = kwargs
         self.__client: motor.motor_asyncio.AsyncIOMotorClient | None = None
         self.__logger = logging.getLogger(__name__)
+        # The name of this instance for the migration lock
+        self.__instance_name = f"{socket.gethostname()}/{uuid4()}"
 
     @property
     def hostname(self) -> str:
@@ -90,7 +94,7 @@ class MongoDb:
 
             database = self.__client.sensor_config
             try:
-                await self.__init_database(database)
+                await self.__init_database(self.__client, database)
                 self.__logger.info(
                     "Worker (MongoDB): Successfully connected to database (%s).",
                     self.hostname,
@@ -110,12 +114,20 @@ class MongoDb:
                 connection_attempt += 1
             break
 
-    async def __init_database(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
+    async def __init_database(
+        self, client: motor.motor_asyncio.AsyncIOMotorClient, database: motor.motor_asyncio.AsyncIOMotorDatabase
+    ) -> None:
         """
-        Initialise beanie and create the indexes. If the indexes cannot be created, e.g. because existing documents
-        violate a unique index, the daemon logs the reason and runs without creating the indexes, until it is fixed.
-        The configs are served either way.
+        Migrate the database to the schema of this version, then initialise beanie and create the indexes. If the
+        indexes cannot be created, e.g. because existing documents violate a unique index, the daemon logs the reason
+        and runs without creating the indexes, until it is fixed. The configs are served either way.
+
+        Raises
+        ------
+        errors.MigrationError
+            If the database cannot be migrated. The configs are not served from a database with an unknown schema.
         """
+        await migrate(client, database, owner=self.__instance_name)
         try:
             await self.__drop_outdated_unique_indexes(database)
             await init_beanie(database=database, document_models=DOCUMENT_MODELS)

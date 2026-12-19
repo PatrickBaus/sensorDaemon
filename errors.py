@@ -13,3 +13,7 @@ class ConfigurationError(Exception):
 
 class SensorNotReady(Exception):
     """Raised when the sensor is not yet ready to provide data."""
+
+
+class MigrationError(Exception):
+    """Raised when the configuration database cannot be migrated to the schema of this version of Kraken."""
