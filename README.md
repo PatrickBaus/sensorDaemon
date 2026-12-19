@@ -395,10 +395,12 @@ collection `migrations_log`.
 
 ### Writing a migration
 Copy the template to a module named after the current time (UTC) and the change. Modules starting with an underscore
-are skipped. `beanie new-migration --name <name> --path migrations` creates the same name from an empty template.
+are skipped. The name is `YYYY-MM-DD-HH_MM_SS_<name>.py` with a lowercase `<name>`, e.g.
+`2026-12-19-18_42_00_add_location.py`. Kraken refuses to migrate, if a migration is named otherwise, because it would
+be applied out of order. Do not use `beanie new-migration`, it names the migrations differently.
 
 ```bash
-cp migrations/_template.py "migrations/$(date -u +%Y%m%d%H%M%S)_add_location.py"
+cp migrations/_template.py "migrations/$(date -u +%Y-%m-%d-%H_%M_%S)_add_location.py"
 ```
 
 A migration must not import the models of Kraken (`database.models`, `kraken_config_models`), because they change with
