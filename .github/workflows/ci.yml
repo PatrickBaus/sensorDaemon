@@ -80,6 +80,8 @@ jobs:
             case "${file}" in
               # This pipeline is tested by running it.
               .github/workflows/ci.yml) code=true ;;
+              # Starts the MongoDB of the tests
+              scripts/start-test-mongodb.sh) code=true ;;
               # Documentation: only needs the documentation check.
               *.md|*.rst) docs=true ;;
               # Files that neither end up in the image (.dockerignore) nor are checked by the jobs below.
@@ -137,6 +139,16 @@ jobs:
     - name: Write _version.py
       run: |
         python3 -m setuptools_scm --force-write-version-files
+
+    # A single-node replica set for the tests against a real MongoDB (transactions and change streams). The tests fail
+    # instead of being skipped, if it is missing.
+    - name: Start MongoDB
+      run: |
+        uri="$(scripts/start-test-mongodb.sh)"
+        {
+          echo "KRAKEN_TEST_MONGODB_URI=${uri}"
+          echo "KRAKEN_TEST_MONGODB_REQUIRED=1"
+        } >> "${GITHUB_ENV}"
 
     - name: Run tests
       run: |

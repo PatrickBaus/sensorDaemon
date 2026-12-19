@@ -32,6 +32,7 @@ both large scale servers and small [Raspberry Pis](https://www.raspberrypi.com/)
 - [Dependencies](#dependencies)
 - [Models of the configuration database](#models-of-the-configuration-database)
 - [Migrations of the configuration database](#migrations-of-the-configuration-database)
+- [Tests](#tests)
 - [Versioning](#versioning)
 - [Documentation](#documentation)
 - [Authors](#authors)
@@ -455,7 +456,8 @@ class Backward:
 Keep each migration short: MongoDB aborts a transaction after 60 s by default. beanie records a migration after its
 transaction was committed, so if Kraken crashes in between, the migration is applied again. Prefer migrations, that
 can be applied twice, like the ones above. The tests in [`tests/test_migrations.py`](tests/test_migrations.py) run the
-migrations in [`tests/migrations`](tests/migrations) on an in-memory database. Test a new migration the same way.
+migrations in [`tests/migrations`](tests/migrations) on an in-memory database. Test a new migration the same way. The
+tests in [`tests/test_mongodb.py`](tests/test_mongodb.py) run them in real transactions, see [Tests](#tests).
 
 ### Running the migrations by hand
 The beanie command line tool runs the same migrations. It takes the path and the name of the database from
@@ -471,6 +473,34 @@ beanie migrate -uri "mongodb://<user>:<password>@database-server:27017/?uuidRepr
 Kraken. A running instance of Kraken stops, when the database is migrated back, and a newer version applies the
 migration again, when it connects. Unlike Kraken, the command line tool takes no lock, so stop all instances of Kraken
 first.
+
+## Tests
+Set up the dependencies like the [CI/CD pipeline](.github/workflows/ci.yml) does and run the tests with
+[pytest](https://docs.pytest.org/):
+
+```bash
+python3 -m pip install --require-hashes -r requirements.txt
+python3 -m pip install --no-deps --editable ./models
+python3 -m pip install --group test --group version
+python3 -m setuptools_scm --force-write-version-files
+pytest --cov
+```
+
+Most tests of the configuration database run on an in-memory database (mongomock-motor). The tests marked `mongodb`,
+e.g. of the transactions and change streams, need a real MongoDB replica set. Without one they are skipped. With
+[Docker](https://www.docker.com/), [`scripts/start-test-mongodb.sh`](scripts/start-test-mongodb.sh) starts a single-node
+replica set of the MongoDB version the CI uses and prints its URI:
+
+```bash
+export KRAKEN_TEST_MONGODB_URI="$(scripts/start-test-mongodb.sh)"
+pytest --cov
+docker rm -f kraken-test-mongodb
+```
+
+Any other replica set works as well, e.g. `KRAKEN_TEST_MONGODB_URI="mongodb://127.0.0.1:27017/?replicaSet=rs0"`.
+Each test gets a database of its own with a unique name, that is dropped afterwards. The CI sets
+`KRAKEN_TEST_MONGODB_REQUIRED=1`, so that these tests fail instead of being skipped, if the database is missing.
+`pytest -m "not mongodb"` leaves them out.
 
 ## Versioning
 I use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags](../../tags) available for this repository.
