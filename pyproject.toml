@@ -99,6 +99,8 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     # Tests, that take a second or longer, e.g. because they wait for a periodic check
     "slow",
+    # Tests, that run against a real MongoDB replica set (KRAKEN_TEST_MONGODB_URI). Set by tests/conftest.py.
+    "mongodb",
 ]
 
 [build-system]
