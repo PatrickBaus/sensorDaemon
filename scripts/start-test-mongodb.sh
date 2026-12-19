@@ -10,8 +10,9 @@
 # another port than 27017 on the loopback interface.
 set -euo pipefail
 
-# The MongoDB release, that Kraken is tested against
-IMAGE="mongo:8.0.40"
+# The MongoDB release, that Kraken is tested against: the major version of the development stack of Kraken-WebUI
+# (mongo:9.0), pinned by digest
+IMAGE="mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b"
 CONTAINER="kraken-test-mongodb"
 PORT="${KRAKEN_TEST_MONGODB_PORT:-27017}"
 REPLICA_SET="rs0"
