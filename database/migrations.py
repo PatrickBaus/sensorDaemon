@@ -14,7 +14,6 @@ schema other than the one of this version, Kraken stops, because it cannot read 
 
 import asyncio
 import logging
-import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import TracebackType
@@ -30,9 +29,6 @@ from errors import MigrationError, SchemaChangedError
 MIGRATIONS_PATH = Path(__file__).resolve().parent.parent / "migrations"
 LOCK_COLLECTION = "migrations_lock"
 LOG_COLLECTION = MigrationLog.Settings.name  # "migrations_log"
-# A migration is named after the time (UTC) it was written and the change, e.g. 2026-12-19-18_42_00_add_location.py, so
-# that the order of the names is the order of the migrations. Modules starting with an underscore are skipped.
-MIGRATION_NAME = re.compile(r"\d{4}-\d{2}-\d{2}-\d{2}_\d{2}_\d{2}_[a-z0-9_]+\.py")
 
 
 class MigrationLock:
@@ -137,8 +133,8 @@ async def migrate(
     Raises
     ------
     MigrationError
-        If a migration is misnamed, if the database was migrated by a newer version of Kraken, if a migration fails,
-        or if the migration lock was lost
+        If the database was migrated by a newer version of Kraken, if a migration fails, or if the migration lock was
+        lost
     pymongo.errors.AutoReconnect
         If the connection to the database was lost. The migration, that was running, was not applied.
     """
@@ -148,7 +144,6 @@ async def migrate(
         # a second client from a bare URI without the credentials and the uuid representation of this one.
         DBHandler.client = client  # type: ignore[attr-defined]
         DBHandler.database = database  # type: ignore[attr-defined]
-        migration_names(path)  # A misnamed migration would be applied out of order
         current_node = await MigrationNode.build(path)
         current_log = await MigrationLog.find_one({"is_current": True})
         if current_log is not None and current_log.name != current_node.name:
@@ -178,36 +173,6 @@ async def migrate(
         logger.info("Worker (MongoDB): Migrated the config database to %s.", current_node.name)
 
 
-def migration_names(path: Path = MIGRATIONS_PATH) -> list[str]:
-    """
-    Return the file names of the migrations in the order they are applied, like the migration runner of beanie orders
-    them. Modules starting with an underscore are skipped.
-
-    Parameters
-    ----------
-    path: Path
-        The directory of the migration modules
-
-    Returns
-    -------
-    list of str
-        The file names of the migrations
-
-    Raises
-    ------
-    MigrationError
-        If a migration is not named `YYYY-MM-DD-HH_MM_SS_<name>.py`
-    """
-    names = sorted(module_path.name for module_path in path.glob("[!_]*.py"))
-    for name in names:
-        if MIGRATION_NAME.fullmatch(name) is None:
-            raise MigrationError(
-                f"The migration {name} must be named YYYY-MM-DD-HH_MM_SS_<name>.py, after the time (UTC) it was"
-                " written, so that it is applied in order."
-            )
-    return names
-
-
 def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     """
     Return the name of the last migration of this version of Kraken, i.e. the schema version it reads and writes. The
@@ -222,13 +187,8 @@ def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     -------
     str or None
         The file name of the last migration, as recorded by beanie, or None if there are no migrations
-
-    Raises
-    ------
-    MigrationError
-        If a migration is misnamed
     """
-    names = migration_names(path)
+    names = sorted(module_path.name for module_path in path.glob("[!_]*.py"))
     return names[-1] if names else None
 
 

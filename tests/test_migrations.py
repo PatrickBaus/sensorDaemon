@@ -33,14 +33,13 @@ from database.migrations import (
     MigrationLock,
     latest_migration,
     migrate,
-    migration_names,
     watch_schema,
 )
 from errors import MigrationError, SchemaChangedError
 
 TEST_MIGRATIONS = Path(__file__).parent / "migrations"
-ADD_LOCATION = "2026-01-01-00_00_00_add_location.py"
-RENAME_LABEL = "2026-01-02-00_00_00_rename_label.py"
+ADD_LOCATION = "20260101000000_add_location.py"
+RENAME_LABEL = "20260102000000_rename_label.py"
 OWNER = "kraken-test/1"
 
 
@@ -214,7 +213,7 @@ async def test_a_database_migrated_by_a_newer_version_is_refused(database, tmp_p
 async def test_a_failed_migration_is_not_recorded(database, tmp_path):
     """A failed migration is aborted and reported. The migrations before it stay applied."""
     path = migrations_directory(tmp_path, ADD_LOCATION)
-    (path / "2026-01-03-00_00_00_broken.py").write_text(
+    (path / "20260103000000_broken.py").write_text(
         "from beanie import free_fall_migration\n"
         "class Forward:\n"
         "    @free_fall_migration(document_models=[])\n"
@@ -224,7 +223,7 @@ async def test_a_failed_migration_is_not_recorded(database, tmp_path):
     )
     client = FakeClient()
 
-    with pytest.raises(MigrationError, match="Cannot apply the migration 2026-01-03-00_00_00_broken.py: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot apply the migration 20260103000000_broken.py: ValueError"):
         await migrate(client, database, owner=OWNER, path=path)
 
     assert client.transactions == ["committed", "aborted"]
@@ -375,9 +374,8 @@ async def test_the_migrations_can_be_run_and_rolled_back_with_the_beanie_cli(dat
 
 
 def test_the_migrations_of_kraken_can_be_loaded():
-    """Each migration shipped with Kraken, and the template of new ones, is named correctly and migrates forward."""
-    names = migration_names(MIGRATIONS_PATH)
-    for module_path in [MIGRATIONS_PATH / "_template.py", *(MIGRATIONS_PATH / name for name in names)]:
+    """Each migration shipped with Kraken, and the template of new ones, defines a forward migration."""
+    for module_path in [MIGRATIONS_PATH / "_template.py", *sorted(MIGRATIONS_PATH.glob("[!_]*.py"))]:
         loader = SourceFileLoader(module_path.stem, str(module_path))
         module = types.ModuleType(loader.name)
         loader.exec_module(module)
@@ -510,39 +508,6 @@ def test_the_latest_migration_is_the_schema_version(tmp_path):
 def test_without_migrations_there_is_no_schema_version(tmp_path):
     """Without migrations, the database keeps its initial schema."""
     assert latest_migration(tmp_path) is None
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "20261219184200_add_location.py",  # The name created by beanie new-migration
-        "2026-12-19_18_42_00_add_location.py",
-        "2026-12-19-18_42_add_location.py",
-        "2026-12-19-18_42_00.py",
-        "2026-12-19-18_42_00_Add-Location.py",
-    ],
-)
-def test_a_misnamed_migration_is_refused(tmp_path, name):
-    """A migration, that is not named YYYY-MM-DD-HH_MM_SS_<name>.py, could be applied out of order."""
-    migrations_directory(tmp_path, ADD_LOCATION)
-    shutil.copy(TEST_MIGRATIONS / RENAME_LABEL, tmp_path / name)
-
-    with pytest.raises(MigrationError, match=f"The migration {name} must be named YYYY-MM-DD-HH_MM_SS_<name>.py"):
-        latest_migration(tmp_path)
-
-
-@pytest.mark.asyncio
-async def test_a_misnamed_migration_is_not_applied(database, tmp_path):
-    """Kraken does not migrate the database, if a migration is misnamed."""
-    await insert_gadget(database)
-    migrations_directory(tmp_path, ADD_LOCATION)
-    shutil.copy(TEST_MIGRATIONS / RENAME_LABEL, tmp_path / "20260102000000_rename_label.py")
-
-    with pytest.raises(MigrationError, match="must be named"):
-        await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
-
-    assert await current_migration(database) is None
-    assert await database[LOCK_COLLECTION].count_documents({}) == 0  # The lock was released
 
 
 @pytest.mark.asyncio
