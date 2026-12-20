@@ -12,9 +12,13 @@ from uuid import UUID, uuid4
 from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
     BaseModel,
     Field,
+    FiniteFloat,
     StringConstraints,
     field_validator,
 )
+
+# The float fields are FiniteFloat: neither infinity nor NaN are valid times, and `Field(ge=0)` alone accepts +inf.
+# JSON has no such numbers either, so a program, that serializes a document containing one, creates invalid JSON.
 
 
 class FunctionCall(BaseModel):
@@ -27,7 +31,7 @@ class FunctionCall(BaseModel):
     args: list | None = []
     # The keys are passed as keyword arguments, so they must be names that Python accepts as such
     kwargs: dict | None = {}
-    timeout: float | None = Field(ge=0)
+    timeout: FiniteFloat | None = Field(ge=0)
 
     @field_validator("kwargs")
     @classmethod
@@ -65,10 +69,10 @@ class HostBaseModel(BaseModel):
     sad: int | None = None  # Validator below
     driver: str = Field(min_length=1)
     node_id: UUID | None = UUID("{00000000-0000-0000-0000-000000000000}")
-    reconnect_interval: float | None = Field(ge=0)
+    reconnect_interval: FiniteFloat | None = Field(ge=0)
     # Only used by Tinkerforge hosts: the time in seconds between two enumerations of the devices of the host. It is
     # optional, so that the host configs, that do not have it, are still valid. None selects the default of the driver.
-    enumeration_interval: float | None = Field(default=None, gt=0)
+    enumeration_interval: FiniteFloat | None = Field(default=None, gt=0)
 
     @field_validator("sad")
     def validate_sad(cls, field_value):
@@ -122,7 +126,7 @@ class TinkerforgeSensorConfigModel(BaseModel):
 
     # pylint: disable=too-few-public-methods
     # The callback period in s. The devices store it as uint32 in ms.
-    interval: float = Field(ge=0, le=(2**32 - 1) / 1000)
+    interval: FiniteFloat = Field(ge=0, le=(2**32 - 1) / 1000)
     trigger_only_on_change: bool | None = True
     description: str | None = ""
     topic: str = Field(min_length=1)
@@ -150,7 +154,7 @@ class LabnodeSensorConfigModel(BaseModel):
     description: str | None = ""
     topic: str = Field(min_length=1)
     unit: str = ""  # Empty, e.g. for a dimensionless PID output
-    timeout: float | None = Field(ge=0)
+    timeout: FiniteFloat | None = Field(ge=0)
 
 
 class LabnodeSensorModel(DeviceDocument):
@@ -166,7 +170,7 @@ class GenericSensorModel(DeviceDocument):
 
     host: UUID
     driver: str = Field(min_length=1)
-    interval: float = Field(ge=0)
+    interval: FiniteFloat = Field(ge=0)
     on_connect: list[FunctionCall] | list[None] = []
     on_read: FunctionCall
     on_after_read: list[FunctionCall] | list[None]
