@@ -3,7 +3,9 @@
 import asyncio
 import logging
 import os
+import re
 import signal
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
@@ -15,7 +17,7 @@ from datagram_statistics import DatagramStatistics
 from kraken_ethernet import Kraken
 from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings, parse_log_level
 from node_logs import NodeLogHandler, not_published_below_info
-from settings_sources import SettingsError, load_settings, read_settings
+from settings_sources import SettingsError, env_name, load_settings, read_settings
 
 
 @pytest.fixture(name="environment")
@@ -115,6 +117,19 @@ def test_the_log_is_configured_and_deprecated_settings_are_reported(environment,
 
     assert basic_config.call_args.kwargs["level"] == logging.WARNING
     assert "APPLICATION_LOG_LEVEL is deprecated. Rename it to LOG_LEVEL." in caplog.messages
+
+
+def test_the_example_lists_all_settings():
+    """.env.example lists every setting of the daemon, and only those. The deprecated name is only mentioned."""
+    example = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
+    listed = {match.group(1) for match in re.finditer(r"^#?([A-Z][A-Z0-9_]*)=", example, re.MULTILINE)}
+    settings = {
+        env_name(settings_cls, field)
+        for settings_cls in (DatabaseSettings, MqttSettings, NodeSettings, LogSettings)
+        for field in settings_cls.model_fields
+    }
+
+    assert listed == settings - {"APPLICATION_LOG_LEVEL"}
 
 
 def test_the_name_of_the_config_database(environment):

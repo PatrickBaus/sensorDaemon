@@ -70,7 +70,8 @@ are given, the login in `CONFIG_DATABASE_HOST` is used. `CONFIG_DATABASE_NAME` s
 `APPLICATION_LOG_LEVEL` is still read with a warning, if `LOG_LEVEL` is not set.
 
 Every setting is read from its environment variable, or from a `.env` file in the working directory, if the variable is
-not set. Any setting can also be read from a Docker secret file, whose path is given in the variable with the suffix
+not set. [`.env.example`](.env.example) lists all of them with their defaults; copy it with `cp .env.example .env` and
+uncomment what you need. `.env` is ignored by git and not copied into the Docker image. Any setting can also be read from a Docker secret file, whose path is given in the variable with the suffix
 `_FILE`, e.g. `MQTT_CLIENT_PASSWORD_FILE=/run/secrets/mqtt_password`. The file is preferred over the variable. A file,
 that cannot be read, is ignored with a warning. An empty value means "not set". Kraken checks all settings, when it
 starts, and reports all missing or invalid ones at once, without their values.
