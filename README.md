@@ -65,8 +65,7 @@ The configuration database needs a login: either in `CONFIG_DATABASE_HOST` as ab
 are given, the login in `CONFIG_DATABASE_HOST` is used. `CONFIG_DATABASE_NAME` selects the database (default
 `sensor_config`).
 
-`LOG_LEVEL` sets the level of the log, a name like `DEBUG` or a number (default `INFO`). The old name
-`APPLICATION_LOG_LEVEL` is still read with a warning, if `LOG_LEVEL` is not set.
+`LOG_LEVEL` sets the level of the log, a name like `DEBUG` or a number (default `INFO`).
 
 Every setting is read from its environment variable, or from a `.env` file in the working directory, if the variable is
 not set. [`.env.example`](.env.example) lists all of them with their defaults; copy it with `cp .env.example .env` and

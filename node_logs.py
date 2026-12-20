@@ -4,7 +4,7 @@ like the web interface, can show what went wrong on a node, even if they were no
 
 The entries are published per log level to ``nodes/<node_id>/logs/<level>``, where ``<level>`` is ``critical``,
 ``error``, ``warning``, ``info`` or ``debug``. A client subscribes to ``nodes/<node_id>/logs/#`` to get all of them.
-Every log level, that is logged by the node (``APPLICATION_LOG_LEVEL``), is published. Each topic holds a JSON list of
+Every log level, that is logged by the node (``LOG_LEVEL``), is published. Each topic holds a JSON list of
 the last entries of its level, the oldest first::
 
     [

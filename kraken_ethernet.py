@@ -370,15 +370,13 @@ async def main() -> int:
 
 
 def configure_logging() -> None:
-    """Configure the log with the level of the settings, then warn about deprecated settings of the log."""
+    """Configure the log with the level of the settings."""
     settings = read_settings(LogSettings)
     logging.basicConfig(
         format="%(asctime)s.%(msecs)03d %(levelname)-8s %(message)s",
         level=settings.log_level,
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    for warning in settings.deprecations():
-        logging.getLogger(__name__).warning(warning)
 
 
 if __name__ == "__main__":

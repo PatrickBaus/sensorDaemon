@@ -31,7 +31,6 @@ def environment_fixture(monkeypatch):
         "CONFIG_DATABASE_PASSWORD",
         "CONFIG_DATABASE_NAME",
         "LOG_LEVEL",
-        "APPLICATION_LOG_LEVEL",
     ):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(f"{name}_FILE", raising=False)
@@ -88,35 +87,17 @@ def test_the_log_level_is_read_from_the_environment(environment, value, level):
     settings = read_settings(LogSettings)
 
     assert settings.log_level == level
-    assert not settings.deprecations()
 
 
-def test_the_old_name_of_the_log_level_is_deprecated(environment):
-    """APPLICATION_LOG_LEVEL is still read, if LOG_LEVEL is not set, with a warning. Otherwise it is ignored."""
-    environment.setenv("APPLICATION_LOG_LEVEL", "debug")
-    settings = read_settings(LogSettings)
-    assert settings.log_level == logging.DEBUG
-    assert settings.deprecations() == ["APPLICATION_LOG_LEVEL is deprecated. Rename it to LOG_LEVEL."]
-
-    environment.setenv("LOG_LEVEL", "error")
-    settings = read_settings(LogSettings)
-    assert settings.log_level == logging.ERROR
-    assert settings.deprecations() == [
-        "APPLICATION_LOG_LEVEL is deprecated and ignored, because LOG_LEVEL is set. Remove it."
-    ]
-
-
-def test_the_log_is_configured_and_deprecated_settings_are_reported(environment, caplog):
-    """The log gets the level of the settings, then the deprecated settings are reported in it."""
-    environment.setenv("APPLICATION_LOG_LEVEL", "warning")
+def test_the_log_is_configured(environment):
+    """The log gets the level of the settings."""
+    environment.setenv("LOG_LEVEL", "warning")
     basic_config = Mock()
     environment.setattr(kraken_ethernet.logging, "basicConfig", basic_config)
 
-    with caplog.at_level("WARNING"):
-        kraken_ethernet.configure_logging()
+    kraken_ethernet.configure_logging()
 
     assert basic_config.call_args.kwargs["level"] == logging.WARNING
-    assert "APPLICATION_LOG_LEVEL is deprecated. Rename it to LOG_LEVEL." in caplog.messages
 
 
 SAMPLE_DOTENV = Path(__file__).parent.parent / ".env.example"
@@ -134,10 +115,10 @@ def setting_fields() -> dict[str, tuple[Any, str]]:
 
 @pytest.mark.skipif(not SAMPLE_DOTENV.exists(), reason=".env.example is not part of the Docker image")
 def test_the_example_lists_all_settings():
-    """.env.example lists every setting of the daemon, and only those. The deprecated name is only mentioned."""
+    """.env.example lists every setting of the daemon, and only those."""
     example = SAMPLE_DOTENV.read_text(encoding="utf-8")
     listed = {match.group(1) for match in re.finditer(r"^#?([A-Z][A-Z0-9_]*)=", example, re.MULTILINE)}
-    assert listed == set(setting_fields()) - {"APPLICATION_LOG_LEVEL"}
+    assert listed == set(setting_fields())
 
 
 # The variables of .env.example, that are required: it shows an example, not a default. The values let the settings of
