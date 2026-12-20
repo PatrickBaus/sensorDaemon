@@ -1,8 +1,6 @@
 """
 The settings of the Kraken sensor daemon, read from environment variables, Docker secret files (``NAME_FILE``) and a
 ``.env`` file, see settings_sources.py.
-
-The names of the variables are shared with Kraken-WebUI, so that both can use one environment file.
 """
 
 import logging
@@ -25,8 +23,7 @@ def _secret(value: SecretStr | None) -> str | None:
 class DatabaseSettings(EnvSettings):
     """
     The configuration database: CONFIG_DATABASE_HOST, the login either in it or in CONFIG_DATABASE_USER and
-    CONFIG_DATABASE_PASSWORD, and the name of the database CONFIG_DATABASE_NAME, sensor_config by default like in
-    Kraken-WebUI.
+    CONFIG_DATABASE_PASSWORD, and the name of the database CONFIG_DATABASE_NAME, sensor_config by default.
     """
 
     model_config = SettingsConfigDict(env_prefix="CONFIG_DATABASE_", title="CONFIG_DATABASE_*")
@@ -99,8 +96,8 @@ class NodeSettings(EnvSettings):
 
 class LogSettings(EnvSettings):
     """
-    The log level: LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO. The name is shared with
-    Kraken-WebUI. The old name APPLICATION_LOG_LEVEL is still read, if LOG_LEVEL is not set.
+    The log level: LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO. The old name
+    APPLICATION_LOG_LEVEL is still read, if LOG_LEVEL is not set.
     """
 
     log_level: int = logging.INFO

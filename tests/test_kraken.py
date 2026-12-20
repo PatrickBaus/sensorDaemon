@@ -173,7 +173,7 @@ def test_the_example_shows_the_defaults(environment, tmp_path):
 
 
 def test_the_name_of_the_config_database(environment):
-    """CONFIG_DATABASE_NAME selects the database, sensor_config by default as in Kraken-WebUI. It must suit MongoDB."""
+    """CONFIG_DATABASE_NAME selects the database, sensor_config by default. It must suit MongoDB."""
     environment.setenv("CONFIG_DATABASE_NAME", "lab_config")
     assert read_settings(DatabaseSettings).name == "lab_config"
     environment.delenv("CONFIG_DATABASE_NAME")

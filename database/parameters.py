@@ -19,7 +19,7 @@ class DatabaseParams(TypedDict):
 
 
 MONGODB_SCHEMES = ("mongodb://", "mongodb+srv://")
-# The name of the configuration database, unless CONFIG_DATABASE_NAME is set. Kraken-WebUI uses the same default.
+# The name of the configuration database, unless CONFIG_DATABASE_NAME is set
 DEFAULT_DATABASE = "sensor_config"
 # Characters, that MongoDB does not allow in the name of a database
 _INVALID_DATABASE_CHARACTERS = set('/\\. "$\x00')
@@ -66,10 +66,9 @@ def _uri_user(uri: str) -> str | None:
 
 def database_parameters(host: str, username: str | None = None, password: str | None = None) -> DatabaseParams:
     """
-    Check the settings of the configuration database and return the parameters of its client, like the web interface
-    does (Kraken-WebUI, service/mongo_uri.py). The database needs a login: either in the URI
-    (``mongodb://user:password@host``), or as a username and a password. The credentials in the URI take precedence:
-    a username and a password given as well are ignored, because pymongo refuses both.
+    Check the settings of the configuration database and return the parameters of its client. The database needs a
+    login: either in the URI (``mongodb://user:password@host``), or as a username and a password. The credentials in
+    the URI take precedence: a username and a password given as well are ignored, because pymongo refuses both.
 
     Parameters
     ----------
