@@ -119,9 +119,13 @@ def test_the_log_is_configured_and_deprecated_settings_are_reported(environment,
     assert "APPLICATION_LOG_LEVEL is deprecated. Rename it to LOG_LEVEL." in caplog.messages
 
 
+SAMPLE_DOTENV = Path(__file__).parent.parent / ".env.example"
+
+
+@pytest.mark.skipif(not SAMPLE_DOTENV.exists(), reason=".env.example is not part of the Docker image")
 def test_the_example_lists_all_settings():
     """.env.example lists every setting of the daemon, and only those. The deprecated name is only mentioned."""
-    example = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
+    example = SAMPLE_DOTENV.read_text(encoding="utf-8")
     listed = {match.group(1) for match in re.finditer(r"^#?([A-Z][A-Z0-9_]*)=", example, re.MULTILINE)}
     settings = {
         env_name(settings_cls, field)
