@@ -33,6 +33,7 @@ from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
     BaseModel,
     ConfigDict,
     Field,
+    FiniteFloat,
     TypeAdapter,
     field_validator,
 )
@@ -58,7 +59,7 @@ class TinkerforgeChannel(Channel):
 
     # pylint: disable=too-few-public-methods
     # The callback period in s. The devices store it as uint32 in ms.
-    interval: float = Field(ge=0, le=(2**32 - 1) / 1000)
+    interval: FiniteFloat = Field(ge=0, le=(2**32 - 1) / 1000)
     trigger_only_on_change: bool | None = True
 
 
@@ -67,7 +68,7 @@ class LabnodeChannel(Channel):
 
     # pylint: disable=too-few-public-methods
     interval: int = Field(ge=0, le=2**32 - 1)
-    timeout: float | None = Field(ge=0)
+    timeout: FiniteFloat | None = Field(ge=0)
 
 
 ChannelT = TypeVar("ChannelT", bound=Channel)
@@ -128,7 +129,7 @@ class GenericSensor(SensorBase[ChannelT], Generic[ChannelT]):
     type: Literal["generic"] = "generic"
     host: UUID
     driver: str = Field(min_length=1)
-    interval: float = Field(ge=0)
+    interval: FiniteFloat = Field(ge=0)
     on_connect: list[FunctionCall] = []
     on_read: FunctionCall
     on_after_read: list[FunctionCall] = []

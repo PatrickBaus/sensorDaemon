@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -21,7 +22,7 @@ from kraken_config_models import (
     TinkerforgeSensorConfigModel,
     TinkerforgeSensorModel,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 GENERIC_SENSOR: dict[str, object] = {
     "label": None,
@@ -230,6 +231,83 @@ def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
     for field, value in (("driver", ""), ("on_read", {"function": "", "timeout": None}), ("topic", "")):
         with pytest.raises(ValidationError, match=field):
             GenericSensorModel.model_validate({**GENERIC_SENSOR, field: value})
+
+
+HOST: dict[str, object] = {"hostname": "192.0.2.1", "port": 4223, "pad": None, "driver": "tinkerforge2"}
+CHANNEL: dict[str, object] = {"topic": "sensors/test"}
+FUNCTION_CALL: dict[str, object] = {"function": "read"}
+NOT_FINITE = [float("inf"), float("-inf"), float("nan")]
+
+
+@pytest.mark.parametrize("value", NOT_FINITE)
+@pytest.mark.parametrize(
+    "model, field, document",
+    [
+        (FunctionCall, "timeout", lambda value: FUNCTION_CALL | {"timeout": value}),
+        (HostBaseModel, "reconnect_interval", lambda value: HOST | {"reconnect_interval": value}),
+        (
+            HostBaseModel,
+            "enumeration_interval",
+            lambda value: HOST | {"reconnect_interval": 1, "enumeration_interval": value},
+        ),
+        (
+            SensorHostModel,
+            "reconnect_interval",
+            lambda value: HOST | {"label": "Brick daemon", "reconnect_interval": value},
+        ),
+        (TinkerforgeSensorConfigModel, "interval", lambda value: CHANNEL | {"interval": value}),
+        (LabnodeSensorConfigModel, "timeout", lambda value: CHANNEL | {"interval": 1, "timeout": value}),
+        (GenericSensorModel, "interval", lambda value: GENERIC_SENSOR | {"interval": value}),
+        (
+            GenericSensorModel,
+            "on_read.timeout",
+            lambda value: GENERIC_SENSOR | {"on_read": FUNCTION_CALL | {"timeout": value}},
+        ),
+        (
+            TinkerforgeSensorModel,
+            "config.0.interval",
+            lambda value: {"label": None, "uid": 1, "config": {"0": CHANNEL | {"interval": value}}},
+        ),
+        (
+            LabnodeSensorModel,
+            "config.0.timeout",
+            lambda value: {"label": None, "uid": 1, "config": {"0": CHANNEL | {"interval": 1, "timeout": value}}},
+        ),
+    ],
+)
+def test_the_times_are_finite(model, field, document, value):
+    """Infinity and NaN are no intervals or timeouts. They cannot be written as JSON either."""
+    model.model_validate(document(1.5))
+
+    with pytest.raises(ValidationError) as error:
+        model.model_validate(document(value))
+    # A field with a default factory, that uses the validated fields, is reported as well, if a field before it fails
+    locations = {".".join(str(part) for part in details["loc"]) for details in error.value.errors()}
+    assert locations - {"date_modified"} == {field}
+
+
+def float_schemas(schema: Any) -> list[dict[str, Any]]:
+    """Return the schema of every float found in a core schema of pydantic."""
+    if isinstance(schema, dict):
+        found = [schema] if schema.get("type") == "float" else []
+        return found + [result for value in schema.values() for result in float_schemas(value)]
+    if isinstance(schema, (list, tuple)):
+        return [result for value in schema for result in float_schemas(value)]
+    return []
+
+
+def test_no_model_accepts_a_float_that_is_not_finite():
+    """Every float field of the package is a FiniteFloat, so that a new field is not forgotten."""
+    models = [
+        model
+        for model in (getattr(kraken_config_models, name) for name in kraken_config_models.__all__)
+        if isinstance(model, type) and issubclass(model, BaseModel)
+    ]
+    schemas = [model.__pydantic_core_schema__ for model in models] + [kraken_config_models.SENSOR_ADAPTER.core_schema]
+
+    floats = [schema for model_schema in schemas for schema in float_schemas(model_schema)]
+    assert len(floats) >= 9  # The schemas were searched
+    assert all(schema.get("allow_inf_nan") is False for schema in floats)
 
 
 def test_the_collections_of_the_configuration_database():

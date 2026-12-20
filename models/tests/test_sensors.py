@@ -229,6 +229,42 @@ def test_the_limits_of_a_sensor(document, change):
         SENSOR_ADAPTER.validate_python(document | change)
 
 
+NOT_FINITE = [float("inf"), float("-inf"), float("nan")]
+
+
+@pytest.mark.parametrize("adapter", [SENSOR_ADAPTER, STORED_SENSOR_ADAPTER])
+@pytest.mark.parametrize("value", NOT_FINITE)
+@pytest.mark.parametrize(
+    "document, change, location",
+    [
+        (
+            TINKERFORGE,
+            lambda value: {"channels": [TINKERFORGE["channels"][0] | {"interval": value}]},
+            ("tinkerforge", "channels", 0, "interval"),
+        ),
+        (
+            TINKERFORGE,
+            lambda value: {"on_connect": [{"function": "reset", "timeout": value}]},
+            ("tinkerforge", "on_connect", 0, "timeout"),
+        ),
+        (
+            LABNODE,
+            lambda value: {"channels": [LABNODE["channels"][0] | {"timeout": value}]},
+            ("labnode", "channels", 0, "timeout"),
+        ),
+        (GENERIC, lambda value: {"interval": value}, ("generic", "interval")),
+        (GENERIC, lambda value: {"on_read": {"function": "read", "timeout": value}}, ("generic", "on_read", "timeout")),
+    ],
+)
+def test_the_times_are_finite(adapter, document, change, location, value):
+    """Infinity and NaN are no intervals or timeouts. They cannot be written as JSON either."""
+    adapter.validate_python(document | change(1.5))
+
+    with pytest.raises(ValidationError) as error:
+        adapter.validate_python(document | change(value))
+    assert [details["loc"] for details in error.value.errors()] == [location]
+
+
 def test_a_generic_sensor_needs_no_further_functions():
     """Only on_read is required, the other function calls of a generic sensor default to none."""
     sensor = SENSOR_ADAPTER.validate_python(GENERIC)
