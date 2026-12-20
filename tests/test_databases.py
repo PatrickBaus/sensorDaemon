@@ -246,7 +246,7 @@ CONTEXTS = [
 )
 def test_the_hostname_does_not_contain_the_credentials(host, expected):
     """The hostname is used in log messages, so the username, password and options are removed."""
-    assert databases.MongoDb(host=host).hostname == expected
+    assert databases.MongoDb(database="sensor_config", host=host).hostname == expected
 
 
 @pytest.mark.asyncio
@@ -262,9 +262,9 @@ async def test_an_outdated_unique_index_is_replaced(monkeypatch, caplog):
     monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
 
     with caplog.at_level("WARNING"):
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass  # The index is up to date now
 
     assert caplog.text.count("Replacing the index hostname_1_port_1 of the SensorHost collection") == 1
@@ -297,7 +297,7 @@ async def test_the_configs_are_served_if_the_indexes_cannot_be_created(monkeypat
     monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
 
     with caplog.at_level("ERROR"):
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass
 
     assert caplog.text.count("Cannot create the indexes of the config database") == 1
@@ -318,7 +318,7 @@ async def test_existing_duplicates_are_logged_and_the_indexes_skipped(monkeypatc
     monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
 
     with caplog.at_level("ERROR"):
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass
 
     assert caplog.text.count("Cannot create the unique index of the SensorHost collection") == 1
@@ -339,7 +339,7 @@ async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, c
     monkeypatch.setattr(databases.asyncio, "sleep", AsyncMock())
 
     with caplog.at_level("INFO"):
-        async with databases.MongoDb(host="mongodb://user:secret@db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://user:secret@db.example:27017"):
             pass
 
     assert init.await_count == 3
@@ -364,7 +364,7 @@ async def test_connecting_retries_while_the_login_is_refused(monkeypatch, caplog
     monkeypatch.setattr(databases.asyncio, "sleep", sleep)
 
     with caplog.at_level("INFO"):
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass
 
     assert init.await_count == 3
@@ -388,7 +388,7 @@ async def test_connecting_raises_other_failures(monkeypatch):
     monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
 
     with pytest.raises(pymongo.errors.OperationFailure, match="broken"):
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass
 
 

@@ -54,6 +54,7 @@ services:
     restart: always
     environment:
       - CONFIG_DATABASE_HOST=mongodb://foo:bar@database-server:27017
+      - CONFIG_DATABASE_NAME=sensor_config
       - MQTT_HOST=mqtt-broker
       - NODE_ID=a4777632-3de5-4682-a0a7-3f86d879c74d
       - NODE_LABEL=Lab 1
@@ -62,8 +63,8 @@ services:
 The configuration database needs a login: either in `CONFIG_DATABASE_HOST` as above, or with `CONFIG_DATABASE_USER` and
 `CONFIG_DATABASE_PASSWORD`, which can also be read from Docker secret files (`CONFIG_DATABASE_USER_FILE`,
 `CONFIG_DATABASE_PASSWORD_FILE`). Kraken does not start without a login or with an invalid `CONFIG_DATABASE_HOST`. If both
-are given, the login in `CONFIG_DATABASE_HOST` is used. `CONFIG_DATABASE_NAME` selects the database (default
-`sensor_config`), like in Kraken-WebUI.
+are given, the login in `CONFIG_DATABASE_HOST` is used. `CONFIG_DATABASE_NAME` selects the database, e.g.
+`sensor_config`. It has no default, set it like in Kraken-WebUI.
 
 `LOG_LEVEL` sets the level of the log, a name like `DEBUG` or a number (default `INFO`). The old name
 `APPLICATION_LOG_LEVEL` is still read with a warning, if `LOG_LEVEL` is not set.

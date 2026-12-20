@@ -305,6 +305,7 @@ jobs:
         docker run -d --name kraken \
             -e MQTT_HOST=127.0.0.1 \
             -e CONFIG_DATABASE_HOST=mongodb://127.0.0.1:27017 \
+            -e CONFIG_DATABASE_NAME=sensor_config \
             -e CONFIG_DATABASE_USER=kraken \
             -e CONFIG_DATABASE_PASSWORD=smoke-test \
             kraken:prod

@@ -4,7 +4,6 @@ indexes and errors of MongoDB. They are skipped without KRAKEN_TEST_MONGODB_URI,
 """
 
 import asyncio
-from typing import Any
 
 import pymongo
 import pytest
@@ -50,32 +49,17 @@ class Forward:
 """
 
 
-async def connect_kraken(times: int = 1) -> None:
-    """Connect the daemon to the database (see the fixture `mongodb`) and disconnect again."""
+async def connect_kraken(database, times: int = 1) -> None:
+    """Connect the daemon to the database of the test (see the fixture `mongodb`) and disconnect again."""
     for _ in range(times):
-        async with databases.MongoDb(host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database=database.name, host="mongodb://db.example:27017"):
             pass
-
-
-class IsolatedClient:  # pylint: disable=too-few-public-methods
-    """
-    A motor client, that serves the database of a test as the configuration database, so that the tests do not share
-    the database `sensor_config`.
-    """
-
-    def __init__(self, client, database) -> None:
-        self.__client = client
-        self.sensor_config = database
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.__client, name)
 
 
 @pytest.fixture(name="mongodb")
 def mongodb_fixture(mongodb_client, mongodb_database, monkeypatch):
-    """Connect the daemon (databases.MongoDb) to the database of the test."""
-    client = IsolatedClient(mongodb_client, mongodb_database)
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", lambda **_kwargs: client)
+    """Connect the daemon (databases.MongoDb) to the replica set of the tests. It uses the database of the test."""
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", lambda **_kwargs: mongodb_client)
     return mongodb_database
 
 
@@ -141,7 +125,7 @@ async def test_an_outdated_unique_index_is_replaced_by_the_partial_index(mongodb
     await mongodb.SensorHost.create_index([("hostname", 1), ("port", 1)], unique=True)
 
     with caplog.at_level("WARNING"):
-        await connect_kraken(times=2)  # The second time, the index is up to date
+        await connect_kraken(mongodb, times=2)  # The second time, the index is up to date
 
     replaced = [message for message in caplog.messages if message.startswith("Worker (MongoDB): Replacing the index")]
     assert replaced == [
@@ -166,7 +150,7 @@ async def test_existing_duplicates_are_logged_and_the_indexes_skipped(mongodb, c
         await mongodb.SensorHost.insert_one(document)
 
     with caplog.at_level("ERROR"):
-        await connect_kraken()
+        await connect_kraken(mongodb)
 
     assert caplog.messages == [
         "Worker (MongoDB): Cannot create the unique index of the SensorHost collection. The configs 'Old', 'New' share"

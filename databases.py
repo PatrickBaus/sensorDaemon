@@ -29,7 +29,7 @@ from database.models import (
     SensorHostModel,
     TinkerforgeSensorModel,
 )
-from database.parameters import DEFAULT_DATABASE, DatabaseParams
+from database.parameters import DatabaseParams
 
 DOCUMENT_MODELS: list[type[Document]] = [
     BaseDocument,
@@ -49,7 +49,7 @@ class MongoDb:
     The Mongo DB abstraction for the settings database.
     """
 
-    def __init__(self, *, database: str = DEFAULT_DATABASE, **kwargs: Unpack[DatabaseParams]) -> None:
+    def __init__(self, *, database: str, **kwargs: Unpack[DatabaseParams]) -> None:
         self.__params = kwargs
         self.__database = database
         self.__client: motor.motor_asyncio.AsyncIOMotorClient | None = None

@@ -19,8 +19,6 @@ class DatabaseParams(TypedDict):
 
 
 MONGODB_SCHEMES = ("mongodb://", "mongodb+srv://")
-# The name of the configuration database, unless CONFIG_DATABASE_NAME is set. Kraken-WebUI uses the same default.
-DEFAULT_DATABASE = "sensor_config"
 # Characters, that MongoDB does not allow in the name of a database
 _INVALID_DATABASE_CHARACTERS = set('/\\. "$\x00')
 

@@ -430,17 +430,15 @@ class TestDatabaseManager:
         mongo = Mock(return_value=database)
         monkeypatch.setattr(managers, "MongoDb", mongo)
 
-        manager = managers.DatabaseManager(host="mongodb://localhost")
+        manager = managers.DatabaseManager(database="lab_config", host="mongodb://localhost")
 
-        mongo.assert_called_once_with(database="sensor_config", host="mongodb://localhost")
+        mongo.assert_called_once_with(database="lab_config", host="mongodb://localhost")
         assert manager._DatabaseManager__database_driver is database  # type: ignore[attr-defined]
-        managers.DatabaseManager(database="lab_config", host="mongodb://localhost")
-        assert mongo.call_args.kwargs["database"] == "lab_config"
 
     @pytest.mark.asyncio
     async def test_cancel_tasks_delegates_to_helper(self, monkeypatch):
         """Delegate database task cancellation to cancel_all_tasks."""
-        database = managers.DatabaseManager(host="mongodb://localhost")
+        database = managers.DatabaseManager(database="sensor_config", host="mongodb://localhost")
         cancel = AsyncMock()
         monkeypatch.setattr(managers, "cancel_all_tasks", cancel)
         tasks: set[asyncio.Task[Any]] = {Mock()}
@@ -452,7 +450,7 @@ class TestDatabaseManager:
     @pytest.mark.asyncio
     async def test_cancel_tasks_logs_shutdown_errors(self, monkeypatch, caplog):
         """Log database shutdown failures."""
-        database = managers.DatabaseManager(host="mongodb://localhost")
+        database = managers.DatabaseManager(database="sensor_config", host="mongodb://localhost")
 
         async def fail(_tasks):
             """Raise a test exception."""
@@ -701,7 +699,7 @@ async def test_database_manager_restarts_the_workers_after_an_error(monkeypatch,
     monkeypatch.setattr(managers, "DATABASE_CONTEXTS", {Context})
     real_sleep = asyncio.sleep
     monkeypatch.setattr(managers.asyncio, "sleep", AsyncMock())
-    manager = managers.DatabaseManager(host="mongodb://localhost")
+    manager = managers.DatabaseManager(database="sensor_config", host="mongodb://localhost")
 
     with caplog.at_level("ERROR"):
         task = asyncio.create_task(manager.run())

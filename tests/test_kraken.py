@@ -35,6 +35,7 @@ def environment_fixture(monkeypatch):
         monkeypatch.delenv(f"{name}_FILE", raising=False)
     monkeypatch.setenv("MQTT_HOST", "broker.example")
     monkeypatch.setenv("CONFIG_DATABASE_HOST", "mongodb://kraken:secret@db.example")
+    monkeypatch.setenv("CONFIG_DATABASE_NAME", "sensor_config")
     monkeypatch.setattr(kraken_ethernet, "running_in_container", lambda: False)
     return monkeypatch
 
@@ -117,13 +118,16 @@ def test_the_log_is_configured_and_deprecated_settings_are_reported(environment,
 
 
 def test_the_name_of_the_config_database(environment):
-    """CONFIG_DATABASE_NAME selects the database, sensor_config by default. MongoDB must allow the name."""
-    assert read_settings(DatabaseSettings).name == "sensor_config"
+    """CONFIG_DATABASE_NAME selects the database. It has no default, and MongoDB must allow the name."""
     environment.setenv("CONFIG_DATABASE_NAME", "lab_config")
     assert read_settings(DatabaseSettings).name == "lab_config"
-    environment.setenv("CONFIG_DATABASE_NAME", "lab.config")
 
+    environment.setenv("CONFIG_DATABASE_NAME", "lab.config")
     with pytest.raises(SettingsError, match="CONFIG_DATABASE_NAME: Not a valid name of a MongoDB database"):
+        load_settings(DatabaseSettings)
+
+    environment.delenv("CONFIG_DATABASE_NAME")
+    with pytest.raises(SettingsError, match="CONFIG_DATABASE_NAME: not set"):
         load_settings(DatabaseSettings)
 
 
@@ -242,7 +246,7 @@ async def test_kraken_exits_with_an_error_if_a_worker_stops(environment, caplog,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["CONFIG_DATABASE_HOST", "MQTT_HOST"])
+@pytest.mark.parametrize("name", ["CONFIG_DATABASE_HOST", "CONFIG_DATABASE_NAME", "MQTT_HOST"])
 async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, caplog, name):
     """A missing setting is logged without a traceback and Kraken exits with 1, it cannot be retried."""
     environment.delenv(name)
