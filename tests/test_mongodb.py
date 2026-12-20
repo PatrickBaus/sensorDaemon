@@ -67,9 +67,9 @@ async def test_a_failed_migration_is_rolled_back(mongodb_client, mongodb_databas
     """The changes of a migration, that fails, are rolled back with its transaction. The migrations before it stay."""
     await insert_gadget(mongodb_database)
     path = migrations_directory(tmp_path, ADD_LOCATION)
-    (path / "20260103000000_broken.py").write_text(BROKEN_MIGRATION, encoding="utf-8")
+    (path / "2026-01-03T000000Z_broken.py").write_text(BROKEN_MIGRATION, encoding="utf-8")
 
-    with pytest.raises(MigrationError, match="Cannot migrate forward 20260103000000_broken: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot migrate forward 2026-01-03T000000Z_broken: ValueError"):
         await migrate(mongodb_client, mongodb_database, owner="kraken-test/1", path=path)
 
     gadgets = await mongodb_database.Gadget.find({}, {"_id": False}).to_list(None)
@@ -104,11 +104,11 @@ async def after_backward(database):
 async def test_a_collection_is_replaced_and_restored(mongodb_client, mongodb_database, tmp_path):
     """A migration, that replaces a collection, drops the old one after its transaction, and back."""
     await insert_gadget(mongodb_database)
-    write_migration(tmp_path, "20260101000000_move", MOVE_MIGRATION)
+    write_migration(tmp_path, "2026-01-01T000000Z_move", MOVE_MIGRATION)
 
     await migrate(mongodb_client, mongodb_database, owner="kraken-test/1", path=tmp_path)
     assert await mongodb_database.list_collection_names(filter={"name": {"$in": ["Gadget", "Device"]}}) == ["Device"]
-    assert await current_migration(mongodb_database) == "20260101000000_move"
+    assert await current_migration(mongodb_database) == "2026-01-01T000000Z_move"
 
     await migrate_back(mongodb_client, mongodb_database, owner="kraken-test/1", target=None, path=tmp_path)
     assert await mongodb_database.list_collection_names(filter={"name": {"$in": ["Gadget", "Device"]}}) == ["Gadget"]

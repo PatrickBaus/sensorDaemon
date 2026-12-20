@@ -36,8 +36,8 @@ from database.migrations import (
 from errors import MigrationError, SchemaChangedError
 
 TEST_MIGRATIONS = Path(__file__).parent / "migrations"
-ADD_LOCATION = "20260101000000_add_location"
-RENAME_LABEL = "20260102000000_rename_label"
+ADD_LOCATION = "2026-01-01T000000Z_add_location"
+RENAME_LABEL = "2026-01-02T000000Z_rename_label"
 OWNER = "kraken-test/1"
 
 
@@ -206,10 +206,12 @@ async def test_a_database_migrated_by_a_newer_version_is_refused(database, tmp_p
 async def test_a_failed_migration_is_not_recorded(database, tmp_path):
     """A failed migration is aborted and reported. The migrations before it stay applied."""
     path = migrations_directory(tmp_path, ADD_LOCATION)
-    write_migration(path, "20260103000000_broken", "async def forward(database, session):\n    raise ValueError('x')\n")
+    write_migration(
+        path, "2026-01-03T000000Z_broken", "async def forward(database, session):\n    raise ValueError('x')\n"
+    )
     client = FakeClient()
 
-    with pytest.raises(MigrationError, match="Cannot migrate forward 20260103000000_broken: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot migrate forward 2026-01-03T000000Z_broken: ValueError"):
         await migrate(client, database, owner=OWNER, path=path)
 
     assert client.transactions == ["committed", "aborted"]
@@ -222,7 +224,7 @@ async def test_a_connection_loss_while_migrating_is_raised(database, tmp_path):
     """A connection loss is not a failed migration. The caller reconnects and migrates again."""
     write_migration(
         tmp_path,
-        "20260101000000_lost",
+        "2026-01-01T000000Z_lost",
         "import pymongo.errors\n"
         "async def forward(database, session):\n"
         "    raise pymongo.errors.AutoReconnect('lost')\n",
@@ -252,7 +254,7 @@ async def steps(database) -> list[str]:
 @pytest.mark.asyncio
 async def test_the_steps_after_the_transaction_are_run_after_the_commit(database, tmp_path):
     """after_forward() runs after the transaction, e.g. to drop a collection, which cannot be done in a transaction."""
-    write_migration(tmp_path, "20260101000000_drop", AFTER_STEPS)
+    write_migration(tmp_path, "2026-01-01T000000Z_drop", AFTER_STEPS)
     client = FakeClient()
 
     await migrate(client, database, owner=OWNER, path=tmp_path)
@@ -265,7 +267,9 @@ async def test_the_steps_after_the_transaction_are_run_after_the_commit(database
 async def test_the_steps_after_the_transaction_are_not_run_if_it_fails(database, tmp_path):
     """A failed migration is not finished."""
     write_migration(
-        tmp_path, "20260101000000_drop", AFTER_STEPS + "async def forward(database, session):\n    raise ValueError()\n"
+        tmp_path,
+        "2026-01-01T000000Z_drop",
+        AFTER_STEPS + "async def forward(database, session):\n    raise ValueError()\n",
     )
 
     with pytest.raises(MigrationError):
@@ -280,7 +284,7 @@ async def test_the_steps_after_the_transaction_are_run_again(database, tmp_path)
     If Kraken crashed between the commit and the end of after_forward(), the step is run again, the next time the
     database is migrated, even if it is up to date. The steps must therefore be safe to run again.
     """
-    write_migration(tmp_path, "20260101000000_drop", AFTER_STEPS)
+    write_migration(tmp_path, "2026-01-01T000000Z_drop", AFTER_STEPS)
     client = FakeClient()
     await migrate(client, database, owner=OWNER, path=tmp_path)
 
@@ -293,12 +297,14 @@ async def test_the_steps_after_the_transaction_are_run_again(database, tmp_path)
 @pytest.mark.asyncio
 async def test_a_failing_step_after_the_transaction_is_reported(database, tmp_path):
     """The migration is recorded, but the error is reported and the step is run again the next time."""
-    write_migration(tmp_path, "20260101000000_drop", "async def after_forward(database):\n    raise ValueError('x')\n")
+    write_migration(
+        tmp_path, "2026-01-01T000000Z_drop", "async def after_forward(database):\n    raise ValueError('x')\n"
+    )
 
-    with pytest.raises(MigrationError, match="Cannot migrate forward 20260101000000_drop: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot migrate forward 2026-01-01T000000Z_drop: ValueError"):
         await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
 
-    assert await current_migration(database) == "20260101000000_drop"
+    assert await current_migration(database) == "2026-01-01T000000Z_drop"
 
 
 @pytest.mark.asyncio
@@ -344,7 +350,7 @@ async def test_a_rolled_back_migration_is_applied_again(database):
 @pytest.mark.asyncio
 async def test_the_steps_after_the_rollback_are_run_after_the_commit(database, tmp_path):
     """after_backward() runs after the transaction of backward()."""
-    write_migration(tmp_path, "20260101000000_drop", AFTER_STEPS)
+    write_migration(tmp_path, "2026-01-01T000000Z_drop", AFTER_STEPS)
     await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
 
     await migrate_back(FakeClient(), database, owner=OWNER, target=None, path=tmp_path)
@@ -356,21 +362,23 @@ async def test_the_steps_after_the_rollback_are_run_after_the_commit(database, t
 async def test_a_failed_rollback_is_not_recorded(database, tmp_path):
     """A rollback, that fails, is aborted and reported. The database stays at its migration."""
     write_migration(
-        tmp_path, "20260101000000_stuck", "async def backward(database, session):\n    raise ValueError()\n"
+        tmp_path, "2026-01-01T000000Z_stuck", "async def backward(database, session):\n    raise ValueError()\n"
     )
     await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
 
-    with pytest.raises(MigrationError, match="Cannot migrate backward 20260101000000_stuck: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot migrate backward 2026-01-01T000000Z_stuck: ValueError"):
         await migrate_back(FakeClient(), database, owner=OWNER, target=None, path=tmp_path)
 
-    assert await current_migration(database) == "20260101000000_stuck"
+    assert await current_migration(database) == "2026-01-01T000000Z_stuck"
 
 
 @pytest.mark.asyncio
 async def test_an_unknown_target_is_refused(database):
     """The target of a rollback must be a migration of this version."""
-    with pytest.raises(MigrationError, match="The migration 20260101000000_unknown is unknown"):
-        await migrate_back(FakeClient(), database, owner=OWNER, target="20260101000000_unknown", path=TEST_MIGRATIONS)
+    with pytest.raises(MigrationError, match="The migration 2026-01-01T000000Z_unknown is unknown"):
+        await migrate_back(
+            FakeClient(), database, owner=OWNER, target="2026-01-01T000000Z_unknown", path=TEST_MIGRATIONS
+        )
 
 
 @pytest.mark.asyncio
@@ -387,13 +395,13 @@ async def test_a_rollback_to_a_newer_migration_is_refused(database):
 
 def test_the_migrations_are_loaded_in_the_order_of_their_names(tmp_path):
     """The names start with the time they were written. Modules starting with an underscore are skipped."""
-    for name in ("20260102000000_second", "20260101000000_first"):
+    for name in ("2026-01-02T000000Z_second", "2026-01-01T000000Z_first"):
         write_migration(tmp_path, name, AFTER_STEPS)
     (tmp_path / "_template.py").write_text("", encoding="utf-8")
 
     loaded = load_migrations(tmp_path)
 
-    assert [migration.name for migration in loaded] == ["20260101000000_first", "20260102000000_second"]
+    assert [migration.name for migration in loaded] == ["2026-01-01T000000Z_first", "2026-01-02T000000Z_second"]
     assert loaded[0].after_forward is not None and loaded[0].after_backward is not None
 
 
@@ -403,7 +411,19 @@ def test_the_steps_after_the_transaction_are_optional():
     assert add_location.after_forward is None and add_location.after_backward is None
 
 
-@pytest.mark.parametrize("name", ["add_location", "2026_add_location", "20260101000000"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "add_location",
+        "2026_add_location",
+        "2026-01-01T120000Z",  # Without what it changes
+        "20260101120000_add_location",  # The format of beanie
+        "2026-01-01T12:00:00Z_add_location",  # Colons cannot be checked out on Windows
+        "2026-01-01T120000_add_location",  # Not UTC
+        "2026-13-01T120000Z_add_location",  # No such month
+        "2026-01-01T246000Z_add_location",  # No such time
+    ],
+)
 def test_a_migration_must_be_named_after_the_time_it_was_written(tmp_path, name):
     """Otherwise it would not be applied in the order it was written."""
     write_migration(tmp_path, name, "")
@@ -422,10 +442,10 @@ def test_a_migration_must_be_named_after_the_time_it_was_written(tmp_path, name)
 )
 def test_a_migration_must_define_coroutine_functions(tmp_path, body, function):
     """A migration, that does not define its functions as coroutine functions, is refused."""
-    write_migration(tmp_path, "20260101000000_broken", body)
+    write_migration(tmp_path, "2026-01-01T000000Z_broken", body)
 
     with pytest.raises(
-        MigrationError, match=f"20260101000000_broken does not define the coroutine function {function}"
+        MigrationError, match=f"2026-01-01T000000Z_broken does not define the coroutine function {function}"
     ):
         load_migrations(tmp_path)
 

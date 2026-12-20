@@ -442,11 +442,11 @@ current one.
 * Update the programs, that edit the configs, e.g. the web interface, together with Kraken.
 
 ### Writing a migration
-Copy the template to a module named after the current time (UTC) and the change. Modules starting with an underscore
-are skipped.
+Copy the template to a module named after the current time in ISO 8601 (UTC), e.g. `2026-01-01T120000Z`, and the
+change. Modules starting with an underscore are skipped.
 
 ```bash
-cp migrations/_template.py "migrations/$(date -u +%Y%m%d%H%M%S)_add_location.py"
+cp migrations/_template.py "migrations/$(date -u +%Y-%m-%dT%H%M%SZ)_add_location.py"
 ```
 
 A migration defines two coroutine functions, that get the motor database and the session of the transaction:
@@ -486,10 +486,10 @@ older version of Kraken. It reads the `CONFIG_DATABASE_*` settings like Kraken a
 working directory of the Docker image (`docker exec -it <container> python3 migrate.py ...`) or of the repository:
 
 ```bash
-python3 migrate.py status                            # The migration of the database and the one of this version
-python3 migrate.py back 20260101120000_add_location  # Undo the migrations after this one
-python3 migrate.py back initial                      # Undo all migrations
-python3 migrate.py forward                           # Apply the new migrations, like Kraken does, when it connects
+python3 migrate.py status                                # The migration of the database and the one of this version
+python3 migrate.py back 2026-01-01T120000Z_add_location  # Undo the migrations after this one
+python3 migrate.py back initial                          # Undo all migrations
+python3 migrate.py forward                               # Apply the new migrations, like Kraken does, when it connects
 ```
 
 A running instance of Kraken stops, when the database is migrated back, and a newer version applies the migrations

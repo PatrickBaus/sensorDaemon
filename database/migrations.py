@@ -1,9 +1,9 @@
 """
 The schema migrations of the configuration database.
 
-The migrations are the modules in `migrations/` at the root of the repository, named `<YYYYMMDDHHMMSS>_<name>.py`. They
-are applied in the order of their names, by the daemon, when it connects to the database, or by hand with `migrate.py`.
-See the README for how to write one.
+The migrations are the modules in `migrations/` at the root of the repository, named `<YYYY-MM-DDTHHMMSSZ>_<name>.py`
+after the time they were written in ISO 8601 (UTC). They are applied in the order of their names, by the daemon, when it
+connects to the database, or by hand with `migrate.py`. See the README for how to write one.
 
 Each migration module defines two coroutine functions, that take the database and the session of the transaction:
 
@@ -42,8 +42,9 @@ from errors import MigrationError, SchemaChangedError
 MIGRATIONS_PATH = Path(__file__).resolve().parent.parent / "migrations"
 LOCK_COLLECTION = "migrations_lock"
 LOG_COLLECTION = "migrations_log"
-# The name of a migration: the time it was written (UTC) and what it changes
-MIGRATION_NAME = re.compile(r"^\d{14}_\w+$")
+# The name of a migration: the time it was written (UTC) in ISO 8601, e.g. 2026-01-01T120000Z, and what it changes
+MIGRATION_NAME = re.compile(r"^(?P<time>\d{4}-\d{2}-\d{2}T\d{6}Z)_\w+$")
+MIGRATION_TIME_FORMAT = "%Y-%m-%dT%H%M%SZ"
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,18 @@ class Migration:
     backward: Callable[[Any, Any], Awaitable[None]]
     after_forward: Callable[[Any], Awaitable[None]] | None = None
     after_backward: Callable[[Any], Awaitable[None]] | None = None
+
+
+def _is_migration_name(name: str) -> bool:
+    """Return whether the name starts with a valid time in ISO 8601 (UTC), followed by what the migration changes."""
+    match = MIGRATION_NAME.match(name)
+    if match is None:
+        return False
+    try:
+        datetime.strptime(match["time"], MIGRATION_TIME_FORMAT)
+    except ValueError:  # E.g. the 13th month
+        return False
+    return True
 
 
 def migration_names(path: Path = MIGRATIONS_PATH) -> list[str]:
@@ -75,14 +88,14 @@ def migration_names(path: Path = MIGRATIONS_PATH) -> list[str]:
     Raises
     ------
     MigrationError
-        If the name of a module is not `<YYYYMMDDHHMMSS>_<name>.py`, because it would be applied out of order
+        If the name of a module is not `<YYYY-MM-DDTHHMMSSZ>_<name>.py`, because it would be applied out of order
     """
     names = sorted(module_path.stem for module_path in path.glob("[!_]*.py"))
     for name in names:
-        if MIGRATION_NAME.match(name) is None:
+        if not _is_migration_name(name):
             raise MigrationError(
-                f"The name of the migration {name}.py does not start with the time it was written, e.g."
-                " 20260101120000_add_location.py."
+                f"The name of the migration {name}.py does not start with the time it was written in ISO 8601"
+                " (UTC), e.g. 2026-01-01T120000Z_add_location.py."
             )
     return names
 

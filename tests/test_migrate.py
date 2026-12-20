@@ -105,9 +105,9 @@ def test_invalid_settings_are_reported(client, monkeypatch, caplog):
 
 def test_a_failed_migration_is_reported(client, caplog):
     """A target unknown to this version is reported without a traceback."""
-    assert migrate.main(["back", "20260101000000_unknown"]) == 1
+    assert migrate.main(["back", "2026-01-01T000000Z_unknown"]) == 1
 
-    assert "The migration 20260101000000_unknown is unknown" in caplog.text
+    assert "The migration 2026-01-01T000000Z_unknown is unknown" in caplog.text
     assert not any(record.exc_info for record in caplog.records)
     assert client.closed
 
