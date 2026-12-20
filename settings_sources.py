@@ -29,6 +29,7 @@ the settings of a program from :class:`EnvSettings`:
 
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -92,12 +93,21 @@ class FileSecretsSource(PydanticBaseSettingsSource):
     def __init__(self, settings_cls: type[BaseSettings], dotenv: DotEnvSettingsSource | None = None) -> None:
         super().__init__(settings_cls)
         self.__dotenv = dotenv
+        self.__environment: Mapping[str, str] | None = None
+
+    def __current_environment(self) -> Mapping[str, str]:
+        """Return the environment, with the names in upper case unless the settings are case-sensitive."""
+        if self.__environment is not None:
+            return self.__environment
+        if self.config.get("case_sensitive", False):
+            return os.environ
+        return {key.upper(): value for key, value in os.environ.items()}
 
     def __file_variable(self, name: str) -> str | None:
         """Return the value of the variable NAME_FILE, from the environment or else from the .env file."""
         variable = f"{name}{FILE_SUFFIX}"
         case_sensitive = self.config.get("case_sensitive", False)
-        environment = os.environ if case_sensitive else {key.upper(): value for key, value in os.environ.items()}
+        environment = self.__current_environment()
         if variable in environment:
             return environment[variable]
         dotenv = {} if self.__dotenv is None else self.__dotenv.env_vars
@@ -135,12 +145,17 @@ class FileSecretsSource(PydanticBaseSettingsSource):
         return value.rstrip("\r\n") or None, field_name, False
 
     def __call__(self) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        for field_name, field in self.settings_cls.model_fields.items():
-            value, key, _ = self.get_field_value(field, field_name)
-            if value is not None:
-                values[key] = value
-        return values
+        # The environment is read once for all fields, and again, when the settings are loaded the next time
+        self.__environment = self.__current_environment()
+        try:
+            values: dict[str, Any] = {}
+            for field_name, field in self.settings_cls.model_fields.items():
+                value, key, _ = self.get_field_value(field, field_name)
+                if value is not None:
+                    values[key] = value
+            return values
+        finally:
+            self.__environment = None
 
 
 class EnvSettings(BaseSettings):
@@ -238,11 +253,20 @@ class SettingsError(ValueError):
 def _describe_errors(settings_cls: type[BaseSettings], exc: ValidationError) -> list[tuple[str, str]]:
     """Return the name of the variable and the message of each error of a group of settings, without the values."""
     described = []
+    # pydantic reports an error of a field with an alias by the alias
+    fields = {name: name for name in settings_cls.model_fields}
+    fields.update(
+        {
+            field.validation_alias: name
+            for name, field in settings_cls.model_fields.items()
+            if isinstance(field.validation_alias, str)
+        }
+    )
     for error in exc.errors(include_input=False, include_url=False):
-        field = str(error["loc"][0]) if error["loc"] else None
+        field = fields.get(str(error["loc"][0])) if error["loc"] else None
         # An error of several fields, e.g. of a model validator, is labelled with the title of the settings
         group = settings_cls.model_config.get("title") or settings_cls.__name__
-        name = env_name(settings_cls, field) if field is not None and field in settings_cls.model_fields else group
+        name = group if field is None else env_name(settings_cls, field)
         message = error["msg"].removeprefix("Value error, ")
         described.append((name, "not set" if error["type"] == "missing" else message))
     return described
