@@ -372,6 +372,38 @@ python3 -m pip install --require-hashes -r requirements.txt
 python3 -m pip install --no-deps --editable ./models
 ```
 
+### The shared sensor collection
+The package also has the models of the shared collection `Sensor` (`SENSOR`), that will replace the collections of the
+Tinkerforge, LabNode and generic sensors, once a migration moves the configs there. Until then, the daemon does not
+use it. Each sensor has a `type` and a list of `channels`, one per reading (`sid`), each with its own topic and unit.
+`SENSOR_ADAPTER` validates a document of any type and returns the model of its type. The topics of the enabled sensors
+are unique across all sensors, which MongoDB enforces with a unique index.
+
+The sensor models are generic in the type of their channels, so that another program can store more settings per
+channel in the same document. `SensorOf` is the union of the sensor types for its channel types:
+
+```python
+from kraken_config_models import Channel, LabnodeChannel, SensorOf, TinkerforgeChannel
+from pydantic import TypeAdapter
+
+
+class StoredChannel(Channel):
+    retention_days: int = 30
+
+
+class StoredTinkerforgeChannel(TinkerforgeChannel, StoredChannel): ...
+
+
+class StoredLabnodeChannel(LabnodeChannel, StoredChannel): ...
+
+
+StoredSensor = SensorOf[StoredTinkerforgeChannel, StoredLabnodeChannel, StoredChannel]
+STORED_SENSOR_ADAPTER: TypeAdapter[StoredSensor] = TypeAdapter(StoredSensor)
+```
+
+The daemon ignores the fields it does not know. Store the documents with `model_dump(by_alias=True)`, which writes the
+id as `_id`, and change them with `$set`, not by replacing them, so that the fields of the other programs survive.
+
 ## Migrations of the configuration database
 Kraken owns the schema of the configuration database. When the schema changes, the documents are converted by a
 migration in [`migrations/`](migrations). The migrations are written for and run by the
