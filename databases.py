@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from async_event_bus import event_bus
 from data_types import ChangeType
+from database.error_messages import AUTHORIZATION_ERRORS, error_reason, format_error
 from database.migrations import migrate, watch_schema
 from database.models import (
     BaseDocument,
@@ -39,36 +40,8 @@ DOCUMENT_MODELS: list[type[Document]] = [
 ]
 
 
-# MongoDB error codes of an operation, that was refused, because the client is not logged in, or not allowed to run
-# it: 13 = Unauthorized, 18 = AuthenticationFailed
-AUTHORIZATION_ERRORS = (13, 18)
 # The time in seconds to wait, before a query, that failed, is repeated
 RETRY_INTERVAL = 5
-
-
-def database_error(exc: pymongo.errors.PyMongoError) -> str:
-    """
-    Return a message for the log about an error of the database. It contains the message of the server, but not its
-    whole response (str(exc)), which also contains e.g. the cluster time and its signature.
-
-    Parameters
-    ----------
-    exc: pymongo.errors.PyMongoError
-        The error
-
-    Returns
-    -------
-    str
-        The message
-    """
-    if not isinstance(exc, pymongo.errors.OperationFailure):
-        return str(exc)
-    message = (exc.details or {}).get("errmsg") or str(exc)
-    if exc.code in AUTHORIZATION_ERRORS:
-        return (
-            f"{message}. Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user."
-        )
-    return message
 
 
 class MongoDb:
@@ -129,10 +102,9 @@ class MongoDb:
                 if connection_attempt == 1:
                     # Only log the error once
                     self.__logger.error(
-                        "Worker (MongoDB): Cannot connect to config database at %s. Error: %s. Retrying in %f s.",
+                        "Worker (MongoDB): Cannot connect to the config database at %s: %s",
                         self.hostname,
-                        exc,
-                        timeout,
+                        format_error(exc, f"Retrying in {timeout} s."),
                     )
                 await asyncio.sleep(timeout)
                 continue
@@ -143,10 +115,9 @@ class MongoDb:
                 # less often: a login, that was refused, needs a change of the database or of the settings.
                 if not login_error_logged:
                     self.__logger.error(
-                        "Worker (MongoDB): Cannot use the config database at %s: %s Retrying every %d s.",
+                        "Worker (MongoDB): Cannot use the config database at %s: %s",
                         self.hostname,
-                        database_error(exc),
-                        RETRY_INTERVAL,
+                        format_error(exc, f"Retrying every {RETRY_INTERVAL} s."),
                     )
                     login_error_logged = True
                 self.__client.close()
@@ -294,7 +265,6 @@ class Context:  # pylint: disable=too-few-public-methods
         database_model: type[DeviceDocument],
         error_code: str | int | None,
         previous_error_code: str | int | None,
-        timeout: float,
     ):
         if error_code == previous_error_code:
             return  # Only log an error once
@@ -323,11 +293,9 @@ class Context:  # pylint: disable=too-few-public-methods
                 database_name,
             )
         else:
+            # The reason, what happens next and the details of the error, see database.error_messages
             self.__logger.error(
-                "Worker (%s database): Connection error while monitoring database. Error: %s. Reconnecting in %.2f s.",
-                database_name,
-                error_code,
-                timeout,
+                "Worker (%s database): Error while monitoring the database: %s", database_name, error_code
             )
 
     async def monitor_changes(self, timeout: float) -> None:
@@ -408,7 +376,7 @@ class Context:  # pylint: disable=too-few-public-methods
                     pipeline, full_document="updateLookup", resume_after=resume_token
                 ) as change_stream:
                     previous_error_code = None
-                    self._log_database_error(database_model, previous_error_code, 0, timeout=0)
+                    self._log_database_error(database_model, previous_error_code, 0)
                     async for change in change_stream:
                         try:
                             parsed_change = self._parse_change(database_model, change)
@@ -430,8 +398,10 @@ class Context:  # pylint: disable=too-few-public-methods
                     resume_token = change_stream.resume_token
             except pymongo.errors.AutoReconnect as exc:
                 error = re.search(r"\[Errno ([+-]?\d+)\]", str(exc))
-                error_code: str | int = str(exc) if error is None else int(error.group(1))
-                self._log_database_error(database_model, error_code, previous_error_code, timeout)
+                error_code: str | int = (
+                    format_error(exc, f"Reconnecting in {timeout:.2f} s.") if error is None else int(error.group(1))
+                )
+                self._log_database_error(database_model, error_code, previous_error_code)
                 previous_error_code = error_code
                 await asyncio.sleep(timeout)
             except pymongo.errors.OperationFailure as exc:
@@ -441,8 +411,8 @@ class Context:  # pylint: disable=too-few-public-methods
                     resume_token = None
                     error_code = "resume_token_lost"
                 else:
-                    error_code = exc.code if exc.code == 211 else database_error(exc)
-                self._log_database_error(database_model, error_code, previous_error_code, timeout)
+                    error_code = exc.code if exc.code == 211 else format_error(exc, f"Reconnecting in {timeout:.2f} s.")
+                self._log_database_error(database_model, error_code, previous_error_code)
                 previous_error_code = error_code
                 await asyncio.sleep(timeout)
             except pymongo.errors.PyMongoError:
@@ -456,7 +426,7 @@ class Context:  # pylint: disable=too-few-public-methods
                     # The resume attempt failed. Do not retry with the same token forever.
                     resume_token = None
                     error_code = "resume_token_lost"
-                self._log_database_error(database_model, error_code, previous_error_code, timeout)
+                self._log_database_error(database_model, error_code, previous_error_code)
                 previous_error_code = error_code
 
                 await asyncio.sleep(timeout)
@@ -522,10 +492,10 @@ class LabnodeContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.error("Error while querying LabNode database: %s", database_error(exc))
+                self.__logger.error("Error while querying LabNode database: %s", format_error(exc))
                 device = None
             except pymongo.errors.PyMongoError as exc:
-                self.__logger.error("Error while querying LabNode database: %s", database_error(exc))
+                self.__logger.error("Error while querying LabNode database: %s", format_error(exc))
                 device = None
 
             if device is None:
@@ -631,10 +601,10 @@ class GenericSensorContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.error("Error while querying generic device database: %s", database_error(exc))
+                self.__logger.error("Error while querying generic device database: %s", format_error(exc))
                 device = None
             except pymongo.errors.PyMongoError as exc:
-                self.__logger.error("Error while querying generic device database: %s", database_error(exc))
+                self.__logger.error("Error while querying generic device database: %s", format_error(exc))
                 device = None
 
             if device is None:
@@ -721,12 +691,13 @@ class HostContext(Context):
                         listed.add(host.id)
                         yield host.id
             except pymongo.errors.PyMongoError as exc:
-                error = database_error(exc)
-                if error != previous_error:
+                # Only log the error, when its reason changes
+                if error_reason(exc) != previous_error:
                     self.__logger.error(
-                        "Error while listing the hosts of the database: %s Retrying every %d s.", error, RETRY_INTERVAL
+                        "Error while listing the hosts of the database: %s",
+                        format_error(exc, f"Retrying every {RETRY_INTERVAL} s."),
                     )
-                    previous_error = error
+                    previous_error = error_reason(exc)
                 await asyncio.sleep(RETRY_INTERVAL)
                 continue
             if previous_error is not None:
@@ -772,10 +743,10 @@ class HostContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.error("Error while querying host database: %s", database_error(exc))
+                self.__logger.error("Error while querying host database: %s", format_error(exc))
                 device = None
             except pymongo.errors.PyMongoError as exc:
-                self.__logger.error("Error while querying host database: %s", database_error(exc))
+                self.__logger.error("Error while querying host database: %s", format_error(exc))
                 device = None
 
             if device is None:
@@ -879,10 +850,10 @@ class TinkerforgeContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.error("Error while querying Tinkerforge database: %s", database_error(exc))
+                self.__logger.error("Error while querying Tinkerforge database: %s", format_error(exc))
                 device = None
             except pymongo.errors.PyMongoError as exc:
-                self.__logger.error("Error while querying Tinkerforge database: %s", database_error(exc))
+                self.__logger.error("Error while querying Tinkerforge database: %s", format_error(exc))
                 device = None
 
             if device is None:

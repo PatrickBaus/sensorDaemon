@@ -343,7 +343,7 @@ async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, c
             pass
 
     assert init.await_count == 3
-    assert caplog.text.count("Cannot connect to config database at db.example:27017") == 1
+    assert caplog.text.count("Cannot connect to the config database at db.example:27017") == 1
     assert "Successfully connected to database (db.example:27017)" in caplog.text
     assert "secret" not in caplog.text
 
@@ -370,10 +370,9 @@ async def test_connecting_retries_while_the_login_is_refused(monkeypatch, caplog
     assert init.await_count == 3
     errors = [record for record in caplog.records if record.levelname == "ERROR"]
     assert [record.getMessage() for record in errors] == [
-        "Worker (MongoDB): Cannot use the config database at mongodb://db.example:27017: Command find requires"
-        " authentication."
-        " Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Retrying"
-        " every 5 s."
+        "Worker (MongoDB): Cannot use the config database at mongodb://db.example:27017: The config database refused"
+        " the operation (error code 13). Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the"
+        " roles of the user. Retrying every 5 s. (Command find requires authentication)"
     ]
     assert errors[0].exc_info is None
     assert "Running without the indexes" not in caplog.text  # A refused login is not taken for a broken index
@@ -391,28 +390,6 @@ async def test_connecting_raises_other_failures(monkeypatch):
     with pytest.raises(pymongo.errors.OperationFailure, match="broken"):
         async with databases.MongoDb(host="mongodb://db.example:27017"):
             pass
-
-
-@pytest.mark.parametrize(
-    "error,message",
-    [
-        (
-            unauthorized(),
-            "Command find requires authentication. Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD)"
-            " and the roles of the user.",
-        ),
-        (
-            pymongo.errors.OperationFailure("Authentication failed.", code=18, details={"errmsg": "Bad login"}),
-            "Bad login. Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user.",
-        ),
-        (pymongo.errors.OperationFailure("no details", code=2), "no details"),
-        (pymongo.errors.AutoReconnect("db.example:27017: connection closed"), "db.example:27017: connection closed"),
-    ],
-    ids=["unauthorized", "login refused", "no details", "connection"],
-)
-def test_database_errors_are_described_without_the_response_of_the_server(error, message):
-    """The message of the server is logged, not its whole response, e.g. with the signature of the cluster time."""
-    assert databases.database_error(error) == message
 
 
 class FailingQuery:  # pylint: disable=too-few-public-methods
@@ -452,8 +429,9 @@ async def test_the_host_context_retries_listing_the_hosts(monkeypatch, caplog):
     assert found == [first.id, second.id]
     errors = [record for record in caplog.records if record.levelname == "ERROR"]
     assert [record.getMessage() for record in errors] == [
-        "Error while listing the hosts of the database: Command find requires authentication. Check the login"
-        " (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Retrying every 5 s."
+        "Error while listing the hosts of the database: The config database refused the operation (error code 13)."
+        " Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Retrying"
+        " every 5 s. (Command find requires authentication)"
     ]
     assert errors[0].exc_info is None
     assert caplog.records[-1].getMessage() == "Listed the hosts of the database."
@@ -483,7 +461,7 @@ async def test_the_base_context_must_be_implemented():
         (111, "Connection refused"),
         (211, "Initialising replica set"),
         ("resume_token", "there is no token"),
-        ("connection reset", "Connection error while monitoring database. Error: connection reset"),
+        ("connection reset", "Error while monitoring the database: connection reset"),
     ],
 )
 def test_database_errors_are_logged_once(error_code, message, caplog):
@@ -491,8 +469,8 @@ def test_database_errors_are_logged_once(error_code, message, caplog):
     context = databases.Context(topic="test")
     model = cast(type[DeviceDocument], SimpleNamespace(get_settings=lambda: SimpleNamespace(name="SensorHost")))
     with caplog.at_level("INFO"):
-        context._log_database_error(model, error_code, previous_error_code=0, timeout=1)
-        context._log_database_error(model, error_code, previous_error_code=error_code, timeout=1)
+        context._log_database_error(model, error_code, previous_error_code=0)
+        context._log_database_error(model, error_code, previous_error_code=error_code)
     assert caplog.text.count(message) == 1
     assert "Worker (SensorHost database)" in caplog.text
 
@@ -673,8 +651,21 @@ async def test_monitor_database_continues_after_the_end_of_a_change_stream():
     [
         (pymongo.errors.AutoReconnect("[Errno 111] Connection refused"), "Connection refused. Waiting to start."),
         (pymongo.errors.OperationFailure("no keys", code=211), "Initialising replica set"),
-        (unauthorized("aggregate"), "Error: Command aggregate requires authentication. Check the login"),
-        (pymongo.errors.OperationFailure("index broken", code=1), "Error: index broken"),
+        (
+            unauthorized("aggregate"),
+            "Error while monitoring the database: The config database refused the operation (error code 13). Check the"
+            " login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Reconnecting in"
+            " 0.00 s. (Command aggregate requires authentication)",
+        ),
+        (
+            pymongo.errors.OperationFailure("index broken", code=1),
+            "The config database refused the operation (error code 1). Reconnecting in 0.00 s. (index broken)",
+        ),
+        (
+            pymongo.errors.AutoReconnect("db.example:27017: connection closed"),
+            "The config database is unreachable. Reconnecting in 0.00 s. (AutoReconnect: db.example:27017: connection"
+            " closed)",
+        ),
         (pymongo.errors.PyMongoError("cursor failed"), "there is no token"),
     ],
 )
