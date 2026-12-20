@@ -10,7 +10,7 @@ import pytest
 
 import databases
 from database import migrations
-from database.migrations import MigrationLock, migrate, watch_schema
+from database.migrations import MigrationLock, migrate, migrate_back, watch_schema
 from database.models import SensorHostModel
 from errors import MigrationError, SchemaChangedError
 from tests.test_migrations import (
@@ -20,6 +20,7 @@ from tests.test_migrations import (
     current_migration,
     insert_gadget,
     migrations_directory,
+    write_migration,
 )
 
 # The longest a test waits for MongoDB, e.g. for a change. It is only reached, if a test fails.
@@ -31,21 +32,19 @@ HOST = {"hostname": "192.0.2.1", "port": 1234, "pad": None, "driver": "generic_e
 BROKEN_MIGRATION = """
 from uuid import UUID
 
-from beanie import free_fall_migration
-from beanie.migrations.database import DBHandler
 from bson import Binary
 
 
-class Forward:
-    @free_fall_migration(document_models=[])
-    async def break_it(self, session):
-        gadgets = DBHandler.get_db().Gadget
-        await gadgets.update_many({}, {"$set": {"location": "moved"}}, session=session)
-        await gadgets.insert_one(
-            {"_id": Binary.from_uuid(UUID("00000000-0000-4000-8000-000000000002")), "label": "Gadget 2"},
-            session=session,
-        )
-        raise ValueError("broken")
+async def forward(database, session):
+    await database.Gadget.update_many({}, {"$set": {"location": "moved"}}, session=session)
+    await database.Gadget.insert_one(
+        {"_id": Binary.from_uuid(UUID("00000000-0000-4000-8000-000000000002")), "label": "Gadget 2"}, session=session
+    )
+    raise ValueError("broken")
+
+
+async def backward(database, session):
+    pass
 """
 
 
@@ -68,15 +67,53 @@ async def test_a_failed_migration_is_rolled_back(mongodb_client, mongodb_databas
     """The changes of a migration, that fails, are rolled back with its transaction. The migrations before it stay."""
     await insert_gadget(mongodb_database)
     path = migrations_directory(tmp_path, ADD_LOCATION)
-    (path / "20260103000000_broken.py").write_text(BROKEN_MIGRATION, encoding="utf-8")
+    (path / "2026-01-03T000000Z_broken.py").write_text(BROKEN_MIGRATION, encoding="utf-8")
 
-    with pytest.raises(MigrationError, match="Cannot apply the migration 20260103000000_broken.py: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot migrate forward 2026-01-03T000000Z_broken: ValueError"):
         await migrate(mongodb_client, mongodb_database, owner="kraken-test/1", path=path)
 
     gadgets = await mongodb_database.Gadget.find({}, {"_id": False}).to_list(None)
     assert gadgets == [{"label": "Gadget 1", "location": "lab"}]
     assert await current_migration(mongodb_database) == ADD_LOCATION
     assert await mongodb_database[migrations.LOCK_COLLECTION].count_documents({}) == 0
+
+
+# A migration, that moves the gadgets to the collection Device in its transaction and drops the old collection after
+# the commit, because a collection cannot be dropped in a transaction
+MOVE_MIGRATION = """
+async def forward(database, session):
+    async for gadget in database.Gadget.find({}, session=session):
+        await database.Device.insert_one(gadget, session=session)
+
+
+async def after_forward(database):
+    await database.Gadget.drop()
+
+
+async def backward(database, session):
+    async for device in database.Device.find({}, session=session):
+        await database.Gadget.insert_one(device, session=session)
+
+
+async def after_backward(database):
+    await database.Device.drop()
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_collection_is_replaced_and_restored(mongodb_client, mongodb_database, tmp_path):
+    """A migration, that replaces a collection, drops the old one after its transaction, and back."""
+    await insert_gadget(mongodb_database)
+    write_migration(tmp_path, "2026-01-01T000000Z_move", MOVE_MIGRATION)
+
+    await migrate(mongodb_client, mongodb_database, owner="kraken-test/1", path=tmp_path)
+    assert await mongodb_database.list_collection_names(filter={"name": {"$in": ["Gadget", "Device"]}}) == ["Device"]
+    assert await current_migration(mongodb_database) == "2026-01-01T000000Z_move"
+
+    await migrate_back(mongodb_client, mongodb_database, owner="kraken-test/1", target=None, path=tmp_path)
+    assert await mongodb_database.list_collection_names(filter={"name": {"$in": ["Gadget", "Device"]}}) == ["Gadget"]
+    assert await mongodb_database.Gadget.find({}, {"_id": False}).to_list(None) == [{"label": "Gadget 1"}]
+    assert await current_migration(mongodb_database) is None
 
 
 @pytest.mark.asyncio

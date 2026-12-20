@@ -416,14 +416,14 @@ id as `_id`, and change them with `$set`, not by replacing them, so that the fie
 
 ## Migrations of the configuration database
 Kraken owns the schema of the configuration database. When the schema changes, the documents are converted by a
-migration in [`migrations/`](migrations). The migrations are written for and run by the
-[migration runner of beanie](https://beanie-odm.dev/tutorial/migrations/).
+migration in [`migrations/`](migrations).
 
 ### How the migrations are applied
 Kraken applies the new migrations, when it connects to the database, before it creates the indexes and serves any
 config. The migrations are applied in the order of their names. Each one runs in a transaction of its own, which needs
-the replica set, that Kraken needs for the change streams anyway. beanie records the last migration applied in the
-collection `migrations_log`.
+the replica set, that Kraken needs for the change streams anyway. The collection `migrations_log` records each migration
+in the same transaction, so a migration is either applied and recorded, or neither. The last one is marked as the
+current one.
 
 * Only one instance of Kraken migrates the database at a time. It holds a lock in the collection `migrations_lock`.
   Other instances, that start at the same time, wait and then find the database up to date. The lock expires two
@@ -442,85 +442,58 @@ collection `migrations_log`.
 * Update the programs, that edit the configs, e.g. the web interface, together with Kraken.
 
 ### Writing a migration
-Copy the template to a module named after the current time (UTC) and the change. Modules starting with an underscore
-are skipped. `beanie new-migration --name <name> --path migrations` creates the same name from an empty template.
+Copy the template to a module named after the current time in ISO 8601 (UTC), e.g. `2026-01-01T120000Z`, and the
+change. Modules starting with an underscore are skipped.
 
 ```bash
-cp migrations/_template.py "migrations/$(date -u +%Y%m%d%H%M%S)_add_location.py"
+cp migrations/_template.py "migrations/$(date -u +%Y-%m-%dT%H%M%SZ)_add_location.py"
 ```
+
+A migration defines two coroutine functions, that get the motor database and the session of the transaction:
+`forward()` migrates the database to the new schema, `backward()` back to the previous one. Pass the `session` to each
+query, so that it is part of the transaction.
 
 A migration must not import the models of Kraken (`database.models`, `kraken_config_models`), because they change with
-the schema, while a migration must convert the documents of the schema it was written for, forever. Instead, it defines
-frozen snapshots of the documents before and after the migration as beanie documents. A snapshot
-
-* has the name of the collection in its `Settings`,
-* has a `UUID` as its id, like all configs,
-* defines the fields, that the migration reads and writes, as they were at the time of the migration,
-* has no indexes. Kraken creates the indexes from its models after migrating.
-
-`Forward` migrates the database to the new schema, `Backward` back to the previous one. An `iterative_migration`
-converts each document with a function, a `free_fall_migration` runs any queries, e.g. an `update_many()`. Pass the
-`session` to each query, so that it is part of the transaction.
+the schema, while a migration must convert the documents of the schema it was written for, forever. It works on the
+documents as they are stored, e.g. with `update_many()`, or by reading and writing each document. Kraken creates the
+indexes from its models after migrating, so a migration does not create them.
 
 ```python
-from uuid import UUID, uuid4
-
-from beanie import Document, free_fall_migration, iterative_migration
-from pydantic import Field
-
-
-class SensorHostWithoutLocation(Document):
-    id: UUID = Field(default_factory=uuid4)
-    label: str
-
-    class Settings:
-        name = "SensorHost"
+async def forward(database, session):
+    await database.SensorHost.update_many(
+        {"location": {"$exists": False}}, {"$set": {"location": "lab"}}, session=session
+    )
 
 
-class SensorHostWithLocation(Document):
-    id: UUID = Field(default_factory=uuid4)
-    label: str
-    location: str
-
-    class Settings:
-        name = "SensorHost"
-
-
-class Forward:
-    @iterative_migration()
-    async def add_location(self, input_document: SensorHostWithoutLocation, output_document: SensorHostWithLocation):
-        output_document.location = "lab"
-
-
-class Backward:
-    @free_fall_migration(document_models=[SensorHostWithLocation])
-    async def remove_location(self, session):
-        await SensorHostWithLocation.get_motor_collection().update_many(
-            {}, {"$unset": {"location": ""}}, session=session
-        )
+async def backward(database, session):
+    await database.SensorHost.update_many({}, {"$unset": {"location": ""}}, session=session)
 ```
 
-Keep each migration short: MongoDB aborts a transaction after 60 s by default. beanie records a migration after its
-transaction was committed, so if Kraken crashes in between, the migration is applied again. Prefer migrations, that
-can be applied twice, like the ones above. The tests in [`tests/test_migrations.py`](tests/test_migrations.py) run the
-migrations in [`tests/migrations`](tests/migrations) on an in-memory database. Test a new migration the same way. The
-tests in [`tests/test_mongodb.py`](tests/test_mongodb.py) run them in real transactions, see [Tests](#tests).
+Some commands cannot run in a transaction, e.g. dropping a collection. Put them in the optional coroutine functions
+`after_forward(database)` and `after_backward(database)`, which run after the commit. They must be safe to run again:
+`after_forward()` of the current migration runs again, each time Kraken connects, in case it crashed before it was done.
+E.g. a migration, that replaces a collection, copies the documents in `forward()` and drops the old collection in
+`after_forward()`.
 
-### Running the migrations by hand
-The beanie command line tool runs the same migrations. It takes the path and the name of the database from
-`[tool.beanie.migrations]` in `pyproject.toml`, so run it from the root of the repository, or in the working directory
-of the Docker image (`docker exec -it <container> beanie migrate ...`). If `CONFIG_DATABASE_NAME` is not
-`sensor_config`, add `-db <name>`. Kraken stores the ids as standard UUIDs, so add
-`uuidRepresentation=standard` to the URI:
+Keep each migration short: MongoDB aborts a transaction after 60 s by default. The tests in
+[`tests/test_migrations.py`](tests/test_migrations.py) run the migrations in [`tests/migrations`](tests/migrations) on an
+in-memory database. Test a new migration the same way. The tests in [`tests/test_mongodb.py`](tests/test_mongodb.py) run
+them in real transactions, see [Tests](#tests).
+
+### Migrating by hand
+[`migrate.py`](migrate.py) shows the schema version of the database, and migrates it back, e.g. before going back to an
+older version of Kraken. It reads the `CONFIG_DATABASE_*` settings like Kraken and takes the same lock. Run it in the
+working directory of the Docker image (`docker exec -it <container> python3 migrate.py ...`) or of the repository:
 
 ```bash
-beanie migrate -uri "mongodb://<user>:<password>@database-server:27017/?uuidRepresentation=standard"
+python3 migrate.py status                                # The migration of the database and the one of this version
+python3 migrate.py back 2026-01-01T120000Z_add_location  # Undo the migrations after this one
+python3 migrate.py back initial                          # Undo all migrations
+python3 migrate.py forward                               # Apply the new migrations, like Kraken does, when it connects
 ```
 
-`--backward --distance 1` migrates the database back by one migration, e.g. before going back to an older version of
-Kraken. A running instance of Kraken stops, when the database is migrated back, and a newer version applies the
-migration again, when it connects. Unlike Kraken, the command line tool takes no lock, so stop all instances of Kraken
-first.
+A running instance of Kraken stops, when the database is migrated back, and a newer version applies the migrations
+again, when it connects. So stop the newer instances first.
 
 ## Tests
 Set up the dependencies like the [CI/CD pipeline](.github/workflows/ci.yml) does and run the tests with
