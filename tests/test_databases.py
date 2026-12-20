@@ -6,7 +6,7 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from uuid import uuid4
 
 import pymongo
@@ -162,6 +162,19 @@ async def test_monitor_database_skips_invalid_documents(caplog):
 # ----------------------------------------------------------------------------------------------------------------------
 # The connection and the contexts that serve the configs. The queries run on an in-memory MongoDB (mongomock-motor).
 # ----------------------------------------------------------------------------------------------------------------------
+
+
+def unauthorized(command: str = "find") -> pymongo.errors.OperationFailure:
+    """The error of an operation, that the server refused, because the client is not logged in."""
+    message = f"Command {command} requires authentication"
+    details: dict[str, Any] = {
+        "ok": 0.0,
+        "errmsg": message,
+        "code": 13,
+        "codeName": "Unauthorized",
+        "$clusterTime": {"clusterTime": 1797725001, "signature": {"hash": b"secret-hash", "keyId": 42}},
+    }
+    return pymongo.errors.OperationFailure(message, code=13, details=details)
 
 
 @pytest_asyncio.fixture(name="database")
@@ -336,6 +349,118 @@ async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, c
 
 
 @pytest.mark.asyncio
+async def test_connecting_retries_while_the_login_is_refused(monkeypatch, caplog):
+    """A database, that refuses the login or the queries, is tried again every few seconds. It is logged once."""
+    init = AsyncMock(side_effect=[unauthorized(), unauthorized(), None])
+    monkeypatch.setattr(databases, "init_beanie", init)
+    clients: list[AsyncMongoMockClient[dict[str, Any]]] = [
+        AsyncMongoMockClient(uuidRepresentation="standard") for _ in range(3)
+    ]
+    closes = [Mock() for _ in clients]
+    for client, close in zip(clients, closes):
+        client.close = close  # type: ignore[method-assign]
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(side_effect=clients))
+    sleep = AsyncMock()
+    monkeypatch.setattr(databases.asyncio, "sleep", sleep)
+
+    with caplog.at_level("INFO"):
+        async with databases.MongoDb(host="mongodb://db.example:27017"):
+            pass
+
+    assert init.await_count == 3
+    errors = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert [record.getMessage() for record in errors] == [
+        "Worker (MongoDB): Cannot use the config database at mongodb://db.example:27017: Command find requires"
+        " authentication."
+        " Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Retrying"
+        " every 5 s."
+    ]
+    assert errors[0].exc_info is None
+    assert "Running without the indexes" not in caplog.text  # A refused login is not taken for a broken index
+    assert sleep.await_args_list == [call(databases.RETRY_INTERVAL)] * 2
+    assert [close.call_count for close in closes] == [1, 1, 0]  # The clients, that were refused, are closed
+
+
+@pytest.mark.asyncio
+async def test_connecting_raises_other_failures(monkeypatch):
+    """Other failures of the database, e.g. a broken migration, are not retried here."""
+    monkeypatch.setattr(databases, "init_beanie", AsyncMock(side_effect=pymongo.errors.OperationFailure("broken")))
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+
+    with pytest.raises(pymongo.errors.OperationFailure, match="broken"):
+        async with databases.MongoDb(host="mongodb://db.example:27017"):
+            pass
+
+
+@pytest.mark.parametrize(
+    "error,message",
+    [
+        (
+            unauthorized(),
+            "Command find requires authentication. Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD)"
+            " and the roles of the user.",
+        ),
+        (
+            pymongo.errors.OperationFailure("Authentication failed.", code=18, details={"errmsg": "Bad login"}),
+            "Bad login. Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user.",
+        ),
+        (pymongo.errors.OperationFailure("no details", code=2), "no details"),
+        (pymongo.errors.AutoReconnect("db.example:27017: connection closed"), "db.example:27017: connection closed"),
+    ],
+    ids=["unauthorized", "login refused", "no details", "connection"],
+)
+def test_database_errors_are_described_without_the_response_of_the_server(error, message):
+    """The message of the server is logged, not its whole response, e.g. with the signature of the cluster time."""
+    assert databases.database_error(error) == message
+
+
+class FailingQuery:  # pylint: disable=too-few-public-methods
+    """A query, that yields some documents and then fails, like a cursor, that loses the connection."""
+
+    def __init__(self, documents, error=None):
+        self.documents = documents
+        self.error = error
+
+    async def __aiter__(self):
+        for document in self.documents:
+            yield document
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.mark.asyncio
+async def test_the_host_context_retries_listing_the_hosts(monkeypatch, caplog):
+    """
+    If the hosts cannot be listed, the error is logged once, without a traceback, and the query is repeated, until it
+    succeeds. A host is only listed once.
+    """
+    first, second = host_document(), host_document()
+    queries = [
+        FailingQuery([first], error=unauthorized()),
+        FailingQuery([], error=unauthorized()),
+        FailingQuery([first, second]),
+    ]
+    monkeypatch.setattr(SensorHostModel, "find_all", Mock(side_effect=queries))
+    sleep = AsyncMock()
+    monkeypatch.setattr(databases.asyncio, "sleep", sleep)
+
+    with caplog.at_level("INFO"):
+        async with databases.HostContext():
+            found = [uuid async for uuid in await event_bus.call("db_autodiscovery_sensors/get")]
+
+    assert found == [first.id, second.id]
+    errors = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert [record.getMessage() for record in errors] == [
+        "Error while listing the hosts of the database: Command find requires authentication. Check the login"
+        " (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Retrying every 5 s."
+    ]
+    assert errors[0].exc_info is None
+    assert caplog.records[-1].getMessage() == "Listed the hosts of the database."
+    assert sleep.await_args_list == [call(databases.RETRY_INTERVAL)] * 2
+
+
+@pytest.mark.asyncio
 async def test_the_base_context_must_be_implemented():
     """The base class of the contexts only defines the interface."""
     context = databases.Context(topic="test")
@@ -425,7 +550,7 @@ async def test_the_host_context_lists_all_hosts(database):  # pylint: disable=un
         ([ValueError("invalid document")], False, "ERROR"),
         ([pymongo.errors.AutoReconnect("down"), pymongo.errors.AutoReconnect("down")], True, "INFO"),
         ([pymongo.errors.OperationFailure("no keys", code=211)] * 2, True, "INFO"),
-        ([pymongo.errors.OperationFailure("unauthorized", code=13)], False, "ERROR"),
+        ([unauthorized()], False, "ERROR"),
         ([pymongo.errors.PyMongoError("broken")], False, "ERROR"),
     ],
     ids=["invalid", "reconnect", "replica set starting", "failure", "error"],
@@ -447,6 +572,8 @@ async def test_errors_while_querying_a_config(  # pylint: disable=too-many-argum
 
     assert (config is not None) == returns_config
     assert caplog.records and caplog.records[-1].levelname == log
+    assert all(record.exc_info is None for record in caplog.records), "no traceback"
+    assert "clusterTime" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -546,7 +673,8 @@ async def test_monitor_database_continues_after_the_end_of_a_change_stream():
     [
         (pymongo.errors.AutoReconnect("[Errno 111] Connection refused"), "Connection refused. Waiting to start."),
         (pymongo.errors.OperationFailure("no keys", code=211), "Initialising replica set"),
-        (pymongo.errors.OperationFailure("unauthorized", code=13), "Error: unauthorized"),
+        (unauthorized("aggregate"), "Error: Command aggregate requires authentication. Check the login"),
+        (pymongo.errors.OperationFailure("index broken", code=1), "Error: index broken"),
         (pymongo.errors.PyMongoError("cursor failed"), "there is no token"),
     ],
 )
@@ -559,6 +687,7 @@ async def test_monitor_database_reconnects_after_errors(error, message, caplog):
         await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 1), 1)
 
     assert message in caplog.text
+    assert "clusterTime" not in caplog.text and "secret-hash" not in caplog.text
     assert collection.resume_after == [None, None]
 
 

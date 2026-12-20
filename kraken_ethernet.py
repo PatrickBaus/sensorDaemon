@@ -36,6 +36,7 @@ from uuid import UUID
 from decouple import UndefinedValueError, config
 
 from _version import __version__
+from database.parameters import DatabaseParams, database_parameters
 from datagram_statistics import DatagramStatistics
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
@@ -132,20 +133,23 @@ class Kraken:
             raise ValueError(f"NODE_ID is not a valid UUID: {config('NODE_ID')!r}.") from None
 
     @staticmethod
-    def load_database_parameters():
-        """Loads database parameters from env variables"""
-        result = {"host": config("CONFIG_DATABASE_HOST")}
-        # Optionally use a username and password from the env param (or secret file)
-        try:
-            result["username"] = load_secret("CONFIG_DATABASE_USER")
-        except UndefinedValueError:
-            pass
-        try:
-            result["password"] = load_secret("CONFIG_DATABASE_PASSWORD")
-        except UndefinedValueError:
-            pass
+    def load_database_parameters() -> DatabaseParams:
+        """
+        Load the parameters of the configuration database from the environment. The database needs a login, either in
+        CONFIG_DATABASE_HOST or in CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD (or their secret files).
 
-        return result
+        Raises
+        ------
+        UndefinedValueError
+            If CONFIG_DATABASE_HOST is missing
+        ValueError
+            If CONFIG_DATABASE_HOST is not a valid connection string, or if there is no login
+        """
+        return database_parameters(
+            config("CONFIG_DATABASE_HOST"),
+            username=load_secret("CONFIG_DATABASE_USER", default=None),
+            password=load_secret("CONFIG_DATABASE_PASSWORD", default=None),
+        )
 
     @staticmethod
     def load_mqtt_parameters() -> MQTTParams:

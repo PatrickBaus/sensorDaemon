@@ -20,11 +20,17 @@ from node_logs import NodeLogHandler, not_published_below_info
 @pytest.fixture(name="environment")
 def environment_fixture(monkeypatch):
     """The environment variables that Kraken needs to start."""
-    for name in ("NODE_ID", "MQTT_CLIENT_USER", "MQTT_CLIENT_PASSWORD", "CONFIG_DATABASE_USER"):
+    for name in (
+        "NODE_ID",
+        "MQTT_CLIENT_USER",
+        "MQTT_CLIENT_PASSWORD",
+        "CONFIG_DATABASE_USER",
+        "CONFIG_DATABASE_PASSWORD",
+    ):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(f"{name}_FILE", raising=False)
     monkeypatch.setenv("MQTT_HOST", "broker.example")
-    monkeypatch.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")
+    monkeypatch.setenv("CONFIG_DATABASE_HOST", "mongodb://kraken:secret@db.example")
     monkeypatch.setattr(kraken_ethernet, "running_in_container", lambda: False)
     return monkeypatch
 
@@ -53,11 +59,15 @@ def test_a_missing_secret(environment):
 
 
 def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
-    """The credentials are optional. They can be given as environment variables or secret files."""
-    assert Kraken.load_database_parameters() == {"host": "mongodb://db.example"}
+    """
+    The login of the database is either in its URI, or given as environment variables or secret files. The login of
+    the broker is optional.
+    """
+    assert Kraken.load_database_parameters() == {"host": "mongodb://kraken:secret@db.example"}
 
     password_file = tmp_path / "password"
     password_file.write_text("secret", encoding="utf-8")
+    environment.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")
     environment.setenv("CONFIG_DATABASE_USER", "kraken")
     environment.setenv("CONFIG_DATABASE_PASSWORD_FILE", str(password_file))
     environment.setenv("MQTT_CLIENT_USER", "kraken")
@@ -182,6 +192,23 @@ async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, c
     errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
     assert [record.getMessage() for record in errors] == [
         f"Cannot start Kraken: {name} not found. Declare it as envvar or define a default value."
+    ]
+    assert errors[0].exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_kraken_exits_with_an_error_without_a_login_of_the_database(environment, caplog):
+    """Without a login, the database refuses every query. Kraken does not start, the missing login is logged."""
+    environment.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")
+    fake_managers(environment, None)
+
+    with caplog.at_level("WARNING"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
+    assert [record.getMessage() for record in errors] == [
+        "Cannot start Kraken: The config database needs a login. Set CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD"
+        " (or their _FILE secrets), or put the login into CONFIG_DATABASE_HOST (mongodb://user:password@host)."
     ]
     assert errors[0].exc_info is None
 
