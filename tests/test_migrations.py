@@ -2,9 +2,7 @@
 
 import asyncio
 import shutil
-import types
 from datetime import datetime, timedelta, timezone
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -12,13 +10,9 @@ from uuid import UUID
 
 import kraken_config_models as config_models
 import mongomock
-import mongomock.collection
 import pymongo
 import pytest
 import pytest_asyncio
-from beanie.executors.migrate import MigrationSettings, run_migrate
-from beanie.migrations.database import DBHandler
-from beanie.migrations.models import MigrationLog, RunningDirections
 from bson import Binary
 from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockCollection
 from mongomock_motor import AsyncMongoMockDatabase as MockDatabase
@@ -32,34 +26,26 @@ from database.migrations import (
     MIGRATIONS_PATH,
     MigrationLock,
     latest_migration,
+    load_migration,
+    load_migrations,
     migrate,
+    migrate_back,
+    migration_names,
     watch_schema,
 )
 from errors import MigrationError, SchemaChangedError
 
 TEST_MIGRATIONS = Path(__file__).parent / "migrations"
-ADD_LOCATION = "20260101000000_add_location.py"
-RENAME_LABEL = "20260102000000_rename_label.py"
+ADD_LOCATION = "20260101000000_add_location"
+RENAME_LABEL = "20260102000000_rename_label"
 OWNER = "kraken-test/1"
 
 
-class FakeTransaction:
-    """A transaction, that records whether it was committed or aborted. mongomock does not support transactions."""
-
-    def __init__(self, transactions: list[str]) -> None:
-        self.transactions = transactions
-
-    async def __aenter__(self):
-        """Start the transaction"""
-        return self
-
-    async def __aexit__(self, exc_type, exc, traceback):
-        """Commit the transaction, or abort it, if an error was raised."""
-        self.transactions.append("aborted" if exc_type else "committed")
-
-
 class FakeSession:
-    """A session of a client, that supports transactions."""
+    """
+    A session of a client, that supports transactions. It records whether each transaction was committed or aborted.
+    mongomock does not support transactions, so the changes of an aborted transaction are kept.
+    """
 
     def __init__(self, transactions: list[str]) -> None:
         self.transactions = transactions
@@ -71,50 +57,34 @@ class FakeSession:
     async def __aexit__(self, exc_type, exc, traceback):
         """End the session"""
 
-    def start_transaction(self) -> FakeTransaction:
-        """Start a transaction"""
-        return FakeTransaction(self.transactions)
+    async def with_transaction(self, callback):
+        """Run the callback in a transaction, that is committed, or aborted, if the callback raises an error."""
+        try:
+            result = await callback(self)
+        except BaseException:
+            self.transactions.append("aborted")
+            raise
+        self.transactions.append("committed")
+        return result
 
 
-class FakeClient:
+class FakeClient:  # pylint: disable=too-few-public-methods
     """A motor client of a replica set, that supports sessions and transactions."""
 
     def __init__(self) -> None:
         self.transactions: list[str] = []
-        self.closed = False
 
     async def start_session(self) -> FakeSession:
         """Start a session"""
         return FakeSession(self.transactions)
 
-    def close(self) -> None:
-        """Close the connection"""
-        self.closed = True
-
 
 @pytest.fixture(autouse=True)
 def mongomock_sessions():
-    """Let mongomock ignore the sessions, that beanie passes to the queries of a migration."""
+    """Let mongomock ignore the sessions, that are passed to the queries of a migration."""
     mongomock.ignore_feature("session")
     yield
     mongomock.warn_on_feature("session")
-
-
-@pytest.fixture(autouse=True)
-def mongomock_bulk_replace(monkeypatch):
-    """
-    The bulk writes of mongomock 4.3 do not work with pymongo 4.20, that passes a sort to each replacement, and do not
-    take the comment, that beanie passes. Apply the replacements of beanie's replace_many(), that an iterative migration
-    uses, one by one instead.
-    """
-
-    def bulk_write(self, requests, ordered=True, session=None, **_kwargs):  # pylint: disable=unused-argument
-        for request in requests:
-            assert isinstance(request, pymongo.ReplaceOne)
-            # pylint: disable=protected-access
-            self.replace_one(request._filter, request._doc, upsert=request._upsert)
-
-    monkeypatch.setattr(mongomock.collection.Collection, "bulk_write", bulk_write)
 
 
 @pytest_asyncio.fixture(name="database")
@@ -127,13 +97,19 @@ async def database_fixture():
 def migrations_directory(tmp_path: Path, *names: str) -> Path:
     """Copy the test migrations with the given names to a directory of their own."""
     for name in names:
-        shutil.copy(TEST_MIGRATIONS / name, tmp_path / name)
+        shutil.copy(TEST_MIGRATIONS / f"{name}.py", tmp_path / f"{name}.py")
     return tmp_path
 
 
+def write_migration(path: Path, name: str, body: str) -> None:
+    """Write a migration module with empty migration functions, that the definitions in `body` may replace."""
+    defaults = "async def forward(database, session):\n    pass\n\nasync def backward(database, session):\n    pass\n"
+    (path / f"{name}.py").write_text(defaults + "\n" + body, encoding="utf-8")
+
+
 async def current_migration(database) -> str | None:
-    """Return the name of the last migration applied, as recorded by beanie."""
-    log = await database.migrations_log.find_one({"is_current": True})
+    """Return the name of the last migration applied, as recorded in the migration log."""
+    log = await database[LOG_COLLECTION].find_one({"is_current": True})
     return None if log is None else log["name"]
 
 
@@ -142,6 +118,11 @@ async def insert_gadget(database, label: str = "Gadget 1") -> None:
     await database.Gadget.insert_one(
         {"_id": Binary.from_uuid(UUID("00000000-0000-4000-8000-000000000001")), "label": label}
     )
+
+
+async def gadgets(database) -> list[dict[str, Any]]:
+    """Return the gadgets without their ids."""
+    return await database.Gadget.find({}, {"_id": False}).to_list(None)
 
 
 @pytest.mark.asyncio
@@ -153,13 +134,25 @@ async def test_the_migrations_are_applied_in_order(database, caplog):
     with caplog.at_level("INFO"):
         await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS)
 
-    gadget = await database.Gadget.find_one({})
-    assert {key: value for key, value in gadget.items() if key != "_id"} == {"name": "Gadget 1", "location": "lab"}
+    assert await gadgets(database) == [{"location": "lab", "name": "Gadget 1"}]
     assert await current_migration(database) == RENAME_LABEL
     assert client.transactions == ["committed", "committed"]
-    assert f"Applying the migration {ADD_LOCATION}" in caplog.text
+    assert f"Migrating the config database forward: {ADD_LOCATION}" in caplog.text
     assert f"Migrated the config database to {RENAME_LABEL}" in caplog.text
     assert await database[LOCK_COLLECTION].count_documents({}) == 0  # The lock was released
+
+
+@pytest.mark.asyncio
+async def test_each_migration_is_logged(database):
+    """The log keeps an entry for each migration applied, only the last one is the current one."""
+    await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
+
+    log = await database[LOG_COLLECTION].find({}, {"_id": False}).to_list(None)
+    assert [(entry["name"], entry["is_current"], entry["direction"]) for entry in log] == [
+        (ADD_LOCATION, False, "forward"),
+        (RENAME_LABEL, True, "forward"),
+    ]
+    assert all(isinstance(entry["applied_at"], datetime) for entry in log)
 
 
 @pytest.mark.asyncio
@@ -213,17 +206,10 @@ async def test_a_database_migrated_by_a_newer_version_is_refused(database, tmp_p
 async def test_a_failed_migration_is_not_recorded(database, tmp_path):
     """A failed migration is aborted and reported. The migrations before it stay applied."""
     path = migrations_directory(tmp_path, ADD_LOCATION)
-    (path / "20260103000000_broken.py").write_text(
-        "from beanie import free_fall_migration\n"
-        "class Forward:\n"
-        "    @free_fall_migration(document_models=[])\n"
-        "    async def break_it(self, session):\n"
-        "        raise ValueError('broken')\n",
-        encoding="utf-8",
-    )
+    write_migration(path, "20260103000000_broken", "async def forward(database, session):\n    raise ValueError('x')\n")
     client = FakeClient()
 
-    with pytest.raises(MigrationError, match="Cannot apply the migration 20260103000000_broken.py: ValueError"):
+    with pytest.raises(MigrationError, match="Cannot migrate forward 20260103000000_broken: ValueError"):
         await migrate(client, database, owner=OWNER, path=path)
 
     assert client.transactions == ["committed", "aborted"]
@@ -232,16 +218,216 @@ async def test_a_failed_migration_is_not_recorded(database, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_connection_loss_while_migrating_is_raised(database, monkeypatch):
+async def test_a_connection_loss_while_migrating_is_raised(database, tmp_path):
     """A connection loss is not a failed migration. The caller reconnects and migrates again."""
-    monkeypatch.setattr(
-        migrations.MigrationNode, "run_forward", AsyncMock(side_effect=pymongo.errors.AutoReconnect("lost"))
+    write_migration(
+        tmp_path,
+        "20260101000000_lost",
+        "import pymongo.errors\n"
+        "async def forward(database, session):\n"
+        "    raise pymongo.errors.AutoReconnect('lost')\n",
     )
 
     with pytest.raises(pymongo.errors.AutoReconnect):
-        await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
+        await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
 
     assert await current_migration(database) is None
+
+
+# The steps of a migration outside of its transaction. They append the name of the step to the collection Steps.
+AFTER_STEPS = """
+async def after_forward(database):
+    await database.Steps.insert_one({"step": "after_forward"})
+
+async def after_backward(database):
+    await database.Steps.insert_one({"step": "after_backward"})
+"""
+
+
+async def steps(database) -> list[str]:
+    """Return the steps run outside of the transactions, see AFTER_STEPS."""
+    return [step["step"] async for step in database.Steps.find({})]
+
+
+@pytest.mark.asyncio
+async def test_the_steps_after_the_transaction_are_run_after_the_commit(database, tmp_path):
+    """after_forward() runs after the transaction, e.g. to drop a collection, which cannot be done in a transaction."""
+    write_migration(tmp_path, "20260101000000_drop", AFTER_STEPS)
+    client = FakeClient()
+
+    await migrate(client, database, owner=OWNER, path=tmp_path)
+
+    assert client.transactions == ["committed"]
+    assert await steps(database) == ["after_forward"]
+
+
+@pytest.mark.asyncio
+async def test_the_steps_after_the_transaction_are_not_run_if_it_fails(database, tmp_path):
+    """A failed migration is not finished."""
+    write_migration(
+        tmp_path, "20260101000000_drop", AFTER_STEPS + "async def forward(database, session):\n    raise ValueError()\n"
+    )
+
+    with pytest.raises(MigrationError):
+        await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
+
+    assert not await steps(database)
+
+
+@pytest.mark.asyncio
+async def test_the_steps_after_the_transaction_are_run_again(database, tmp_path):
+    """
+    If Kraken crashed between the commit and the end of after_forward(), the step is run again, the next time the
+    database is migrated, even if it is up to date. The steps must therefore be safe to run again.
+    """
+    write_migration(tmp_path, "20260101000000_drop", AFTER_STEPS)
+    client = FakeClient()
+    await migrate(client, database, owner=OWNER, path=tmp_path)
+
+    await migrate(client, database, owner=OWNER, path=tmp_path)
+
+    assert client.transactions == ["committed"]
+    assert await steps(database) == ["after_forward", "after_forward"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_step_after_the_transaction_is_reported(database, tmp_path):
+    """The migration is recorded, but the error is reported and the step is run again the next time."""
+    write_migration(tmp_path, "20260101000000_drop", "async def after_forward(database):\n    raise ValueError('x')\n")
+
+    with pytest.raises(MigrationError, match="Cannot migrate forward 20260101000000_drop: ValueError"):
+        await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
+
+    assert await current_migration(database) == "20260101000000_drop"
+
+
+@pytest.mark.asyncio
+async def test_the_migrations_are_rolled_back_in_reverse_order(database, caplog):
+    """migrate_back() undoes the migrations after the target, the last one first, each in a transaction."""
+    await insert_gadget(database)
+    await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
+    client = FakeClient()
+
+    with caplog.at_level("INFO"):
+        await migrate_back(client, database, owner=OWNER, target=ADD_LOCATION, path=TEST_MIGRATIONS)
+    assert await gadgets(database) == [{"label": "Gadget 1", "location": "lab"}]
+    assert await current_migration(database) == ADD_LOCATION
+    assert f"Migrating the config database backward: {RENAME_LABEL}" in caplog.text
+    assert f"The config database is at {ADD_LOCATION}" in caplog.text
+
+    await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
+    assert await gadgets(database) == [{"label": "Gadget 1"}]
+    assert await current_migration(database) is None
+    assert client.transactions == ["committed", "committed"]
+    log = await database[LOG_COLLECTION].find({"is_current": True}, {"_id": False}).to_list(None)
+    assert [(entry["name"], entry["direction"]) for entry in log] == [(None, "backward")]
+    assert await database[LOCK_COLLECTION].count_documents({}) == 0
+
+    # A database at the target is not changed
+    await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
+    assert client.transactions == ["committed", "committed"]
+
+
+@pytest.mark.asyncio
+async def test_a_rolled_back_migration_is_applied_again(database):
+    """After migrating back, Kraken migrates the database forward again, when it connects."""
+    await insert_gadget(database)
+    await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
+    await migrate_back(FakeClient(), database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
+
+    await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
+
+    assert await gadgets(database) == [{"location": "lab", "name": "Gadget 1"}]
+    assert await current_migration(database) == RENAME_LABEL
+
+
+@pytest.mark.asyncio
+async def test_the_steps_after_the_rollback_are_run_after_the_commit(database, tmp_path):
+    """after_backward() runs after the transaction of backward()."""
+    write_migration(tmp_path, "20260101000000_drop", AFTER_STEPS)
+    await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
+
+    await migrate_back(FakeClient(), database, owner=OWNER, target=None, path=tmp_path)
+
+    assert await steps(database) == ["after_forward", "after_backward"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rollback_is_not_recorded(database, tmp_path):
+    """A rollback, that fails, is aborted and reported. The database stays at its migration."""
+    write_migration(
+        tmp_path, "20260101000000_stuck", "async def backward(database, session):\n    raise ValueError()\n"
+    )
+    await migrate(FakeClient(), database, owner=OWNER, path=tmp_path)
+
+    with pytest.raises(MigrationError, match="Cannot migrate backward 20260101000000_stuck: ValueError"):
+        await migrate_back(FakeClient(), database, owner=OWNER, target=None, path=tmp_path)
+
+    assert await current_migration(database) == "20260101000000_stuck"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_target_is_refused(database):
+    """The target of a rollback must be a migration of this version."""
+    with pytest.raises(MigrationError, match="The migration 20260101000000_unknown is unknown"):
+        await migrate_back(FakeClient(), database, owner=OWNER, target="20260101000000_unknown", path=TEST_MIGRATIONS)
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_to_a_newer_migration_is_refused(database):
+    """migrate_back() does not migrate forward."""
+    with pytest.raises(MigrationError, match=f"at the initial schema, which is older than {ADD_LOCATION}"):
+        await migrate_back(FakeClient(), database, owner=OWNER, target=ADD_LOCATION, path=TEST_MIGRATIONS)
+    await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
+    await migrate_back(FakeClient(), database, owner=OWNER, target=ADD_LOCATION, path=TEST_MIGRATIONS)
+
+    with pytest.raises(MigrationError, match=f"at {ADD_LOCATION}, which is older than {RENAME_LABEL}"):
+        await migrate_back(FakeClient(), database, owner=OWNER, target=RENAME_LABEL, path=TEST_MIGRATIONS)
+
+
+def test_the_migrations_are_loaded_in_the_order_of_their_names(tmp_path):
+    """The names start with the time they were written. Modules starting with an underscore are skipped."""
+    for name in ("20260102000000_second", "20260101000000_first"):
+        write_migration(tmp_path, name, AFTER_STEPS)
+    (tmp_path / "_template.py").write_text("", encoding="utf-8")
+
+    loaded = load_migrations(tmp_path)
+
+    assert [migration.name for migration in loaded] == ["20260101000000_first", "20260102000000_second"]
+    assert loaded[0].after_forward is not None and loaded[0].after_backward is not None
+
+
+def test_the_steps_after_the_transaction_are_optional():
+    """A migration, that only changes documents, needs no steps outside of its transaction."""
+    add_location, _ = load_migrations(TEST_MIGRATIONS)
+    assert add_location.after_forward is None and add_location.after_backward is None
+
+
+@pytest.mark.parametrize("name", ["add_location", "2026_add_location", "20260101000000"])
+def test_a_migration_must_be_named_after_the_time_it_was_written(tmp_path, name):
+    """Otherwise it would not be applied in the order it was written."""
+    write_migration(tmp_path, name, "")
+
+    with pytest.raises(MigrationError, match=f"The name of the migration {name}.py does not start with the time"):
+        migration_names(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "body,function",
+    [
+        ("forward = None\n", "forward"),
+        ("def backward(database, session):\n    pass\n", "backward"),
+        ("after_forward = 'drop'\n", "after_forward"),
+    ],
+)
+def test_a_migration_must_define_coroutine_functions(tmp_path, body, function):
+    """A migration, that does not define its functions as coroutine functions, is refused."""
+    write_migration(tmp_path, "20260101000000_broken", body)
+
+    with pytest.raises(
+        MigrationError, match=f"20260101000000_broken does not define the coroutine function {function}"
+    ):
+        load_migrations(tmp_path)
 
 
 def hold_lock(database, owner: str = "other", expires_in: timedelta = timedelta(hours=1)):
@@ -318,13 +504,20 @@ async def test_an_instance_takes_its_own_lock_again(database):
 
 
 @pytest.mark.asyncio
-async def test_the_migrations_stop_if_the_lock_is_lost(database, monkeypatch):
-    """If the lease expired and another instance took the lock, no further migration is applied."""
+@pytest.mark.parametrize("backward", [False, True])
+async def test_the_migrations_stop_if_the_lock_is_lost(database, monkeypatch, backward):
+    """If the lease expired and another instance took the lock, no further migration is applied or undone."""
+    if backward:
+        await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
     monkeypatch.setattr(migrations.MigrationLock, "renew", AsyncMock(side_effect=[True, False]))
     client = FakeClient()
 
-    with pytest.raises(MigrationError, match=f"Lost the migration lock before applying the migration {ADD_LOCATION}"):
-        await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS)
+    if backward:
+        with pytest.raises(MigrationError, match=f"Lost the migration lock before migrating backward {RENAME_LABEL}"):
+            await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
+    else:
+        with pytest.raises(MigrationError, match=f"Lost the migration lock before migrating forward {ADD_LOCATION}"):
+            await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS)
 
     assert not client.transactions
 
@@ -344,42 +537,11 @@ async def test_a_lock_that_cannot_be_released_expires(database, monkeypatch, cap
     assert "Cannot release the migration lock. It expires in 0:02:00" in caplog.text
 
 
-@pytest.mark.asyncio
-async def test_the_migrations_can_be_run_and_rolled_back_with_the_beanie_cli(database, monkeypatch):
-    """`beanie migrate` uses the settings of pyproject.toml and runs the same migrations."""
-    client = FakeClient()
-
-    def set_db(_uri, database_name):
-        DBHandler.client = client  # type: ignore[attr-defined]
-        DBHandler.database = database.client[database_name]  # type: ignore[attr-defined]
-
-    monkeypatch.setattr(DBHandler, "set_db", set_db)
-    monkeypatch.chdir(Path(__file__).parent.parent)
-    assert MigrationSettings().database_name == "sensor_config"
-    assert MigrationSettings().path.resolve() == MIGRATIONS_PATH
-    await insert_gadget(database)
-
-    await run_migrate(MigrationSettings(connection_uri="mongodb://db.example", path=TEST_MIGRATIONS))
-    assert await current_migration(database) == RENAME_LABEL
-    await run_migrate(
-        MigrationSettings(
-            connection_uri="mongodb://db.example", path=TEST_MIGRATIONS, direction=RunningDirections.BACKWARD
-        )
-    )
-
-    gadget = await database.Gadget.find_one({})
-    assert {key: value for key, value in gadget.items() if key != "_id"} == {"label": "Gadget 1"}
-    assert await current_migration(database) is None
-    assert client.closed
-
-
 def test_the_migrations_of_kraken_can_be_loaded():
-    """Each migration shipped with Kraken, and the template of new ones, defines a forward migration."""
-    for module_path in [MIGRATIONS_PATH / "_template.py", *sorted(MIGRATIONS_PATH.glob("[!_]*.py"))]:
-        loader = SourceFileLoader(module_path.stem, str(module_path))
-        module = types.ModuleType(loader.name)
-        loader.exec_module(module)
-        assert hasattr(module, "Forward"), module_path.name
+    """Each migration shipped with Kraken, and the template of new ones, defines the migration functions."""
+    load_migrations(MIGRATIONS_PATH)
+    template = load_migration(MIGRATIONS_PATH, "_template")
+    assert template.after_forward is None and template.after_backward is None
 
 
 @pytest.mark.asyncio
@@ -441,7 +603,7 @@ async def test_the_migration_log_is_not_a_config_collection(database):
     """The collections of the migrations are not watched or served like the configs."""
     await migrate(FakeClient(), database, owner=OWNER, path=TEST_MIGRATIONS)
     config_collections = {collection.name for collection in config_models.COLLECTIONS}
-    assert MigrationLog.get_settings().name not in config_collections
+    assert LOG_COLLECTION not in config_collections
     assert LOCK_COLLECTION not in config_collections
 
 
@@ -503,16 +665,15 @@ class FakeLogDatabase:
         return FakeLogStream(stream)
 
 
-def migration_applied(name: str) -> dict[str, Any]:
-    """The change of the migration log, when beanie marks a migration as the current one."""
+def migration_applied(name: str | None) -> dict[str, Any]:
+    """The change of the migration log, when a migration is marked as the current one."""
     return {"operationType": "insert", "fullDocument": {"name": name, "is_current": True}}
 
 
 async def set_current_migration(database, name: str | None) -> None:
-    """Record a migration as the last one applied, like beanie does."""
+    """Record a migration as the last one applied."""
     await database[LOG_COLLECTION].update_many({}, {"$set": {"is_current": False}})
-    if name is not None:
-        await database[LOG_COLLECTION].insert_one({"name": name, "is_current": True})
+    await database[LOG_COLLECTION].insert_one({"name": name, "is_current": True})
 
 
 def test_the_latest_migration_is_the_schema_version(tmp_path):
@@ -570,10 +731,11 @@ async def test_kraken_keeps_running_while_the_schema_is_unchanged(database, tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("current", [None, "root"])
-async def test_the_initial_schema_matches_a_version_without_migrations(database, tmp_path, current):
+@pytest.mark.parametrize("rolled_back", [False, True])
+async def test_the_initial_schema_matches_a_version_without_migrations(database, tmp_path, rolled_back):
     """A database without migrations, or with all of them rolled back, has the schema of a version without any."""
-    await set_current_migration(database, current)
+    if rolled_back:
+        await set_current_migration(database, None)
     log = FakeLogDatabase(database, [[]])
 
     with pytest.raises(StopWatching):
@@ -584,7 +746,7 @@ async def test_the_initial_schema_matches_a_version_without_migrations(database,
 async def test_a_rollback_stops_kraken(database):
     """Kraken cannot read a database, that was migrated back to an older schema."""
     await set_current_migration(database, RENAME_LABEL)
-    log = FakeLogDatabase(database, [[migration_applied("root")]])
+    log = FakeLogDatabase(database, [[migration_applied(None)]])
 
     with pytest.raises(SchemaChangedError, match=f"migrated to the initial schema, but this version.* {RENAME_LABEL}"):
         await watch_schema(log, timeout=5, path=TEST_MIGRATIONS)

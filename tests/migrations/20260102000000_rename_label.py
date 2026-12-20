@@ -1,39 +1,18 @@
-"""Rename the label of the gadgets to name. A test migration, that changes all documents with a single query."""
+"""Rename the label of the gadgets to name. A test migration, that changes each document on its own."""
 
-# The names of the migrations start with a timestamp. The frozen snapshots are beanie documents.
-# pylint: disable=invalid-name,too-few-public-methods,too-many-ancestors,unused-argument
-from uuid import UUID, uuid4
-
-from beanie import Document, free_fall_migration
-from pydantic import Field
+# The names of the migrations start with a timestamp
+# pylint: disable=invalid-name
+from typing import Any
 
 
-class Gadget(Document):
-    """A frozen snapshot of a gadget after this migration"""
-
-    id: UUID = Field(default_factory=uuid4)  # type: ignore[assignment]
-    name: str
-    location: str
-
-    class Settings:
-        """The collection of the gadgets"""
-
-        name = "Gadget"
+async def forward(database: Any, session: Any) -> None:
+    """Rename the label of each gadget"""
+    async for gadget in database.Gadget.find({"label": {"$exists": True}}, session=session):
+        await database.Gadget.update_one(
+            {"_id": gadget["_id"]}, {"$set": {"name": gadget["label"]}, "$unset": {"label": ""}}, session=session
+        )
 
 
-class Forward:
-    """Rename the label to name"""
-
-    @free_fall_migration(document_models=[Gadget])
-    async def rename_label(self, session):
-        """Rename the field of all gadgets"""
-        await Gadget.get_motor_collection().update_many({}, {"$rename": {"label": "name"}}, session=session)
-
-
-class Backward:
-    """Rename the name to label"""
-
-    @free_fall_migration(document_models=[Gadget])
-    async def rename_name(self, session):
-        """Rename the field of all gadgets"""
-        await Gadget.get_motor_collection().update_many({}, {"$rename": {"name": "label"}}, session=session)
+async def backward(database: Any, session: Any) -> None:
+    """Rename the name of all gadgets back to label"""
+    await database.Gadget.update_many({}, {"$rename": {"name": "label"}}, session=session)

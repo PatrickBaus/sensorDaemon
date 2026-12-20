@@ -93,8 +93,7 @@ COPY --from=test /tmp/tests-passed /tmp/tests-passed
 # Copy virtual environment from builder
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
 # Copy application code (without tests and repository metadata). The models package is already installed in the venv.
-# The code includes the migrations of the configuration database in migrations/ and pyproject.toml, that holds the
-# settings of `beanie migrate`, so that the migrations can be run by hand in the working directory as well.
+# The code includes the migrations of the configuration database in migrations/ and migrate.py, that runs them by hand.
 COPY --chown=${APP_USER}:${APP_USER} --from=builder \
      --exclude=tests --exclude=.git --exclude=.github --exclude=models \
      ${WORK_DIR} ${WORK_DIR}

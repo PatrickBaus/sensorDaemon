@@ -95,11 +95,6 @@ exclude_also = [
     'assert False, "unreachable"',
 ]
 
-[tool.beanie.migrations]
-# The settings of `beanie migrate`, see "Migrations of the configuration database" in the README
-path = "migrations"
-database_name = "sensor_config"
-
 [tool.pytest.ini_options]
 # Every test gets its own event loop
 asyncio_default_fixture_loop_scope = "function"

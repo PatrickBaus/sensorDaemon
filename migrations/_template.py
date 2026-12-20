@@ -6,13 +6,20 @@ Copy this template to a module named after the current time (UTC) and the change
 database" in the README.
 """
 
-# The names of the migrations start with a timestamp. The frozen snapshots are beanie documents.
-# pylint: disable=invalid-name,too-few-public-methods,too-many-ancestors,unused-argument
+# The names of the migrations start with a timestamp
+# pylint: disable=invalid-name,unused-argument
+from typing import Any
 
 
-class Forward:
-    """Migrate the database to the new schema. Add the migration functions here."""
+async def forward(database: Any, session: Any) -> None:
+    """Migrate the database to the new schema. Pass the session to each query, so that it is part of the transaction."""
 
 
-class Backward:
-    """Migrate the database back to the previous schema. Add the migration functions here."""
+async def backward(database: Any, session: Any) -> None:
+    """Migrate the database back to the previous schema. Pass the session to each query."""
+
+
+# Optional: the steps, that cannot run in a transaction, e.g. dropping a collection. They run after the commit and must
+# be safe to run again.
+# async def after_forward(database: Any) -> None:
+# async def after_backward(database: Any) -> None:

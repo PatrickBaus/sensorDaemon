@@ -1,34 +1,155 @@
 """
 The schema migrations of the configuration database.
 
-The migrations are the modules in `migrations/` at the root of the repository. They are written for and run by the
-migration runner of beanie, so they can be applied by the daemon, when it connects to the database, or by hand with the
-beanie command line tool. See the README for how to write one.
+The migrations are the modules in `migrations/` at the root of the repository, named `<YYYYMMDDHHMMSS>_<name>.py`. They
+are applied in the order of their names, by the daemon, when it connects to the database, or by hand with `migrate.py`.
+See the README for how to write one.
 
-beanie records the last migration applied in the collection `migrations_log`. Before a migration is applied, the daemon
-takes a lock in the collection `migrations_lock`, so that only one instance of Kraken migrates the database at a time.
+Each migration module defines two coroutine functions, that take the database and the session of the transaction:
+
+    async def forward(database, session) -> None: ...
+    async def backward(database, session) -> None: ...
+
+A migration runs in a transaction of its own. The migration log in the collection `migrations_log` is written in the
+same transaction, so a migration is either applied and recorded, or neither. Some commands cannot run in a transaction,
+e.g. dropping a collection. A migration runs them in the optional coroutine functions `after_forward(database)` and
+`after_backward(database)`, which are called after the commit. They must be safe to call again: `after_forward()` of the
+current migration is called again, each time the database is migrated, in case Kraken crashed before it was done.
+
+Before a migration is applied, the runner takes a lock in the collection `migrations_lock`, so that only one instance of
+Kraken migrates the database at a time.
 
 While Kraken is running, it watches the collection `migrations_log`. If another instance migrates the database to a
 schema other than the one of this version, Kraken stops, because it cannot read the new schema.
 """
 
 import asyncio
+import importlib.util
+import inspect
 import logging
+import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import TracebackType
-from typing import Any, Self
+from types import ModuleType, TracebackType
+from typing import Any, Awaitable, Callable, Self
 
 import pymongo
-from beanie.migrations.database import DBHandler
-from beanie.migrations.models import MigrationLog
-from beanie.migrations.runner import MigrationNode
+import pymongo.errors
 
 from errors import MigrationError, SchemaChangedError
 
 MIGRATIONS_PATH = Path(__file__).resolve().parent.parent / "migrations"
 LOCK_COLLECTION = "migrations_lock"
-LOG_COLLECTION = MigrationLog.Settings.name  # "migrations_log"
+LOG_COLLECTION = "migrations_log"
+# The name of a migration: the time it was written (UTC) and what it changes
+MIGRATION_NAME = re.compile(r"^\d{14}_\w+$")
+
+
+@dataclass(frozen=True)
+class Migration:
+    """A migration of the configuration database, loaded from its module."""
+
+    name: str
+    forward: Callable[[Any, Any], Awaitable[None]]
+    backward: Callable[[Any, Any], Awaitable[None]]
+    after_forward: Callable[[Any], Awaitable[None]] | None = None
+    after_backward: Callable[[Any], Awaitable[None]] | None = None
+
+
+def migration_names(path: Path = MIGRATIONS_PATH) -> list[str]:
+    """
+    Return the names of the migrations in the order they are applied. Modules, whose names start with an underscore,
+    like the template, are skipped.
+
+    Parameters
+    ----------
+    path: Path
+        The directory of the migration modules
+
+    Returns
+    -------
+    list of str
+        The names of the modules without the suffix
+
+    Raises
+    ------
+    MigrationError
+        If the name of a module is not `<YYYYMMDDHHMMSS>_<name>.py`, because it would be applied out of order
+    """
+    names = sorted(module_path.stem for module_path in path.glob("[!_]*.py"))
+    for name in names:
+        if MIGRATION_NAME.match(name) is None:
+            raise MigrationError(
+                f"The name of the migration {name}.py does not start with the time it was written, e.g."
+                " 20260101120000_add_location.py."
+            )
+    return names
+
+
+def load_migration(path: Path, name: str) -> Migration:
+    """
+    Load a migration from its module.
+
+    Parameters
+    ----------
+    path: Path
+        The directory of the migration modules
+    name: str
+        The name of the module without the suffix
+
+    Returns
+    -------
+    Migration
+        The migration
+
+    Raises
+    ------
+    MigrationError
+        If the module does not define the migration functions
+    """
+    spec = importlib.util.spec_from_file_location(f"kraken_migrations.{name}", path / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module: ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def function(function_name: str, required: bool) -> Any:
+        value = getattr(module, function_name, None)
+        if value is None and not required:
+            return None
+        if not inspect.iscoroutinefunction(value):
+            raise MigrationError(f"The migration {name} does not define the coroutine function {function_name}().")
+        return value
+
+    return Migration(
+        name=name,
+        forward=function("forward", True),
+        backward=function("backward", True),
+        after_forward=function("after_forward", False),
+        after_backward=function("after_backward", False),
+    )
+
+
+def load_migrations(path: Path = MIGRATIONS_PATH) -> list[Migration]:
+    """
+    Load the migrations in the order they are applied.
+
+    Parameters
+    ----------
+    path: Path
+        The directory of the migration modules
+
+    Returns
+    -------
+    list of Migration
+        The migrations
+
+    Raises
+    ------
+    MigrationError
+        If the name of a module is invalid or a module does not define the migration functions
+    """
+    return [load_migration(path, name) for name in migration_names(path)]
 
 
 class MigrationLock:
@@ -109,9 +230,93 @@ class MigrationLock:
         return True
 
 
-async def migrate(
-    client: Any, database: Any, *, owner: str, path: Path = MIGRATIONS_PATH, use_transaction: bool = True
+async def current_migration(database: Any, session: Any = None) -> str | None:
+    """
+    Return the name of the last migration applied to the database.
+
+    Parameters
+    ----------
+    database: Any
+        The motor database
+    session: Any
+        The session to read the log in, e.g. the one of a transaction
+
+    Returns
+    -------
+    str or None
+        The name of the migration, or None if the database has the initial schema
+    """
+    log = await database[LOG_COLLECTION].find_one({"is_current": True}, session=session)
+    return None if log is None else log["name"]
+
+
+async def _record(database: Any, session: Any, name: str | None, direction: str) -> None:
+    """Record the migration, that the database was migrated to, as the current one, in the transaction `session`."""
+    log = database[LOG_COLLECTION]
+    await log.update_many({"is_current": True}, {"$set": {"is_current": False}}, session=session)
+    # The schema watchers of the running instances watch for this insert
+    await log.insert_one(
+        {"name": name, "is_current": True, "direction": direction, "applied_at": datetime.now(timezone.utc)},
+        session=session,
+    )
+
+
+def _position(migrations: list[Migration], name: str | None) -> int:
+    """Return the number of migrations applied, if `name` is the current one, or raise if it is unknown."""
+    if name is None:
+        return 0
+    for index, migration in enumerate(migrations):
+        if migration.name == name:
+            return index + 1
+    raise MigrationError(
+        f"The config database was migrated to {name}, which is unknown to this version of Kraken. It was probably"
+        " migrated by a newer version. Update Kraken or migrate the database back with that version."
+    )
+
+
+async def _run_step(  # pylint: disable=too-many-arguments
+    client: Any,
+    database: Any,
+    lock: MigrationLock,
+    migration: Migration,
+    *,
+    backward: bool,
+    recorded: str | None,
 ) -> None:
+    """
+    Apply a migration forward or backward in a transaction, that also records `recorded` as the current migration,
+    then run its steps outside of the transaction.
+    """
+    direction = "backward" if backward else "forward"
+    if not await lock.renew():
+        raise MigrationError(
+            f"Lost the migration lock before migrating {direction} {migration.name}. Another instance of Kraken"
+            " migrates the config database."
+        )
+    logging.getLogger(__name__).info(
+        "Worker (MongoDB): Migrating the config database %s: %s.", direction, migration.name
+    )
+    step = migration.backward if backward else migration.forward
+
+    async def transaction(session: Any) -> None:
+        await step(database, session)
+        await _record(database, session, recorded, direction)
+
+    try:
+        async with await client.start_session() as session:
+            # with_transaction() retries the transaction on transient errors, e.g. a write conflict or an election
+            await session.with_transaction(transaction)
+        after = migration.after_backward if backward else migration.after_forward
+        if after is not None:
+            await after(database)
+    except pymongo.errors.AutoReconnect:
+        # Not a failed migration. The caller reconnects and migrates again.
+        raise
+    except Exception as exc:
+        raise MigrationError(f"Cannot migrate {direction} {migration.name}: {exc!r}") from exc
+
+
+async def migrate(client: Any, database: Any, *, owner: str, path: Path = MIGRATIONS_PATH) -> None:
     """
     Apply the migrations, that were not applied to the database yet, in the order of their names. Each migration runs
     in a transaction of its own, so a migration, that fails, leaves the database at the previous migration.
@@ -119,16 +324,13 @@ async def migrate(
     Parameters
     ----------
     client: Any
-        The motor client connected to the database. It must support transactions, i.e. be connected to a replica set,
-        unless `use_transaction` is False.
+        The motor client connected to the database. It must support transactions, i.e. be connected to a replica set.
     database: Any
         The motor database to migrate
     owner: str
         A unique name of this instance for the migration lock
     path: Path
         The directory of the migration modules
-    use_transaction: bool
-        Run each migration in a transaction
 
     Raises
     ------
@@ -139,44 +341,69 @@ async def migrate(
         If the connection to the database was lost. The migration, that was running, was not applied.
     """
     logger = logging.getLogger(__name__)
+    migrations = load_migrations(path)
     async with MigrationLock(database, owner) as lock:
-        # The migration runner of beanie gets the connection from these class attributes. DBHandler.set_db() would open
-        # a second client from a bare URI without the credentials and the uuid representation of this one.
-        DBHandler.client = client  # type: ignore[attr-defined]
-        DBHandler.database = database  # type: ignore[attr-defined]
-        current_node = await MigrationNode.build(path)
-        current_log = await MigrationLog.find_one({"is_current": True})
-        if current_log is not None and current_log.name != current_node.name:
-            # beanie would apply all migrations again, if the current one is unknown
-            raise MigrationError(
-                f"The config database was migrated to {current_log.name}, which is unknown to this version of Kraken."
-                " It was probably migrated by a newer version. Update Kraken or migrate the database back."
-            )
-        if current_node.next_migration is None:
+        applied = _position(migrations, await current_migration(database))
+        if applied > 0 and migrations[applied - 1].after_forward is not None:
+            # Finish the current migration, in case Kraken crashed after its transaction was committed
+            await migrations[applied - 1].after_forward(database)  # type: ignore[misc]
+        if applied == len(migrations):
             logger.debug("Worker (MongoDB): The config database is up to date.")
             return
+        for migration in migrations[applied:]:
+            await _run_step(client, database, lock, migration, backward=False, recorded=migration.name)
+        logger.info("Worker (MongoDB): Migrated the config database to %s.", migrations[-1].name)
 
-        while current_node.next_migration is not None:
-            current_node = current_node.next_migration
-            if not await lock.renew():
-                raise MigrationError(
-                    f"Lost the migration lock before applying the migration {current_node.name}. Another instance of"
-                    " Kraken migrates the config database."
-                )
-            logger.info("Worker (MongoDB): Applying the migration %s to the config database.", current_node.name)
-            try:
-                await current_node.run_forward(allow_index_dropping=False, use_transaction=use_transaction)
-            except pymongo.errors.AutoReconnect:
-                raise
-            except Exception as exc:
-                raise MigrationError(f"Cannot apply the migration {current_node.name}: {exc!r}") from exc
-        logger.info("Worker (MongoDB): Migrated the config database to %s.", current_node.name)
+
+async def migrate_back(  # pylint: disable=too-many-arguments
+    client: Any, database: Any, *, owner: str, target: str | None, path: Path = MIGRATIONS_PATH
+) -> None:
+    """
+    Migrate the database back to the migration `target`, e.g. before going back to an older version of Kraken. The
+    migrations after it are undone in the reverse order, each in a transaction of its own.
+
+    Parameters
+    ----------
+    client: Any
+        The motor client connected to the database. It must support transactions, i.e. be connected to a replica set.
+    database: Any
+        The motor database to migrate
+    owner: str
+        A unique name of this instance for the migration lock
+    target: str or None
+        The name of the migration to go back to, or None for the initial schema
+    path: Path
+        The directory of the migration modules
+
+    Raises
+    ------
+    MigrationError
+        If the database or the target is at a migration unknown to this version of Kraken, if the target is newer than
+        the database, if a migration fails, or if the migration lock was lost
+    pymongo.errors.AutoReconnect
+        If the connection to the database was lost. The migration, that was running, was not undone.
+    """
+    logger = logging.getLogger(__name__)
+    migrations = load_migrations(path)
+    if target is not None and target not in {migration.name for migration in migrations}:
+        raise MigrationError(f"The migration {target} is unknown to this version of Kraken.")
+    async with MigrationLock(database, owner) as lock:
+        applied = _position(migrations, await current_migration(database))
+        keep = _position(migrations, target)
+        if keep > applied:
+            raise MigrationError(
+                f"The config database is at {migrations[applied - 1].name if applied else 'the initial schema'}, which"
+                f" is older than {target}. Start Kraken to migrate it forward."
+            )
+        for index in range(applied - 1, keep - 1, -1):
+            previous = migrations[index - 1].name if index > 0 else None
+            await _run_step(client, database, lock, migrations[index], backward=True, recorded=previous)
+        logger.info("Worker (MongoDB): The config database is at %s.", target or "the initial schema")
 
 
 def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     """
-    Return the name of the last migration of this version of Kraken, i.e. the schema version it reads and writes. The
-    migrations are ordered by their names, like the migration runner of beanie does.
+    Return the name of the last migration of this version of Kraken, i.e. the schema version it reads and writes.
 
     Parameters
     ----------
@@ -186,34 +413,10 @@ def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     Returns
     -------
     str or None
-        The file name of the last migration, as recorded by beanie, or None if there are no migrations
+        The name of the last migration, or None if there are no migrations
     """
-    names = sorted(module_path.name for module_path in path.glob("[!_]*.py"))
+    names = migration_names(path)
     return names[-1] if names else None
-
-
-async def current_migration(database: Any) -> str | None:
-    """
-    Return the name of the last migration applied to the database.
-
-    Parameters
-    ----------
-    database: Any
-        The motor database
-
-    Returns
-    -------
-    str or None
-        The name of the migration, or None if no migration was applied
-    """
-    log = await database[LOG_COLLECTION].find_one({"is_current": True})
-    return None if log is None else _schema_version(log["name"])
-
-
-def _schema_version(name: str) -> str | None:
-    """Return the schema version of a migration recorded by beanie. None is the initial schema."""
-    # beanie records the start of the chain as "root", when all migrations were rolled back
-    return None if name == "root" else name
 
 
 async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS_PATH) -> None:
@@ -246,7 +449,7 @@ async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS
                 f" uses {expected or 'the initial schema'}. Stopping. Update Kraken on this node."
             )
 
-    # beanie marks the new migration as current by inserting a log entry
+    # Each migration inserts a log entry, that marks the migration as the current one
     pipeline = [{"$match": {"operationType": "insert", "fullDocument.is_current": True}}]
     while "loop not cancelled":
         try:
@@ -255,7 +458,7 @@ async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS
                 # the connection was down, nor one applied while opening the stream.
                 check(await current_migration(database))
                 async for change in change_stream:
-                    check(_schema_version(change["fullDocument"]["name"]))
+                    check(change["fullDocument"]["name"])
         except pymongo.errors.PyMongoError as exc:
             # The workers of the configs log the connection errors
             logger.debug(
