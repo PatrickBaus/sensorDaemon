@@ -49,7 +49,7 @@ class Channel(BaseModel):
     # pylint: disable=too-few-public-methods
     sid: int = Field(ge=0)
     topic: str = Field(min_length=1)
-    unit: str = ""  # Empty, e.g. for a dimensionless PID output
+    unit: str = ""  # Empty, e.g. for a dimensionless value
     description: str = ""
 
 
