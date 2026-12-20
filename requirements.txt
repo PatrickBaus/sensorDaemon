@@ -142,6 +142,7 @@ pydantic==2.14.4 \
     #   kraken (pyproject.toml)
     #   beanie
     #   lazy-model
+    #   pydantic-settings
 pydantic-core==2.50.5 \
     --hash=sha256:004c784d4642bd1112a9fa9a022543aa17793fd32004f7e903ee97df2086bad4 \
     --hash=sha256:00598ae680c6e4a17cda01910e49c0da8ce15610505e6c57cec3f15d83daef88 \
@@ -284,6 +285,10 @@ pydantic-core==2.50.5 \
     --hash=sha256:fa66340c6d3e08a276803812e7665312dfc75dd24eedfa8e09f18a0f8e3e0e8f \
     --hash=sha256:feb8c87dbc4684777ddafbf37c922d9e2748272ba61e362ebf85db73ebda6234
     # via pydantic
+pydantic-settings==2.16.4 \
+    --hash=sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75 \
+    --hash=sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508
+    # via kraken (pyproject.toml)
 pymongo==4.20.3 \
     --hash=sha256:06e5badf8ac70af1ef0d27f1c691ce811b9a4d9c4fd59dfd0c72fad84740afaa \
     --hash=sha256:0990517d660452b6e14262f8c867cb90fe29061079c774af11aa6dd0c52a7a3a \
@@ -365,10 +370,10 @@ pyserial-asyncio-fast==0.16 \
     --hash=sha256:88939d94e341a04c0c8bc3c1ed4e874439cb5a1e21ccfb0fd7315a8e45df1687 \
     --hash=sha256:fd52643380406739d777014b0aea0873d756b542eb62f7556567239cec007115
     # via labnode-async
-python-decouple==3.8 \
-    --hash=sha256:ba6e2657d4f376ecc46f77a3a615e058d93ba5e465c01bbe57289bfb7cce680f \
-    --hash=sha256:d0d45340815b25f4de59c974b855bb38d03151d81b037d9e3f463b0c9f8cbd66
-    # via kraken (pyproject.toml)
+python-dotenv==1.2.4 \
+    --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
+    --hash=sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0
+    # via pydantic-settings
 simplejson==4.3.0 \
     --hash=sha256:00f181dab72b9b9310b11ae988a98242dc1c4cb0eea69b2fe10d41b7601caf65 \
     --hash=sha256:06306ed92b3860802ad9dd7fe88f122a7360b01e3936b8a355d6d689bb2bb774 \
@@ -520,8 +525,11 @@ typing-extensions==4.16.0 \
     #   beanie
     #   pydantic
     #   pydantic-core
+    #   pydantic-settings
     #   typing-inspection
 typing-inspection==0.4.5 \
     --hash=sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7 \
     --hash=sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39
-    # via pydantic
+    # via
+    #   pydantic
+    #   pydantic-settings

@@ -64,6 +64,12 @@ The configuration database needs a login: either in `CONFIG_DATABASE_HOST` as ab
 `CONFIG_DATABASE_PASSWORD_FILE`). Kraken does not start without a login or with an invalid `CONFIG_DATABASE_HOST`. If both
 are given, the login in `CONFIG_DATABASE_HOST` is used.
 
+Every setting is read from its environment variable, or from a `.env` file in the working directory, if the variable is
+not set. Any setting can also be read from a Docker secret file, whose path is given in the variable with the suffix
+`_FILE`, e.g. `MQTT_CLIENT_PASSWORD_FILE=/run/secrets/mqtt_password`. The file is preferred over the variable. A file,
+that cannot be read, is ignored with a warning. An empty value means "not set". Kraken checks all settings, when it
+starts, and reports all missing or invalid ones at once, without their values.
+
 ## Node status
 Each node with a `NODE_ID` publishes its status to two retained MQTT topics. Clients, like a web interface, can use them
 to show a human-readable name instead of the node id and to see, which nodes are online.

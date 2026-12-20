@@ -31,13 +31,10 @@ import sys
 # noinspection PyPackageRequirements
 import uuid
 from typing import Any, Iterable, Mapping
-from uuid import UUID
-
-from decouple import UndefinedValueError, config
 
 from _version import __version__
-from database.parameters import DatabaseParams, database_parameters
 from datagram_statistics import DatagramStatistics
+from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler, not_published_below_info
@@ -51,49 +48,10 @@ from node_status import (
     running_in_container,
 )
 from sensor_registry import sensor_registry
+from settings_sources import SettingsError, load_settings
 
 # The logger of the MQTT client (aiomqtt and paho)
 MQTT_LOGGER = "mqtt"
-
-
-def load_secret(name: str, *args, **kwargs) -> str:
-    """
-    Loads a sensitive parameter either from the environment variable or Docker secret file. See
-    https://docs.docker.com/engine/swarm/secrets/ for details. The name of the env variable holding the file
-    path is the name with '_FILE' appended. Using the name 'MY_SECRET', the secret is either read from 'MY_SECRET' or
-    the secret path is read from 'MY_SECRET_FILE'. In the latter case the secret is then read from the file given by
-    'MY_SECRET_FILE'. The secret file is preferred over the env variable.
-
-    Parameters
-    ----------
-    name: str
-        The name of the env variable containing the secret or the file path.
-    Returns
-    -------
-    str:
-        The secret read either from the environment or secrets file.
-    """
-    # Remove the default return value for testing against the secrets file, we will put it back later.
-    if "default" in kwargs:
-        has_default = True
-        default_value = kwargs.pop("default")
-    else:
-        has_default = False
-        default_value = None
-    try:
-        with open(
-            config(f"{name}_FILE", *args, **kwargs), newline=None, mode="r", encoding="utf-8"
-        ) as secret_file:  # pylint: disable=unspecified-encoding
-            return secret_file.read().rstrip("\n")
-    except UndefinedValueError:
-        pass
-
-    if has_default:
-        kwargs["default"] = default_value
-    try:
-        return config(name, *args, **kwargs)
-    except UndefinedValueError:
-        raise UndefinedValueError(f"{name} not found. Declare it as env var or define a default value.") from None
 
 
 class Kraken:
@@ -111,58 +69,8 @@ class Kraken:
         self.__shutdown_event = asyncio.Event()
 
     @staticmethod
-    def load_node_id() -> UUID | None:
-        """
-        Load the id of the node from the environment.
-
-        Returns
-        -------
-        UUID or None
-            The id, None if it is not set.
-
-        Raises
-        ------
-        ValueError
-            If NODE_ID is not a UUID.
-        """
-        try:
-            return config("NODE_ID", cast=UUID)
-        except UndefinedValueError:
-            return None
-        except ValueError:
-            raise ValueError(f"NODE_ID is not a valid UUID: {config('NODE_ID')!r}.") from None
-
-    @staticmethod
-    def load_database_parameters() -> DatabaseParams:
-        """
-        Load the parameters of the configuration database from the environment. The database needs a login, either in
-        CONFIG_DATABASE_HOST or in CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD (or their secret files).
-
-        Raises
-        ------
-        UndefinedValueError
-            If CONFIG_DATABASE_HOST is missing
-        ValueError
-            If CONFIG_DATABASE_HOST is not a valid connection string, or if there is no login
-        """
-        return database_parameters(
-            config("CONFIG_DATABASE_HOST"),
-            username=load_secret("CONFIG_DATABASE_USER", default=None),
-            password=load_secret("CONFIG_DATABASE_PASSWORD", default=None),
-        )
-
-    @staticmethod
-    def load_mqtt_parameters() -> MQTTParams:
-        """Loads MQTT broker parameters from env variables"""
-        return MQTTParams(
-            hosts=config("MQTT_HOST"),
-            username=load_secret("MQTT_CLIENT_USER", default=None),
-            password=load_secret("MQTT_CLIENT_PASSWORD", default=None),
-        )
-
-    @staticmethod
     def load_node_status(
-        node_id: UUID | None,
+        settings: NodeSettings,
         publishers: Iterable[Publisher] = (),
         message_handlers: Iterable[MessageHandler] = (),
         details: Mapping[str, DetailProvider] | None = None,
@@ -173,8 +81,8 @@ class Kraken:
 
         Parameters
         ----------
-        node_id: UUID or None
-            The id of this node
+        settings: NodeSettings
+            The settings of this node
         publishers: Iterable of Publisher
             Publishers that run while the node is connected, e.g. to publish the logs of the node
         message_handlers: Iterable of MessageHandler
@@ -190,11 +98,11 @@ class Kraken:
         NodeStatus or None
             The status of this node. None if the node has no id, because the status is published per node id.
         """
-        if node_id is None:
+        if settings.id is None:
             return None
-        configured_hostname = config("NODE_HOSTNAME", default=None, cast=lambda value: value or None)
+        configured_hostname = settings.hostname
         hostname = configured_hostname or socket.gethostname()
-        address = config("NODE_ADDRESS", default=None, cast=lambda value: value or None)
+        address = settings.address
         in_container = running_in_container()
         if in_container and address is None and configured_hostname is None:
             logging.getLogger(__name__).warning(
@@ -202,8 +110,8 @@ class Kraken:
                 "Set 'NODE_HOSTNAME' or 'NODE_ADDRESS' to publish it."
             )
         info = NodeInfo(
-            node_id=node_id,
-            label=config("NODE_LABEL", default=None, cast=lambda value: value or None) or hostname,
+            node_id=settings.id,
+            label=settings.label or hostname,
             hostname=hostname,
             address=address,
             version=__version__,
@@ -215,20 +123,20 @@ class Kraken:
             publishers=publishers,
             message_handlers=message_handlers,
             details={"statistics/load": LoadMonitor(), "statistics/sensors": sensor_registry.status, **(details or {})},
-            interval=config("NODE_STATUS_INTERVAL", default=10, cast=float),
+            interval=settings.status_interval,
             announce_handlers=announce_handlers,
         )
 
     def _create_node_status(
-        self, node_id: UUID | None, statistics: DatagramStatistics
+        self, settings: NodeSettings, statistics: DatagramStatistics
     ) -> tuple[NodeStatus | None, NodeLogHandler | None]:
         """
         Create the status of this node and the log handler, that publishes its last warnings and errors along with it.
 
         Parameters
         ----------
-        node_id: UUID or None
-            The id of this node
+        settings: NodeSettings
+            The settings of this node
         statistics: DatagramStatistics
             The statistics of the datagrams sent by this node
 
@@ -237,12 +145,12 @@ class Kraken:
         tuple of NodeStatus and NodeLogHandler
             The status and the log handler. Both are None if the node has no id.
         """
-        if node_id is None:
+        if settings.id is None:
             self.__logger.warning("The status of this node is not published, because it has no node id.")
             return None, None
-        log_handler = NodeLogHandler(node_id)
+        log_handler = NodeLogHandler(settings.id)
         node_status = self.load_node_status(
-            node_id,
+            settings,
             publishers=(log_handler.publish,),
             message_handlers=(log_handler.handle_message,),
             details={"statistics/datagrams": statistics.status},
@@ -329,13 +237,16 @@ class Kraken:
             asyncio.get_running_loop().add_signal_handler(sig, lambda: asyncio.create_task(self.__shutdown()))
 
         try:
-            database_params = self.load_database_parameters()
-            mqtt_params = self.load_mqtt_parameters()
-            node_id = self.load_node_id()
-        except (UndefinedValueError, ValueError) as exc:
-            # A missing or invalid setting: there is nothing to retry
-            self.__logger.critical("Cannot start Kraken: %s", exc, extra=NOT_PUBLISHED)
+            database_settings, mqtt_settings, node_settings = load_settings(
+                DatabaseSettings, MqttSettings, NodeSettings
+            )
+        except SettingsError as exc:
+            # Missing or invalid settings, all of them at once: there is nothing to retry
+            self.__logger.critical("Cannot start Kraken. %s", exc, extra=NOT_PUBLISHED)
             return 1
+        database_params = database_settings.parameters()
+        mqtt_params = mqtt_settings.parameters()
+        node_id = node_settings.id
 
         if node_id is None:
             self.__logger.warning(
@@ -345,7 +256,7 @@ class Kraken:
             self.__logger.warning("This is the node with id: %s.", node_id, extra=NOT_PUBLISHED)
 
         statistics = DatagramStatistics()
-        node_status, log_handler = self._create_node_status(node_id, statistics)
+        node_status, log_handler = self._create_node_status(node_settings, statistics)
         mqtt_manager = MqttManager(
             node_id=node_id, broker_params=mqtt_params, node_status=node_status, statistics=statistics
         )
@@ -458,35 +369,13 @@ async def main() -> int:
         return 0
 
 
-def parse_log_level(log_level: int | str) -> int:
-    """
-    Parse an int or string, then return its standard log level definition.
-    Parameters
-    ----------
-    log_level: int or str
-        The log level. Either a string or a number.
-    Returns
-    -------
-    int
-        The log level as defined by the standard library. Returns logging.INFO as default
-    """
-    try:
-        level = int(log_level)
-    except ValueError:
-        # parse the string
-        level = logging.getLevelName(str(log_level).upper())
-    if isinstance(level, int):
-        return level
-    return logging.INFO  # default log level
-
-
 if __name__ == "__main__":
     # Report all mistakes managing asynchronous resources.
     # import warnings
     # warnings.simplefilter('always', ResourceWarning)
     logging.basicConfig(
         format="%(asctime)s.%(msecs)03d %(levelname)-8s %(message)s",
-        level=config("APPLICATION_LOG_LEVEL", default=logging.INFO, cast=parse_log_level),
+        level=LogSettings().application_log_level,
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
