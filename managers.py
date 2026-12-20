@@ -921,9 +921,9 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
 class DatabaseManager:
     """This manager reads the configuration data from the database and publishes it on the event_bus network."""
 
-    def __init__(self, **kwargs: Unpack[DatabaseParams]) -> None:
+    def __init__(self, *, database: str, **kwargs: Unpack[DatabaseParams]) -> None:
         self.__logger = logging.getLogger(__name__)
-        self.__database_driver = MongoDb(**kwargs)
+        self.__database_driver = MongoDb(database=database, **kwargs)
 
     async def cancel_tasks(self, tasks: set[asyncio.Task]) -> None:
         """

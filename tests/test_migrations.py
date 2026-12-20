@@ -392,7 +392,7 @@ async def test_the_database_is_migrated_before_it_is_used(monkeypatch):
     monkeypatch.setattr(databases, "migrate", migrate_mock)
     monkeypatch.setattr(databases, "init_beanie", AsyncMock(side_effect=lambda *args, **kwargs: calls.append("init")))
 
-    async with databases.MongoDb(host="mongodb://db.example"):
+    async with databases.MongoDb(database="sensor_config", host="mongodb://db.example"):
         pass
 
     assert calls == ["migrate", "init"]
@@ -400,6 +400,24 @@ async def test_the_database_is_migrated_before_it_is_used(monkeypatch):
     assert migrated_client is client
     assert migrated_database.name == "sensor_config"
     assert kwargs["owner"]
+
+
+@pytest.mark.asyncio
+async def test_the_name_of_the_database_is_configurable(monkeypatch):
+    """The daemon migrates, initialises and watches the database of CONFIG_DATABASE_NAME."""
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+    migrate_mock = AsyncMock()
+    monkeypatch.setattr(databases, "migrate", migrate_mock)
+    monkeypatch.setattr(databases, "init_beanie", AsyncMock())
+    watch = AsyncMock()
+    monkeypatch.setattr(databases, "watch_schema", watch)
+
+    async with databases.MongoDb(database="lab_config", host="mongodb://db.example") as database:
+        await database.watch_schema(timeout=5)
+
+    assert migrate_mock.call_args.args[1].name == "lab_config"
+    assert watch.call_args.args[0].name == "lab_config"
 
 
 @pytest.mark.asyncio
@@ -412,7 +430,7 @@ async def test_the_configs_are_not_served_if_the_migration_fails(monkeypatch):
     monkeypatch.setattr(databases, "init_beanie", init)
 
     with pytest.raises(MigrationError):
-        async with databases.MongoDb(host="mongodb://db.example"):
+        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example"):
             pass
 
     init.assert_not_called()
@@ -582,7 +600,7 @@ async def test_the_daemon_watches_the_schema_of_its_database(monkeypatch):
     watch = AsyncMock()
     monkeypatch.setattr(databases, "watch_schema", watch)
 
-    async with databases.MongoDb(host="mongodb://db.example") as database:
+    async with databases.MongoDb(database="sensor_config", host="mongodb://db.example") as database:
         await database.watch_schema(timeout=5)
 
     (watched_database,), kwargs = watch.call_args
@@ -629,7 +647,7 @@ async def test_database_manager_stops_if_the_schema_changes(monkeypatch):
 
     monkeypatch.setattr(managers, "MongoDb", lambda **kwargs: MigratedDatabase())
     monkeypatch.setattr(managers, "DATABASE_CONTEXTS", {Context})
-    manager = managers.DatabaseManager(host="mongodb://localhost")
+    manager = managers.DatabaseManager(database="sensor_config", host="mongodb://localhost")
 
     with pytest.raises(SchemaChangedError):
         await asyncio.wait_for(manager.run(), timeout=5)

@@ -34,7 +34,7 @@ dependencies = [
     "labnode-async~=1.3.0",
     "prologix-gpib-async~=1.8.1",
     "pydantic~=2.14.4",
-    "python-decouple~=3.8",
+    "pydantic-settings~=2.16.4",
     "simplejson~=4.3.0",
     "tinkerforge-async~=3.3.0",
 ]
@@ -63,11 +63,8 @@ check_untyped_defs = true
 mypy_path = "models"
 
 # CI runs mypy without --ignore-missing-imports, so that a dependency without type hints is not silently treated as Any.
-# The exceptions are listed here.
-[[tool.mypy.overrides]]
-# python-decouple has no type hints and there are no stubs for it
-module = ["decouple"]
-ignore_missing_imports = true
+# Add a [[tool.mypy.overrides]] entry with ignore_missing_imports for a dependency, that has neither type hints nor
+# stubs.
 
 [tool.isort]
 line_length = 120

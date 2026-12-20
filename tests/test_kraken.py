@@ -3,18 +3,21 @@
 import asyncio
 import logging
 import os
+import re
 import signal
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
-from decouple import UndefinedValueError
 
 import kraken_ethernet
 from datagram_statistics import DatagramStatistics
-from kraken_ethernet import Kraken, load_secret, parse_log_level
+from kraken_ethernet import Kraken
+from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings, parse_log_level
 from node_logs import NodeLogHandler, not_published_below_info
+from settings_sources import SettingsError, env_name, load_settings, read_settings
 
 
 @pytest.fixture(name="environment")
@@ -26,36 +29,16 @@ def environment_fixture(monkeypatch):
         "MQTT_CLIENT_PASSWORD",
         "CONFIG_DATABASE_USER",
         "CONFIG_DATABASE_PASSWORD",
+        "CONFIG_DATABASE_NAME",
+        "LOG_LEVEL",
     ):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(f"{name}_FILE", raising=False)
     monkeypatch.setenv("MQTT_HOST", "broker.example")
     monkeypatch.setenv("CONFIG_DATABASE_HOST", "mongodb://kraken:secret@db.example")
+    monkeypatch.setenv("CONFIG_DATABASE_NAME", "sensor_config")
     monkeypatch.setattr(kraken_ethernet, "running_in_container", lambda: False)
     return monkeypatch
-
-
-def test_a_secret_is_read_from_the_environment(environment):
-    """Without a secret file, the secret is read from the environment variable."""
-    environment.setenv("MY_SECRET", "from the environment")
-    assert load_secret("MY_SECRET") == "from the environment"
-
-
-def test_a_secret_file_is_preferred(environment, tmp_path):
-    """A Docker secret file (MY_SECRET_FILE) is preferred over the environment variable."""
-    secret_file = tmp_path / "secret"
-    secret_file.write_text("from the file\n", encoding="utf-8")
-    environment.setenv("MY_SECRET", "from the environment")
-    environment.setenv("MY_SECRET_FILE", str(secret_file))
-    assert load_secret("MY_SECRET") == "from the file"
-
-
-def test_a_missing_secret(environment):
-    """A missing secret is replaced by the default. Without a default, it is an error."""
-    environment.delenv("MY_SECRET", raising=False)
-    assert load_secret("MY_SECRET", default=None) is None
-    with pytest.raises(UndefinedValueError, match="MY_SECRET not found"):
-        load_secret("MY_SECRET")
 
 
 def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
@@ -63,7 +46,7 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
     The login of the database is either in its URI, or given as environment variables or secret files. The login of
     the broker is optional.
     """
-    assert Kraken.load_database_parameters() == {"host": "mongodb://kraken:secret@db.example"}
+    assert read_settings(DatabaseSettings).parameters() == {"host": "mongodb://kraken:secret@db.example"}
 
     password_file = tmp_path / "password"
     password_file.write_text("secret", encoding="utf-8")
@@ -71,12 +54,12 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
     environment.setenv("CONFIG_DATABASE_USER", "kraken")
     environment.setenv("CONFIG_DATABASE_PASSWORD_FILE", str(password_file))
     environment.setenv("MQTT_CLIENT_USER", "kraken")
-    assert Kraken.load_database_parameters() == {
+    assert read_settings(DatabaseSettings).parameters() == {
         "host": "mongodb://db.example",
         "username": "kraken",
         "password": "secret",
     }
-    mqtt = Kraken.load_mqtt_parameters()
+    mqtt = read_settings(MqttSettings).parameters()
     assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883)], "kraken", None)
 
 
@@ -93,6 +76,123 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
 def test_parse_log_level(value, level):
     """The log level is given as a number or a name. Unknown names select INFO."""
     assert parse_log_level(value) == level
+
+
+@pytest.mark.parametrize("value,level", [(None, logging.INFO), ("debug", logging.DEBUG), ("30", logging.WARNING)])
+def test_the_log_level_is_read_from_the_environment(environment, value, level):
+    """LOG_LEVEL is a name or a number of a level. Without it, the level is INFO."""
+    if value is not None:
+        environment.setenv("LOG_LEVEL", value)
+
+    settings = read_settings(LogSettings)
+
+    assert settings.log_level == level
+
+
+def test_the_log_is_configured(environment):
+    """The log gets the level of the settings."""
+    environment.setenv("LOG_LEVEL", "warning")
+    basic_config = Mock()
+    environment.setattr(kraken_ethernet.logging, "basicConfig", basic_config)
+
+    kraken_ethernet.configure_logging()
+
+    assert basic_config.call_args.kwargs["level"] == logging.WARNING
+
+
+SAMPLE_DOTENV = Path(__file__).parent.parent / ".env.example"
+
+
+def setting_fields() -> dict[str, tuple[Any, str]]:
+    """Return the settings of the daemon by the names of their variables, as their class and field."""
+    return {
+        env_name(settings_cls, field): (settings_cls, field)
+        for settings_cls in (DatabaseSettings, MqttSettings, NodeSettings, LogSettings)
+        # pylint cannot infer the fields of a pydantic model
+        for field in settings_cls.model_fields  # pylint: disable=not-an-iterable
+    }
+
+
+@pytest.mark.skipif(not SAMPLE_DOTENV.exists(), reason=".env.example is not part of the Docker image")
+def test_the_example_lists_all_settings():
+    """.env.example lists every setting of the daemon, and only those."""
+    example = SAMPLE_DOTENV.read_text(encoding="utf-8")
+    listed = {match.group(1) for match in re.finditer(r"^#?([A-Z][A-Z0-9_]*)=", example, re.MULTILINE)}
+    assert listed == set(setting_fields())
+
+
+# The variables of .env.example, that are required: it shows an example, not a default. The values let the settings of
+# their group be read, when another variable of the group is checked.
+REQUIRED_EXAMPLES = {"CONFIG_DATABASE_HOST": "mongodb://kraken:example@db.example", "MQTT_HOST": "broker.example"}
+# The variables of .env.example, whose value is not the default of their field, with the reason
+COMPUTED_DEFAULTS: dict[str, str] = {}
+
+
+@pytest.mark.skipif(not SAMPLE_DOTENV.exists(), reason=".env.example is not part of the Docker image")
+def test_the_example_shows_the_defaults(environment, tmp_path):
+    """
+    The values, that .env.example shows, are the defaults: read through the settings, they give the default values. A
+    required variable has no default.
+    """
+    environment.chdir(tmp_path)  # No .env file
+    shown = dict(re.findall(r"^#([A-Z][A-Z0-9_]*)=(.*)$", SAMPLE_DOTENV.read_text(encoding="utf-8"), re.MULTILINE))
+    fields = setting_fields()
+    for name, value in shown.items():
+        settings_cls, field = fields[name]
+        if name in REQUIRED_EXAMPLES:
+            assert settings_cls.model_fields[field].is_required(), f"{name} has a default"
+            continue
+        if name in COMPUTED_DEFAULTS:
+            continue
+        for required, example in REQUIRED_EXAMPLES.items():
+            environment.setenv(required, example)
+        environment.setenv(name, value)
+        default = settings_cls.model_fields[field].get_default(call_default_factory=True)
+        assert str(getattr(read_settings(settings_cls), field)) == str(default), f"{name}={value}"
+        environment.delenv(name)
+    assert set(REQUIRED_EXAMPLES) | set(COMPUTED_DEFAULTS) <= set(shown)
+
+
+def test_the_name_of_the_config_database(environment):
+    """CONFIG_DATABASE_NAME selects the database, sensor_config by default. It must suit MongoDB."""
+    environment.setenv("CONFIG_DATABASE_NAME", "lab_config")
+    assert read_settings(DatabaseSettings).name == "lab_config"
+    environment.delenv("CONFIG_DATABASE_NAME")
+    assert read_settings(DatabaseSettings).name == "sensor_config"
+
+    environment.setenv("CONFIG_DATABASE_NAME", "lab.config")
+    with pytest.raises(SettingsError, match="CONFIG_DATABASE_NAME: Not a valid name of a MongoDB database"):
+        load_settings(DatabaseSettings)
+
+
+@pytest.mark.parametrize(
+    "name,value,message",
+    [
+        ("MQTT_HOST", "broker.example:port", "MQTT_HOST: 'broker.example:port' is not a valid hostname"),
+        ("NODE_STATUS_INTERVAL", "0", "NODE_STATUS_INTERVAL: Input should be greater than 0"),
+        ("NODE_ID", "node-1", "NODE_ID: Input should be a valid UUID"),
+    ],
+)
+def test_invalid_settings_of_the_daemon(environment, name, value, message):
+    """The hosts of the broker, the interval of the status and the id of the node are checked."""
+    environment.setenv(name, value)
+
+    with pytest.raises(SettingsError, match=message):
+        load_settings(MqttSettings, NodeSettings)
+
+
+def test_the_passwords_of_the_daemon_are_never_shown(environment):
+    """The passwords are only passed to the clients, they are not shown in the settings."""
+    environment.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")
+    environment.setenv("CONFIG_DATABASE_USER", "kraken")
+    environment.setenv("CONFIG_DATABASE_PASSWORD", "hidden-pw")
+    environment.setenv("MQTT_CLIENT_PASSWORD", "hidden-pw")
+
+    database, mqtt = load_settings(DatabaseSettings, MqttSettings)
+
+    assert "hidden-pw" not in repr(database) + repr(mqtt)
+    assert database.parameters()["password"] == "hidden-pw"
+    assert mqtt.parameters().password == "hidden-pw"
 
 
 class FakeManager:  # pylint: disable=too-few-public-methods
@@ -190,9 +290,7 @@ async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, c
         assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
 
     errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
-    assert [record.getMessage() for record in errors] == [
-        f"Cannot start Kraken: {name} not found. Declare it as envvar or define a default value."
-    ]
+    assert [record.getMessage() for record in errors] == [f"Cannot start Kraken. Invalid settings:\n  {name}: not set"]
     assert errors[0].exc_info is None
 
 
@@ -207,8 +305,9 @@ async def test_kraken_exits_with_an_error_without_a_login_of_the_database(enviro
 
     errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
     assert [record.getMessage() for record in errors] == [
-        "Cannot start Kraken: The config database needs a login. Set CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD"
-        " (or their _FILE secrets), or put the login into CONFIG_DATABASE_HOST (mongodb://user:password@host)."
+        "Cannot start Kraken. Invalid settings:\n  CONFIG_DATABASE_*: The config database needs a login. Set"
+        " CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD (or their _FILE secrets), or put the login into"
+        " CONFIG_DATABASE_HOST (mongodb://user:password@host)."
     ]
     assert errors[0].exc_info is None
 
@@ -222,7 +321,29 @@ async def test_kraken_exits_with_an_error_if_the_node_id_is_invalid(environment,
     with caplog.at_level("CRITICAL"):
         assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
 
-    assert "Cannot start Kraken: NODE_ID is not a valid UUID: 'node-1'." in caplog.text
+    assert "Cannot start Kraken. Invalid settings:\n  NODE_ID: Input should be a valid UUID" in caplog.text
+    assert "node-1" not in caplog.text  # The values are not logged, as they could be secrets
+
+
+@pytest.mark.asyncio
+async def test_all_invalid_settings_are_reported_at_once(environment, caplog):
+    """All missing and invalid settings are logged together, so that they can be fixed at once."""
+    environment.delenv("MQTT_HOST")
+    environment.setenv("CONFIG_DATABASE_HOST", "db.example")
+    environment.setenv("NODE_STATUS_INTERVAL", "often")
+    fake_managers(environment, None)
+
+    with caplog.at_level("CRITICAL"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    (error,) = [record for record in caplog.records if record.levelno == logging.CRITICAL]
+    assert error.getMessage().splitlines() == [
+        "Cannot start Kraken. Invalid settings:",
+        "  CONFIG_DATABASE_*: CONFIG_DATABASE_HOST is not a MongoDB connection string. It must start with mongodb://.",
+        "  MQTT_HOST: not set",
+        "  NODE_STATUS_INTERVAL: Input should be a valid number, unable to parse string as a number",
+    ]
+    assert error.exc_info is None
 
 
 @pytest.mark.asyncio
@@ -256,7 +377,7 @@ async def test_main_returns_the_exit_code(monkeypatch):
 
 def test_the_status_of_a_node_without_an_id():
     """Without a node id, there is no status to publish, because the status topic contains the node id."""
-    assert Kraken.load_node_status(None) is None
+    assert Kraken.load_node_status(NodeSettings(id=None)) is None
 
 
 def test_the_status_of_a_node_defaults_to_its_hostname(environment):
@@ -266,7 +387,7 @@ def test_the_status_of_a_node_defaults_to_its_hostname(environment):
     environment.setattr(kraken_ethernet.socket, "gethostname", lambda: "lab1-pi")
     node_id = UUID("12345678-1234-5678-1234-567812345678")
 
-    status = Kraken.load_node_status(node_id)
+    status = Kraken.load_node_status(NodeSettings(id=node_id))
 
     assert status is not None
     assert status.info.model_dump() == {
@@ -287,7 +408,7 @@ def test_the_address_is_not_detected_in_a_container(environment, caplog):
     node_id = UUID("12345678-1234-5678-1234-567812345678")
 
     with caplog.at_level("WARNING"):
-        status = Kraken.load_node_status(node_id)
+        status = Kraken.load_node_status(NodeSettings(id=node_id))
     assert status is not None
     info = status.info
     assert (info.address, info.resolve_hostname, info.in_container) == (None, False, True)
@@ -297,7 +418,7 @@ def test_the_address_is_not_detected_in_a_container(environment, caplog):
         caplog.clear()
         environment.setenv(name, value)
         with caplog.at_level("WARNING"):
-            Kraken.load_node_status(node_id)
+            Kraken.load_node_status(NodeSettings(id=node_id))
         assert "NODE_ADDRESS" not in caplog.text
 
 
@@ -307,13 +428,13 @@ def test_the_status_of_a_node_is_configured_by_the_environment(environment):
     environment.setenv("NODE_HOSTNAME", "lab1-pi")
     environment.setenv("NODE_ADDRESS", "")  # empty means detect it
 
-    status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
+    status = Kraken.load_node_status(NodeSettings(id=UUID("12345678-1234-5678-1234-567812345678")))
 
     assert status is not None
     assert (status.info.label, status.info.hostname, status.info.address) == ("Lab 1", "lab1-pi", None)
     assert status.info.resolve_hostname  # the address of a configured hostname is published
     environment.setenv("NODE_ADDRESS", "10.0.0.5")
-    status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"))
+    status = Kraken.load_node_status(NodeSettings(id=UUID("12345678-1234-5678-1234-567812345678")))
     assert status is not None and status.info.address == "10.0.0.5"
 
 
@@ -347,7 +468,9 @@ def test_the_details_of_a_node(environment):
     async def provider():
         return {}
 
-    status = Kraken.load_node_status(UUID("12345678-1234-5678-1234-567812345678"), details={"extra": provider})
+    status = Kraken.load_node_status(
+        NodeSettings(id=UUID("12345678-1234-5678-1234-567812345678")), details={"extra": provider}
+    )
 
     assert status is not None
     details = status._NodeStatus__details  # type: ignore[attr-defined]  # pylint: disable=protected-access
@@ -360,7 +483,7 @@ def test_the_statistics_of_the_datagrams_are_published():
     """The statistics of the datagrams are published to their own topic along with the other details."""
     statistics = DatagramStatistics()
     status, log_handler = Kraken()._create_node_status(  # pylint: disable=protected-access
-        UUID("12345678-1234-5678-1234-567812345678"), statistics
+        NodeSettings(id=UUID("12345678-1234-5678-1234-567812345678")), statistics
     )
 
     assert status is not None and log_handler is not None
