@@ -133,16 +133,14 @@ def test_the_example_lists_all_settings():
 
 
 def test_the_name_of_the_config_database(environment):
-    """CONFIG_DATABASE_NAME selects the database. It has no default, and MongoDB must allow the name."""
+    """CONFIG_DATABASE_NAME selects the database, sensor_config by default as in Kraken-WebUI. It must suit MongoDB."""
     environment.setenv("CONFIG_DATABASE_NAME", "lab_config")
     assert read_settings(DatabaseSettings).name == "lab_config"
+    environment.delenv("CONFIG_DATABASE_NAME")
+    assert read_settings(DatabaseSettings).name == "sensor_config"
 
     environment.setenv("CONFIG_DATABASE_NAME", "lab.config")
     with pytest.raises(SettingsError, match="CONFIG_DATABASE_NAME: Not a valid name of a MongoDB database"):
-        load_settings(DatabaseSettings)
-
-    environment.delenv("CONFIG_DATABASE_NAME")
-    with pytest.raises(SettingsError, match="CONFIG_DATABASE_NAME: not set"):
         load_settings(DatabaseSettings)
 
 
@@ -261,7 +259,7 @@ async def test_kraken_exits_with_an_error_if_a_worker_stops(environment, caplog,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["CONFIG_DATABASE_HOST", "CONFIG_DATABASE_NAME", "MQTT_HOST"])
+@pytest.mark.parametrize("name", ["CONFIG_DATABASE_HOST", "MQTT_HOST"])
 async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, caplog, name):
     """A missing setting is logged without a traceback and Kraken exits with 1, it cannot be retried."""
     environment.delenv(name)

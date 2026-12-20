@@ -12,7 +12,7 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
-from database.parameters import DatabaseParams, check_database_name, database_parameters
+from database.parameters import DEFAULT_DATABASE, DatabaseParams, check_database_name, database_parameters
 from managers import MQTTParams
 from settings_sources import EnvSettings, is_set
 
@@ -25,7 +25,8 @@ def _secret(value: SecretStr | None) -> str | None:
 class DatabaseSettings(EnvSettings):
     """
     The configuration database: CONFIG_DATABASE_HOST, the login either in it or in CONFIG_DATABASE_USER and
-    CONFIG_DATABASE_PASSWORD, and the name of the database CONFIG_DATABASE_NAME, which has no default.
+    CONFIG_DATABASE_PASSWORD, and the name of the database CONFIG_DATABASE_NAME, sensor_config by default like in
+    Kraken-WebUI.
     """
 
     model_config = SettingsConfigDict(env_prefix="CONFIG_DATABASE_", title="CONFIG_DATABASE_*")
@@ -33,7 +34,7 @@ class DatabaseSettings(EnvSettings):
     host: str
     user: str | None = None
     password: SecretStr | None = None
-    name: str
+    name: str = DEFAULT_DATABASE
 
     @field_validator("name")
     @classmethod
