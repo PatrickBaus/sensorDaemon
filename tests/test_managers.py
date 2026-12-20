@@ -204,14 +204,16 @@ class TestMqttManager:
             (-3, "Temporary failure in name resolution"),
             (-5, "Unknown host name"),
             ("timed out", "timed out"),
+            ("Operation timed out", "did not confirm a message in time"),
         ],
     )
     def test_log_mqtt_error_code_logs_known_error(self, mqtt_manager, caplog, error_code, fragment):
-        """Log each known MQTT error code as an error."""
+        """Log each known MQTT error code as an error, without a traceback."""
         with caplog.at_level("ERROR"):
             mqtt_manager._log_mqtt_error_code("worker", ("broker", 1883), error_code, None)
 
         assert fragment in caplog.text
+        assert all(record.exc_info is None for record in caplog.records)
 
     def test_log_mqtt_error_code_suppresses_repeated_error(self, mqtt_manager, caplog):
         """Do not log the same error code twice in succession."""
@@ -581,6 +583,8 @@ class TestMqttConsumerReconnects:
         """Every kind of connection error is logged, then the worker reconnects. The pending event is published."""
         lost_connection = FakeMqttClient()
         lost_connection.publish.side_effect = aiomqtt.MqttError("Disconnected during message iteration")
+        not_confirmed = FakeMqttClient()  # The broker does not confirm the message in time
+        not_confirmed.publish.side_effect = aiomqtt.MqttError("Operation timed out")
         working_connection = FakeMqttClient()
         attempts = iter(
             [
@@ -591,6 +595,7 @@ class TestMqttConsumerReconnects:
                 aiomqtt.MqttError("timed out"),
                 RuntimeError("bug"),
                 lost_connection,  # fails while publishing, so the event must be published again
+                not_confirmed,  # likewise
                 working_connection,
             ]
         )
@@ -620,10 +625,15 @@ class TestMqttConsumerReconnects:
             "Connection refused",
             "Failure in name resolution",
             "timed out",
+            "did not confirm a message in time",
             "Error while publishing data to MQTT broker",
             "due to rate limiting",
         ):
             assert message in caplog.text
+        # Only the unexpected error is logged with a traceback
+        assert [record.getMessage() for record in caplog.records if record.exc_info] == [
+            "Worker (worker): Error while publishing data to MQTT broker (broker.example:1883). Reconnecting."
+        ]
 
     @pytest.mark.asyncio
     async def test_consumer_without_brokers_ends(self):

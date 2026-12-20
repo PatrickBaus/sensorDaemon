@@ -207,6 +207,24 @@ def mqtt_client_id(node_id: UUID | None) -> str:
     return str(node_id) if node_id is not None else f"no-node-id-{uuid4()}"
 
 
+# The messages of the known errors of the connection to an MQTT broker, by their reason code, errno or message, see
+# MqttManager._mqtt_error_code(). They are formatted with the hostname and the port of the broker.
+MQTT_ERROR_MESSAGES: dict[str | int, str] = {
+    4: "The client is currently not connected to the MQTT broker (%s:%i). Retrying.",
+    7: "The connection to MQTT broker (%s:%i) was lost. Retrying.",
+    111: "Connection refused by MQTT broker (%s:%i). Retrying.",
+    113: "MQTT broker (%s:%i) is unreachable. Retrying.",
+    128: "MQTT broker (%s:%i) raised an unspecified error (128). Retrying.",
+    134: "Invalid username or password for MQTT broker (%s:%i). Retrying.",
+    -2: "Failure in name resolution of MQTT broker (%s:%i). Retrying.",
+    -3: "Temporary failure in name resolution of MQTT broker (%s:%i). Retrying.",
+    -5: "Unknown host name of MQTT broker (%s:%i). Retrying.",
+    "timed out": "The connection to MQTT broker (%s:%i) timed out. Retrying.",
+    # aiomqtt did not get the confirmation of a message in time. The message is published again after reconnecting.
+    "Operation timed out": "MQTT broker (%s:%i) did not confirm a message in time. Reconnecting.",
+}
+
+
 class MqttManager:
     """This manager will take the sensor data from the event_bus backend and publish them onto the MQTT network"""
 
@@ -319,52 +337,11 @@ class MqttManager:
         """
         if error_code == previous_error_code:
             return  # Only log an error once
-        if error_code == 4:
-            self.__logger.error(
-                "Worker (%s): The client is currently not connected to the MQTT broker (%s:%i). Retrying.",
-                worker_name,
-                *host,
-            )
-        elif error_code == 7:
-            self.__logger.error(
-                "Worker (%s): The connection to MQTT broker (%s:%i) was lost. Retrying.", worker_name, *host
-            )
-        elif error_code == 111:
-            self.__logger.error(
-                "Worker (%s): Connection refused by MQTT broker (%s:%i). Retrying.",
-                worker_name,
-                *host,
-            )
-        elif error_code == 113:
-            self.__logger.error("Worker (%s): MQTT broker (%s:%i) is unreachable. Retrying.", worker_name, *host)
-        elif error_code == 128:
-            self.__logger.error(
-                "Worker (%s): MQTT broker (%s:%i) raised an unspecified error (128). Retrying.", worker_name, *host
-            )
-        elif error_code == 134:
-            self.__logger.error(
-                "Worker (%s): Invalid username or password for MQTT broker (%s:%i). Retrying.",
-                worker_name,
-                *host,
-            )
-        elif error_code == -2:
-            self.__logger.error(
-                "Worker (%s): Failure in name resolution of MQTT broker (%s:%i). Retrying.", worker_name, *host
-            )
-        elif error_code == -3:
-            self.__logger.error(
-                "Worker (%s): Temporary failure in name resolution of MQTT broker (%s:%i). Retrying.",
-                worker_name,
-                *host,
-            )
-        elif error_code == -5:
-            self.__logger.error("Worker (%s): Unknown host name of MQTT broker (%s:%i). Retrying.", worker_name, *host)
-        elif error_code == "timed out":
-            self.__logger.error(
-                "Worker (%s): The connection to MQTT broker (%s:%i) timed out. Retrying.", worker_name, *host
-            )
-        else:
+        message = MQTT_ERROR_MESSAGES.get(error_code) if error_code is not None else None
+        if message is None:
             self.__logger.exception("Worker (%s): MQTT connection error (code: %s). Retrying.", worker_name, error_code)
+        else:
+            self.__logger.error("Worker (%s): " + message, worker_name, *host)
 
     async def consumer(  # pylint: disable=too-many-branches,too-many-locals
         self,
