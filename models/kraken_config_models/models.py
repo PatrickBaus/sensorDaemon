@@ -1,8 +1,9 @@
 """
 The data models of the configuration database of Kraken: the sensor hosts/nodes and the sensors.
 
-These are plain pydantic models. The Kraken daemon turns them into beanie documents in `database/models.py`, other
-programs, e.g. a web interface, can validate the documents with them without installing beanie, motor or pymongo.
+These are plain pydantic models. The Kraken daemon adds the `_id` and the collection of each document to them in
+`database/models.py`, other programs, e.g. a web interface, can validate the documents with them without installing
+pymongo.
 """
 
 from datetime import UTC, datetime

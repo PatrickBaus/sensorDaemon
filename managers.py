@@ -948,12 +948,13 @@ class DatabaseManager:
             try:
                 async with AsyncExitStack() as stack:
                     tasks: set[asyncio.Task] = set()
+                    mongodb = await stack.enter_async_context(self.__database_driver)
+                    # Stop the workers before the connection to the database is closed
                     stack.push_async_callback(self.cancel_tasks, tasks)
 
-                    database = await stack.enter_async_context(self.__database_driver)
-                    tasks.add(asyncio.create_task(database.watch_schema(timeout=5), name="Schema watcher"))
+                    tasks.add(asyncio.create_task(mongodb.watch_schema(timeout=5), name="Schema watcher"))
                     context_managers = await asyncio.gather(
-                        *[stack.enter_async_context(context()) for context in DATABASE_CONTEXTS]
+                        *[stack.enter_async_context(context(mongodb.database)) for context in DATABASE_CONTEXTS]
                     )
                     for context_manager in context_managers:
                         task = asyncio.create_task(

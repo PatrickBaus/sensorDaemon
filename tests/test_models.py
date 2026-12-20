@@ -1,21 +1,20 @@
 """
 Unit tests for the database models of the daemon. The fields and validators are tested with the plain pydantic models in
-models/tests, these tests cover what the beanie documents add.
+models/tests, these tests cover what the documents of the daemon add.
 """
 
 import time
 from datetime import UTC, datetime
-from typing import Any, assert_type
+from typing import assert_type
+from uuid import UUID
 
 import kraken_config_models
-import pymongo
 import pytest
-import pytest_asyncio
-from beanie import Document, PydanticObjectId, init_beanie
-from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockDatabase
+from bson import ObjectId
 from pydantic import BaseModel, ValidationError
 
 from database.models import (
+    BaseDocument,
     FunctionCall,
     GenericSensorModel,
     HostBaseModel,
@@ -28,22 +27,12 @@ from database.models import (
 )
 
 # The documents of the daemon and the plain models they are made of
-DOCUMENTS: list[tuple[type[Document], type[BaseModel]]] = [
+DOCUMENTS: list[tuple[type[BaseDocument], type[BaseModel]]] = [
     (SensorHostModel, kraken_config_models.SensorHostModel),
     (TinkerforgeSensorModel, kraken_config_models.TinkerforgeSensorModel),
     (LabnodeSensorModel, kraken_config_models.LabnodeSensorModel),
     (GenericSensorModel, kraken_config_models.GenericSensorModel),
 ]
-
-
-@pytest_asyncio.fixture(name="beanie_database", autouse=True)
-async def beanie_database_fixture():
-    """Beanie validates documents only after it was initialized, so the tests do not depend on the ones before."""
-    database: AsyncMongoMockDatabase[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
-    await init_beanie(
-        database=database, document_models=[TimeStampedDocument] + [document for document, _ in DOCUMENTS]
-    )
-    return database
 
 
 def test_timestamps_are_set_when_a_document_is_created():
@@ -82,12 +71,11 @@ def test_the_shared_models_are_used_as_they_are():
 
 @pytest.mark.parametrize("document,model", DOCUMENTS)
 def test_the_documents_have_the_fields_of_the_shared_models(document, model):
-    """The documents are beanie documents with the fields, defaults and constraints of the shared models."""
-    assert issubclass(document, Document)
+    """The documents have the fields, defaults and constraints of the shared models, in the same order."""
+    assert issubclass(document, BaseDocument)
     assert issubclass(document, model)
-    fields = {name: field for name, field in document.model_fields.items() if name != "revision_id"}
-    assert list(fields) == list(model.model_fields)
-    for name, field in fields.items():
+    assert list(document.model_fields) == list(model.model_fields)
+    for name, field in document.model_fields.items():
         assert (field.default, field.metadata, field.default_factory) == (
             model.model_fields[name].default,
             model.model_fields[name].metadata,
@@ -104,36 +92,24 @@ def test_the_documents_have_the_fields_of_the_shared_models(document, model):
         (GenericSensorModel, kraken_config_models.GENERIC_SENSOR),
     ],
 )
-@pytest.mark.asyncio
-async def test_the_collections_are_those_of_the_collection_metadata(beanie_database, document, collection):
-    """Beanie creates the collections and the unique indexes, that the shared collection metadata describes."""
-    assert document.get_collection_name() == collection.name
-    indexes = await beanie_database[collection.name].index_information()
-    unique_indexes = [
-        (tuple(field for field, _ in index["key"]), index.get("partialFilterExpression"))
-        for index in indexes.values()
-        if index.get("unique")
-    ]
-    assert unique_indexes == [(collection.unique_fields, collection.unique_filter)]
+def test_the_collections_are_those_of_the_collection_metadata(document, collection):
+    """Each document is stored in the collection, that the shared collection metadata describes."""
+    assert document.collection is collection
 
 
-@pytest.mark.asyncio
-async def test_only_one_enabled_host_may_use_a_hostname_and_port():
-    """A hostname may move to another device, so a disabled host may keep it. Two enabled hosts may not share it."""
-    host: dict[str, Any] = {
-        "hostname": "192.0.2.1",
-        "port": 1234,
-        "pad": None,
-        "driver": "generic_ethernet2",
-        "reconnect_interval": 1,
-        "label": "Host",
-    }
-    await SensorHostModel(**host, enabled=True).insert()
-    await SensorHostModel(**host, enabled=False).insert()
-    await SensorHostModel(**host, enabled=False).insert()
-    await SensorHostModel(**{**host, "port": 1235}, enabled=True).insert()
-    with pytest.raises(pymongo.errors.DuplicateKeyError):
-        await SensorHostModel(**host, enabled=True).insert()
+def test_the_id_is_stored_as_the_id_of_the_mongodb_document():
+    """The id is read from the `_id` of a stored document. It keeps its name in the configs of the daemon."""
+    uuid = UUID("00000000-0000-4000-8000-000000000001")
+    stored = {"_id": uuid, "label": "Bricklet", "uid": 1, "config": {}}
+
+    document = TinkerforgeSensorModel.model_validate(stored)
+
+    assert document.id == uuid
+    assert (
+        TinkerforgeSensorModel.model_validate({"id": uuid, "label": "Bricklet", "uid": 1, "config": {}}).id == uuid
+    )  # Set by its name
+    assert list(document.model_dump())[0] == "id" and "_id" not in document.model_dump()
+    assert document.model_dump(by_alias=True)["_id"] == uuid
 
 
 @pytest.mark.parametrize(
@@ -141,13 +117,16 @@ async def test_only_one_enabled_host_may_use_a_hostname_and_port():
     [(TinkerforgeSensorModel, TinkerforgeSensorConfigModel), (LabnodeSensorModel, LabnodeSensorConfigModel)],
 )
 def test_a_unit_may_be_the_object_id_of_a_unit_document(document, config_model):
-    """Old configs reference a unit document by its ObjectId instead of naming the unit."""
-    unit = PydanticObjectId("0123456789abcdef01234567")
+    """Old configs reference a unit document by its ObjectId instead of naming the unit. It is read as a hex string."""
+    unit = ObjectId("0123456789abcdef01234567")
     device = document.model_validate(
         {"label": None, "uid": 1, "config": {"0": {"interval": 1, "topic": "sensors/t", "unit": unit, "timeout": None}}}
     )
     assert isinstance(device.config["0"], config_model)
-    assert device.config["0"].unit == unit
-    assert device.config["0"].model_dump()["unit"] == unit
+    assert device.config["0"].unit == "0123456789abcdef01234567" == str(unit)  # The unit, that the drivers publish
+    assert device.config["0"].model_dump()["unit"] == "0123456789abcdef01234567"
+    assert config_model(interval=1, topic="sensors/t", unit="K", timeout=None).unit == "K"
+    with pytest.raises(ValidationError, match="unit"):
+        config_model(interval=1, topic="sensors/t", unit=1, timeout=None)
     with pytest.raises(ValidationError, match="topic"):
         config_model(interval=1, topic="", unit=unit, timeout=None)

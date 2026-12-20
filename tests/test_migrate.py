@@ -1,59 +1,49 @@
 """Unit tests for migrate.py, that shows and changes the schema version of the configuration database by hand."""
 
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
-import mongomock
+import pymongo
 import pymongo.errors
 import pytest
-from mongomock_motor import AsyncMongoMockClient
+from pymongo import AsyncMongoClient
 
 import migrate
-from tests.test_migrations import (
-    ADD_LOCATION,
-    RENAME_LABEL,
-    TEST_MIGRATIONS,
-    FakeClient,
-    current_migration,
-    gadgets,
-    insert_gadget,
-)
-
-
-class Client(FakeClient):
-    """A client of the in-memory database, that supports transactions."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.mock_client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
-        self.closed = False
-        self.create_client = Mock(return_value=self)
-
-    def __getitem__(self, name: str) -> Any:
-        return self.mock_client[name]
-
-    def close(self) -> None:
-        """Close the connection"""
-        self.closed = True
-
-
-@pytest.fixture(autouse=True)
-def mongomock_sessions():
-    """Let mongomock ignore the sessions, that are passed to the queries of a migration."""
-    mongomock.ignore_feature("session")
-    yield
-    mongomock.warn_on_feature("session")
+from tests.test_migrations import ADD_LOCATION, RENAME_LABEL, TEST_MIGRATIONS, current_migration, gadgets, insert_gadget
 
 
 @pytest.fixture(name="client")
-def client_fixture(monkeypatch):
-    """The client of the configuration database of the script. It uses the test migrations."""
+def client_fixture(mongodb_uri, monkeypatch):
+    """
+    The clients of the configuration database, that the script creates. They connect to the replica set of the tests,
+    whatever host is configured, and use a database of the test, that is dropped afterwards. The script uses the test
+    migrations.
+    """
+    name = f"kraken_test_{uuid4().hex}"
     monkeypatch.setenv("CONFIG_DATABASE_HOST", "mongodb://kraken:secret@db.example")
-    monkeypatch.setenv("CONFIG_DATABASE_NAME", "lab_config")
-    client = Client()
-    monkeypatch.setattr(migrate.motor.motor_asyncio, "AsyncIOMotorClient", client.create_client)
+    monkeypatch.setenv("CONFIG_DATABASE_NAME", name)
+    clients: list[AsyncMongoClient[dict[str, Any]]] = []
+
+    def connect(*, host: str, **kwargs: Any) -> AsyncMongoClient[dict[str, Any]]:  # pylint: disable=unused-argument
+        created: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(mongodb_uri, **kwargs)
+        created.close = AsyncMock(wraps=created.close)  # type: ignore[method-assign]
+        clients.append(created)
+        return created
+
+    create_client = Mock(side_effect=connect)
+    monkeypatch.setattr(migrate, "AsyncMongoClient", create_client)
     monkeypatch.setattr(migrate, "MIGRATIONS_PATH", TEST_MIGRATIONS)
-    return client
+    yield SimpleNamespace(name=name, create_client=create_client, clients=clients)
+    admin: pymongo.MongoClient[dict[str, Any]]
+    with pymongo.MongoClient(mongodb_uri) as admin:
+        admin.drop_database(name)
+
+
+def closed(client) -> bool:
+    """Return whether each client, that the script created, was closed."""
+    return bool(client.clients) and all(created.close.await_count == 1 for created in client.clients)
 
 
 async def run(*argv: str) -> None:
@@ -70,16 +60,16 @@ def test_the_status_shows_both_schema_versions(client, capsys):
         "The config database is at:  initial",
         f"This version of Kraken uses: {RENAME_LABEL}",
     ]
-    assert client.closed
+    assert closed(client)
     kwargs = client.create_client.call_args.kwargs
     assert kwargs["host"] == "mongodb://kraken:secret@db.example"
     assert kwargs["uuidRepresentation"] == "standard"
 
 
 @pytest.mark.asyncio
-async def test_the_database_is_migrated_forward_and_back(client):
+async def test_the_database_is_migrated_forward_and_back(client, mongodb_client):
     """`forward` applies the migrations, `back` undoes those after the target, `back initial` all of them."""
-    database = client["lab_config"]
+    database = mongodb_client[client.name]
     await insert_gadget(database)
 
     await run("forward")
@@ -91,6 +81,7 @@ async def test_the_database_is_migrated_forward_and_back(client):
     await run("back", "initial")
     assert await current_migration(database) is None
     assert await gadgets(database) == [{"label": "Gadget 1"}]
+    assert closed(client)
 
 
 def test_invalid_settings_are_reported(client, monkeypatch, caplog):
@@ -109,7 +100,7 @@ def test_a_failed_migration_is_reported(client, caplog):
 
     assert "The migration 2026-01-01T000000Z_unknown is unknown" in caplog.text
     assert not any(record.exc_info for record in caplog.records)
-    assert client.closed
+    assert closed(client)
 
 
 def test_an_unreachable_database_is_reported(client, monkeypatch, caplog):
@@ -124,4 +115,4 @@ def test_an_unreachable_database_is_reported(client, monkeypatch, caplog):
 
     assert "Connection refused" in caplog.text
     assert not any(record.exc_info for record in caplog.records)
-    assert client.closed
+    assert closed(client)

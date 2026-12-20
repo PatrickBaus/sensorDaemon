@@ -673,6 +673,8 @@ async def test_mqtt_manager_publishes_the_data_of_the_event_bus(broker_params, m
 class FakeDatabase:
     """Replaces the MongoDb connection of the DatabaseManager."""
 
+    database = "config database"
+
     async def __aenter__(self):
         return self
 
@@ -691,6 +693,9 @@ async def test_database_manager_restarts_the_workers_after_an_error(monkeypatch,
 
     class Context:
         """A database context whose worker fails on the first run."""
+
+        def __init__(self, database):
+            assert database == "config database"  # The contexts read the database of the connection
 
         async def __aenter__(self):
             return self

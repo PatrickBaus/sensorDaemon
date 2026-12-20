@@ -36,6 +36,9 @@ from typing import Any, Awaitable, Callable, Self
 
 import pymongo
 import pymongo.errors
+from pymongo import AsyncMongoClient
+from pymongo.asynchronous.client_session import AsyncClientSession
+from pymongo.asynchronous.database import AsyncDatabase
 
 from errors import MigrationError, SchemaChangedError
 
@@ -52,10 +55,10 @@ class Migration:
     """A migration of the configuration database, loaded from its module."""
 
     name: str
-    forward: Callable[[Any, Any], Awaitable[None]]
-    backward: Callable[[Any, Any], Awaitable[None]]
-    after_forward: Callable[[Any], Awaitable[None]] | None = None
-    after_backward: Callable[[Any], Awaitable[None]] | None = None
+    forward: Callable[[AsyncDatabase[Any], AsyncClientSession], Awaitable[None]]
+    backward: Callable[[AsyncDatabase[Any], AsyncClientSession], Awaitable[None]]
+    after_forward: Callable[[AsyncDatabase[Any]], Awaitable[None]] | None = None
+    after_backward: Callable[[AsyncDatabase[Any]], Awaitable[None]] | None = None
 
 
 def _is_migration_name(name: str) -> bool:
@@ -178,8 +181,8 @@ class MigrationLock:
 
     Parameters
     ----------
-    database: Any
-        The motor database
+    database: AsyncDatabase
+        The database
     owner: str
         A unique name of the instance taking the lock. An instance, that takes the lock again with the same name, e.g.
         after a connection loss, does not wait for its own lease to expire.
@@ -191,7 +194,7 @@ class MigrationLock:
 
     LOCK_ID = "sensor_config"
 
-    def __init__(self, database: Any, owner: str, lease: float = 120, retry_interval: float = 1) -> None:
+    def __init__(self, database: AsyncDatabase[Any], owner: str, lease: float = 120, retry_interval: float = 1) -> None:
         self.__collection = database[LOCK_COLLECTION]
         self.__owner = owner
         self.__lease = timedelta(seconds=lease)
@@ -243,15 +246,15 @@ class MigrationLock:
         return True
 
 
-async def current_migration(database: Any, session: Any = None) -> str | None:
+async def current_migration(database: AsyncDatabase[Any], session: AsyncClientSession | None = None) -> str | None:
     """
     Return the name of the last migration applied to the database.
 
     Parameters
     ----------
-    database: Any
-        The motor database
-    session: Any
+    database: AsyncDatabase
+        The database
+    session: AsyncClientSession or None
         The session to read the log in, e.g. the one of a transaction
 
     Returns
@@ -263,7 +266,7 @@ async def current_migration(database: Any, session: Any = None) -> str | None:
     return None if log is None else log["name"]
 
 
-async def _record(database: Any, session: Any, name: str | None, direction: str) -> None:
+async def _record(database: AsyncDatabase[Any], session: AsyncClientSession, name: str | None, direction: str) -> None:
     """Record the migration, that the database was migrated to, as the current one, in the transaction `session`."""
     log = database[LOG_COLLECTION]
     await log.update_many({"is_current": True}, {"$set": {"is_current": False}}, session=session)
@@ -288,8 +291,8 @@ def _position(migrations: list[Migration], name: str | None) -> int:
 
 
 async def _run_step(  # pylint: disable=too-many-arguments
-    client: Any,
-    database: Any,
+    client: AsyncMongoClient[Any],
+    database: AsyncDatabase[Any],
     lock: MigrationLock,
     migration: Migration,
     *,
@@ -311,12 +314,12 @@ async def _run_step(  # pylint: disable=too-many-arguments
     )
     step = migration.backward if backward else migration.forward
 
-    async def transaction(session: Any) -> None:
+    async def transaction(session: AsyncClientSession) -> None:
         await step(database, session)
         await _record(database, session, recorded, direction)
 
     try:
-        async with await client.start_session() as session:
+        async with client.start_session() as session:
             # with_transaction() retries the transaction on transient errors, e.g. a write conflict or an election
             await session.with_transaction(transaction)
         after = migration.after_backward if backward else migration.after_forward
@@ -329,17 +332,19 @@ async def _run_step(  # pylint: disable=too-many-arguments
         raise MigrationError(f"Cannot migrate {direction} {migration.name}: {exc!r}") from exc
 
 
-async def migrate(client: Any, database: Any, *, owner: str, path: Path = MIGRATIONS_PATH) -> None:
+async def migrate(
+    client: AsyncMongoClient[Any], database: AsyncDatabase[Any], *, owner: str, path: Path = MIGRATIONS_PATH
+) -> None:
     """
     Apply the migrations, that were not applied to the database yet, in the order of their names. Each migration runs
     in a transaction of its own, so a migration, that fails, leaves the database at the previous migration.
 
     Parameters
     ----------
-    client: Any
-        The motor client connected to the database. It must support transactions, i.e. be connected to a replica set.
-    database: Any
-        The motor database to migrate
+    client: AsyncMongoClient
+        The client connected to the database. It must support transactions, i.e. be connected to a replica set.
+    database: AsyncDatabase
+        The database to migrate
     owner: str
         A unique name of this instance for the migration lock
     path: Path
@@ -369,7 +374,12 @@ async def migrate(client: Any, database: Any, *, owner: str, path: Path = MIGRAT
 
 
 async def migrate_back(  # pylint: disable=too-many-arguments
-    client: Any, database: Any, *, owner: str, target: str | None, path: Path = MIGRATIONS_PATH
+    client: AsyncMongoClient[Any],
+    database: AsyncDatabase[Any],
+    *,
+    owner: str,
+    target: str | None,
+    path: Path = MIGRATIONS_PATH,
 ) -> None:
     """
     Migrate the database back to the migration `target`, e.g. before going back to an older version of Kraken. The
@@ -377,10 +387,10 @@ async def migrate_back(  # pylint: disable=too-many-arguments
 
     Parameters
     ----------
-    client: Any
-        The motor client connected to the database. It must support transactions, i.e. be connected to a replica set.
-    database: Any
-        The motor database to migrate
+    client: AsyncMongoClient
+        The client connected to the database. It must support transactions, i.e. be connected to a replica set.
+    database: AsyncDatabase
+        The database to migrate
     owner: str
         A unique name of this instance for the migration lock
     target: str or None
@@ -432,7 +442,7 @@ def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     return names[-1] if names else None
 
 
-async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS_PATH) -> None:
+async def watch_schema(database: AsyncDatabase[Any], *, timeout: float, path: Path = MIGRATIONS_PATH) -> None:
     """
     Watch the migration log of the database, and return only by raising an error, when the database was migrated to a
     schema other than the one of this version of Kraken, e.g. by a newer version on another node. The configs of the new
@@ -440,8 +450,8 @@ async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS
 
     Parameters
     ----------
-    database: Any
-        The motor database
+    database: AsyncDatabase
+        The database
     timeout: float
         The time in seconds to wait after a connection error
     path: Path
@@ -466,7 +476,7 @@ async def watch_schema(database: Any, *, timeout: float, path: Path = MIGRATIONS
     pipeline = [{"$match": {"operationType": "insert", "fullDocument.is_current": True}}]
     while "loop not cancelled":
         try:
-            async with database[LOG_COLLECTION].watch(pipeline) as change_stream:
+            async with await database[LOG_COLLECTION].watch(pipeline) as change_stream:
                 # Check after the change stream was opened, so that no migration is missed, neither one applied while
                 # the connection was down, nor one applied while opening the stream.
                 check(await current_migration(database))
