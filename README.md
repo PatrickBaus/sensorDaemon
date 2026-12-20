@@ -59,6 +59,11 @@ services:
       - NODE_LABEL=Lab 1
 ```
 
+The configuration database needs a login: either in `CONFIG_DATABASE_HOST` as above, or with `CONFIG_DATABASE_USER` and
+`CONFIG_DATABASE_PASSWORD`, which can also be read from Docker secret files (`CONFIG_DATABASE_USER_FILE`,
+`CONFIG_DATABASE_PASSWORD_FILE`). Kraken does not start without a login or with an invalid `CONFIG_DATABASE_HOST`. If both
+are given, the login in `CONFIG_DATABASE_HOST` is used.
+
 ## Node status
 Each node with a `NODE_ID` publishes its status to two retained MQTT topics. Clients, like a web interface, can use them
 to show a human-readable name instead of the node id and to see, which nodes are online.

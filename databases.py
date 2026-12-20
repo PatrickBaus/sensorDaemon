@@ -8,7 +8,7 @@ import logging
 import re
 import socket
 from types import TracebackType
-from typing import Any, AsyncGenerator, NotRequired, Self, TypedDict, Unpack
+from typing import Any, AsyncGenerator, Self, Unpack
 from uuid import UUID, uuid4
 
 import kraken_config_models as config_models
@@ -28,6 +28,7 @@ from database.models import (
     SensorHostModel,
     TinkerforgeSensorModel,
 )
+from database.parameters import DatabaseParams
 
 DOCUMENT_MODELS: list[type[Document]] = [
     BaseDocument,
@@ -38,12 +39,36 @@ DOCUMENT_MODELS: list[type[Document]] = [
 ]
 
 
-class DatabaseParams(TypedDict):
-    """Parameters used for the configuration database. These will be passed to MongoClient()."""
+# MongoDB error codes of an operation, that was refused, because the client is not logged in, or not allowed to run
+# it: 13 = Unauthorized, 18 = AuthenticationFailed
+AUTHORIZATION_ERRORS = (13, 18)
+# The time in seconds to wait, before a query, that failed, is repeated
+RETRY_INTERVAL = 5
 
-    host: str
-    username: NotRequired[str | None]
-    password: NotRequired[str | None]
+
+def database_error(exc: pymongo.errors.PyMongoError) -> str:
+    """
+    Return a message for the log about an error of the database. It contains the message of the server, but not its
+    whole response (str(exc)), which also contains e.g. the cluster time and its signature.
+
+    Parameters
+    ----------
+    exc: pymongo.errors.PyMongoError
+        The error
+
+    Returns
+    -------
+    str
+        The message
+    """
+    if not isinstance(exc, pymongo.errors.OperationFailure):
+        return str(exc)
+    message = (exc.details or {}).get("errmsg") or str(exc)
+    if exc.code in AUTHORIZATION_ERRORS:
+        return (
+            f"{message}. Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user."
+        )
+    return message
 
 
 class MongoDb:
@@ -81,6 +106,7 @@ class MongoDb:
         Connect to the database. Retries if not successful.
         """
         connection_attempt = 1
+        login_error_logged = False
         timeout = 0.5  # in s TODO: Make configurable
         while "database not connected":
             if connection_attempt == 1:
@@ -109,6 +135,22 @@ class MongoDb:
                         timeout,
                     )
                 await asyncio.sleep(timeout)
+                continue
+            except pymongo.errors.OperationFailure as exc:
+                if exc.code not in AUTHORIZATION_ERRORS:
+                    raise
+                # The database is reachable, but refuses the login or the queries. Only log the error once and try again
+                # less often: a login, that was refused, needs a change of the database or of the settings.
+                if not login_error_logged:
+                    self.__logger.error(
+                        "Worker (MongoDB): Cannot use the config database at %s: %s Retrying every %d s.",
+                        self.hostname,
+                        database_error(exc),
+                        RETRY_INTERVAL,
+                    )
+                    login_error_logged = True
+                self.__client.close()
+                await asyncio.sleep(RETRY_INTERVAL)
                 continue
             finally:
                 connection_attempt += 1
@@ -153,6 +195,8 @@ class MongoDb:
         except pymongo.errors.DuplicateKeyError:
             await self.__log_duplicates(database)
         except pymongo.errors.OperationFailure as exc:
+            if exc.code in AUTHORIZATION_ERRORS:
+                raise  # Without a login, the configs cannot be served either. Connecting is retried.
             self.__logger.error(
                 "Worker (MongoDB): Cannot create the indexes of the config database: %s Running without the indexes.",
                 exc.details.get("errmsg", exc) if exc.details else exc,
@@ -397,7 +441,7 @@ class Context:  # pylint: disable=too-few-public-methods
                     resume_token = None
                     error_code = "resume_token_lost"
                 else:
-                    error_code = exc.code if exc.code == 211 else str(exc)
+                    error_code = exc.code if exc.code == 211 else database_error(exc)
                 self._log_database_error(database_model, error_code, previous_error_code, timeout)
                 previous_error_code = error_code
                 await asyncio.sleep(timeout)
@@ -478,10 +522,10 @@ class LabnodeContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.exception("Error while querying LabNode database.")
+                self.__logger.error("Error while querying LabNode database: %s", database_error(exc))
                 device = None
-            except pymongo.errors.PyMongoError:
-                self.__logger.exception("Error while querying LabNode database.")
+            except pymongo.errors.PyMongoError as exc:
+                self.__logger.error("Error while querying LabNode database: %s", database_error(exc))
                 device = None
 
             if device is None:
@@ -587,10 +631,10 @@ class GenericSensorContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.exception("Error while querying generic device database.")
+                self.__logger.error("Error while querying generic device database: %s", database_error(exc))
                 device = None
-            except pymongo.errors.PyMongoError:
-                self.__logger.exception("Error while querying generic device database.")
+            except pymongo.errors.PyMongoError as exc:
+                self.__logger.error("Error while querying generic device database: %s", database_error(exc))
                 device = None
 
             if device is None:
@@ -656,19 +700,38 @@ class HostContext(Context):
         event_bus.unregister(self.topic + "/get")
         event_bus.unregister(self.topic + "/get_config")
 
-    @staticmethod
-    async def __get_sensors() -> AsyncGenerator[UUID, None]:
+    async def __get_sensors(self) -> AsyncGenerator[UUID, None]:
         """
-        Get all gpib device ids from the database.
+        Get the ids of all hosts from the database. If the database cannot be read, the error is logged once and the
+        query is repeated, until it succeeds. A host is only listed once.
 
         Yields
         -------
         UUID
-            The unique id of the device
+            The unique id of the host
         """
-        # TODO: Handle database errors
-        async for sensor in SensorHostModel.find_all(projection_model=BaseDocument):  # pylint: disable=not-an-iterable
-            yield sensor.id
+        listed: set[UUID] = set()
+        previous_error: str | None = None
+        while "hosts not listed":
+            try:
+                async for host in SensorHostModel.find_all(  # pylint: disable=not-an-iterable
+                    projection_model=BaseDocument
+                ):
+                    if host.id not in listed:
+                        listed.add(host.id)
+                        yield host.id
+            except pymongo.errors.PyMongoError as exc:
+                error = database_error(exc)
+                if error != previous_error:
+                    self.__logger.error(
+                        "Error while listing the hosts of the database: %s Retrying every %d s.", error, RETRY_INTERVAL
+                    )
+                    previous_error = error
+                await asyncio.sleep(RETRY_INTERVAL)
+                continue
+            if previous_error is not None:
+                self.__logger.info("Listed the hosts of the database.")
+            return
 
     async def __get_sensor_config(self, uuid: UUID) -> dict[str, Any] | None:
         """
@@ -709,10 +772,10 @@ class HostContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.exception("Error while querying host database.")
+                self.__logger.error("Error while querying host database: %s", database_error(exc))
                 device = None
-            except pymongo.errors.PyMongoError:
-                self.__logger.exception("Error while querying host database.")
+            except pymongo.errors.PyMongoError as exc:
+                self.__logger.error("Error while querying host database: %s", database_error(exc))
                 device = None
 
             if device is None:
@@ -816,10 +879,10 @@ class TinkerforgeContext(Context):
                         )
                     await asyncio.sleep(0.5)
                     continue
-                self.__logger.exception("Error while querying Tinkerforge database.")
+                self.__logger.error("Error while querying Tinkerforge database: %s", database_error(exc))
                 device = None
-            except pymongo.errors.PyMongoError:
-                self.__logger.exception("Error while querying Tinkerforge database.")
+            except pymongo.errors.PyMongoError as exc:
+                self.__logger.error("Error while querying Tinkerforge database: %s", database_error(exc))
                 device = None
 
             if device is None:
