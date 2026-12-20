@@ -403,6 +403,24 @@ async def test_the_database_is_migrated_before_it_is_used(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_name_of_the_database_is_configurable(monkeypatch):
+    """The daemon migrates, initialises and watches the database of CONFIG_DATABASE_NAME."""
+    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
+    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+    migrate_mock = AsyncMock()
+    monkeypatch.setattr(databases, "migrate", migrate_mock)
+    monkeypatch.setattr(databases, "init_beanie", AsyncMock())
+    watch = AsyncMock()
+    monkeypatch.setattr(databases, "watch_schema", watch)
+
+    async with databases.MongoDb(database="lab_config", host="mongodb://db.example") as database:
+        await database.watch_schema(timeout=5)
+
+    assert migrate_mock.call_args.args[1].name == "lab_config"
+    assert watch.call_args.args[0].name == "lab_config"
+
+
+@pytest.mark.asyncio
 async def test_the_configs_are_not_served_if_the_migration_fails(monkeypatch):
     """A database, that cannot be migrated, is not used."""
     client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")

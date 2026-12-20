@@ -62,7 +62,11 @@ services:
 The configuration database needs a login: either in `CONFIG_DATABASE_HOST` as above, or with `CONFIG_DATABASE_USER` and
 `CONFIG_DATABASE_PASSWORD`, which can also be read from Docker secret files (`CONFIG_DATABASE_USER_FILE`,
 `CONFIG_DATABASE_PASSWORD_FILE`). Kraken does not start without a login or with an invalid `CONFIG_DATABASE_HOST`. If both
-are given, the login in `CONFIG_DATABASE_HOST` is used.
+are given, the login in `CONFIG_DATABASE_HOST` is used. `CONFIG_DATABASE_NAME` selects the database (default
+`sensor_config`), like in Kraken-WebUI.
+
+`LOG_LEVEL` sets the level of the log, a name like `DEBUG` or a number (default `INFO`). The old name
+`APPLICATION_LOG_LEVEL` is still read with a warning, if `LOG_LEVEL` is not set.
 
 Every setting is read from its environment variable, or from a `.env` file in the working directory, if the variable is
 not set. Any setting can also be read from a Docker secret file, whose path is given in the variable with the suffix
@@ -159,7 +163,7 @@ waiting to be sent. It grows while the broker is unreachable.
 ### Logs
 The last 5 log entries of each log level are published as a retained JSON list to `nodes/<NODE_ID>/logs/<level>`, the
 oldest entry first. `<level>` is `critical`, `error`, `warning`, `info` or `debug`. Every level, that the node logs, is
-published, so `APPLICATION_LOG_LEVEL` (default `INFO`) decides, whether the `info` and `debug` lists are filled.
+published, so `LOG_LEVEL` (default `INFO`) decides, whether the `info` and `debug` lists are filled.
 Subscribe to `nodes/<NODE_ID>/logs/#` to get all of them. Each entry names its level, e.g. in
 `nodes/<NODE_ID>/logs/error`:
 ```json
@@ -473,7 +477,8 @@ tests in [`tests/test_mongodb.py`](tests/test_mongodb.py) run them in real trans
 ### Running the migrations by hand
 The beanie command line tool runs the same migrations. It takes the path and the name of the database from
 `[tool.beanie.migrations]` in `pyproject.toml`, so run it from the root of the repository, or in the working directory
-of the Docker image (`docker exec -it <container> beanie migrate ...`). Kraken stores the ids as standard UUIDs, so add
+of the Docker image (`docker exec -it <container> beanie migrate ...`). If `CONFIG_DATABASE_NAME` is not
+`sensor_config`, add `-db <name>`. Kraken stores the ids as standard UUIDs, so add
 `uuidRepresentation=standard` to the URI:
 
 ```bash

@@ -19,6 +19,38 @@ class DatabaseParams(TypedDict):
 
 
 MONGODB_SCHEMES = ("mongodb://", "mongodb+srv://")
+# The name of the configuration database, unless CONFIG_DATABASE_NAME is set. Kraken-WebUI uses the same default.
+DEFAULT_DATABASE = "sensor_config"
+# Characters, that MongoDB does not allow in the name of a database
+_INVALID_DATABASE_CHARACTERS = set('/\\. "$\x00')
+
+
+def check_database_name(name: str) -> str:
+    """
+    Check the name of a MongoDB database.
+
+    Parameters
+    ----------
+    name: str
+        The name
+
+    Returns
+    -------
+    str
+        The name
+
+    Raises
+    ------
+    ValueError
+        If MongoDB does not allow the name: it must not be empty, must be shorter than 64 bytes and must not contain
+        any of / \\ . " $, a space or a null character.
+    """
+    if not name or len(name.encode("utf-8")) >= 64 or _INVALID_DATABASE_CHARACTERS & set(name):
+        raise ValueError(
+            "Not a valid name of a MongoDB database. It must be shorter than 64 bytes and must not contain any of"
+            ' / \\ . " $, a space or a null character.'
+        )
+    return name
 
 
 def _uri_user(uri: str) -> str | None:

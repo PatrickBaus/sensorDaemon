@@ -59,8 +59,8 @@ class CaseSensitiveSettings(EnvSettings):
     USER: str | None = None
 
 
-@pytest.fixture(autouse=True)
-def isolated_environment(monkeypatch, tmp_path):
+@pytest.fixture(autouse=True, name="isolated_environment")
+def isolated_environment_fixture(monkeypatch, tmp_path):
     """No .env file and no variables of the tests, unless a test sets them. The reported files are forgotten."""
     monkeypatch.chdir(tmp_path)
     for name in ("HOST", "PORT", "USER", "PASSWORD"):
@@ -150,7 +150,7 @@ def test_an_empty_value_is_not_set(isolated_environment, tmp_path):
 
 
 def test_a_setting_equal_to_its_default_is_set(isolated_environment):
-    """A setting given explicitly is set, even if it has the value of the default, e.g. to lock it on a settings page."""
+    """A setting given explicitly is set, even with the value of its default, e.g. to lock it on a settings page."""
     isolated_environment.setenv("BROKER_PORT", "1883")
 
     assert is_set(read_settings(BrokerSettings), "port")
@@ -247,7 +247,7 @@ def test_all_errors_are_reported_at_once(isolated_environment):
     assert "hidden-pw" not in str(error.value)
 
 
-def test_plain_settings_of_pydantic_can_be_loaded(isolated_environment):
+def test_plain_settings_of_pydantic_can_be_loaded():
     """load_settings() also takes settings, that are not derived from EnvSettings."""
 
     class PlainSettings(BaseSettings):  # pylint: disable=too-few-public-methods

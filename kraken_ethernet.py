@@ -48,7 +48,7 @@ from node_status import (
     running_in_container,
 )
 from sensor_registry import sensor_registry
-from settings_sources import SettingsError, load_settings
+from settings_sources import SettingsError, load_settings, read_settings
 
 # The logger of the MQTT client (aiomqtt and paho)
 MQTT_LOGGER = "mqtt"
@@ -260,7 +260,7 @@ class Kraken:
         mqtt_manager = MqttManager(
             node_id=node_id, broker_params=mqtt_params, node_status=node_status, statistics=statistics
         )
-        database_manager = DatabaseManager(**database_params)
+        database_manager = DatabaseManager(database=database_settings.name, **database_params)
         host_manager = HostManager(node_id=node_id)
 
         self._attach_node_log(log_handler)
@@ -369,14 +369,22 @@ async def main() -> int:
         return 0
 
 
+def configure_logging() -> None:
+    """Configure the log with the level of the settings, then warn about deprecated settings of the log."""
+    settings = read_settings(LogSettings)
+    logging.basicConfig(
+        format="%(asctime)s.%(msecs)03d %(levelname)-8s %(message)s",
+        level=settings.log_level,
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    for warning in settings.deprecations():
+        logging.getLogger(__name__).warning(warning)
+
+
 if __name__ == "__main__":
     # Report all mistakes managing asynchronous resources.
     # import warnings
     # warnings.simplefilter('always', ResourceWarning)
-    logging.basicConfig(
-        format="%(asctime)s.%(msecs)03d %(levelname)-8s %(message)s",
-        level=LogSettings().application_log_level,
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    configure_logging()
 
     sys.exit(asyncio.run(main()))

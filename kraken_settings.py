@@ -12,9 +12,9 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
-from database.parameters import DatabaseParams, database_parameters
+from database.parameters import DEFAULT_DATABASE, DatabaseParams, check_database_name, database_parameters
 from managers import MQTTParams
-from settings_sources import EnvSettings
+from settings_sources import EnvSettings, is_set
 
 
 def _secret(value: SecretStr | None) -> str | None:
@@ -24,8 +24,8 @@ def _secret(value: SecretStr | None) -> str | None:
 
 class DatabaseSettings(EnvSettings):
     """
-    The configuration database: CONFIG_DATABASE_HOST, and the login either in it or in CONFIG_DATABASE_USER and
-    CONFIG_DATABASE_PASSWORD.
+    The configuration database: CONFIG_DATABASE_HOST, the login either in it or in CONFIG_DATABASE_USER and
+    CONFIG_DATABASE_PASSWORD, and the name of the database CONFIG_DATABASE_NAME.
     """
 
     model_config = SettingsConfigDict(env_prefix="CONFIG_DATABASE_", title="CONFIG_DATABASE_*")
@@ -33,6 +33,13 @@ class DatabaseSettings(EnvSettings):
     host: str
     user: str | None = None
     password: SecretStr | None = None
+    name: str = DEFAULT_DATABASE
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        """Make sure, that MongoDB allows the name of the database."""
+        return check_database_name(value)
 
     @model_validator(mode="after")
     def validate_login(self) -> Self:
@@ -90,15 +97,43 @@ class NodeSettings(EnvSettings):
 
 
 class LogSettings(EnvSettings):
-    """The log level: APPLICATION_LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO."""
+    """
+    The log level: LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO. The name is shared with
+    Kraken-WebUI. The old name APPLICATION_LOG_LEVEL is still read, if LOG_LEVEL is not set.
+    """
 
-    application_log_level: int = logging.INFO
+    log_level: int = logging.INFO
+    application_log_level: int | None = None  # Deprecated, see deprecations()
 
-    @field_validator("application_log_level", mode="before")
+    @field_validator("log_level", "application_log_level", mode="before")
     @classmethod
-    def parse_log_level(cls, value: Any) -> int:
-        """Parse a name or a number of a log level."""
-        return parse_log_level(value)
+    def parse_log_level(cls, value: Any) -> int | None:
+        """Parse a name or a number of a log level. None is the default of the deprecated name, also validated."""
+        return None if value is None else parse_log_level(value)
+
+    @model_validator(mode="after")
+    def use_the_old_name(self) -> Self:
+        """Use APPLICATION_LOG_LEVEL, if LOG_LEVEL is not set."""
+        if self.application_log_level is not None and not is_set(self, "log_level"):
+            self.log_level = self.application_log_level
+            # Assigning a field marks it as set. It was not, but it should not be shown as set by the new name either.
+            self.__pydantic_fields_set__.discard("log_level")
+        return self
+
+    def deprecations(self) -> list[str]:
+        """
+        Return the warnings about deprecated settings, that are used.
+
+        Returns
+        -------
+        list of str
+            The warnings, empty if no deprecated setting is set
+        """
+        if self.application_log_level is None:
+            return []
+        if is_set(self, "log_level"):
+            return ["APPLICATION_LOG_LEVEL is deprecated and ignored, because LOG_LEVEL is set. Remove it."]
+        return ["APPLICATION_LOG_LEVEL is deprecated. Rename it to LOG_LEVEL."]
 
 
 def parse_log_level(log_level: int | str) -> int:

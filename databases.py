@@ -29,7 +29,7 @@ from database.models import (
     SensorHostModel,
     TinkerforgeSensorModel,
 )
-from database.parameters import DatabaseParams
+from database.parameters import DEFAULT_DATABASE, DatabaseParams
 
 DOCUMENT_MODELS: list[type[Document]] = [
     BaseDocument,
@@ -49,8 +49,9 @@ class MongoDb:
     The Mongo DB abstraction for the settings database.
     """
 
-    def __init__(self, **kwargs: Unpack[DatabaseParams]) -> None:
+    def __init__(self, *, database: str = DEFAULT_DATABASE, **kwargs: Unpack[DatabaseParams]) -> None:
         self.__params = kwargs
+        self.__database = database
         self.__client: motor.motor_asyncio.AsyncIOMotorClient | None = None
         self.__logger = logging.getLogger(__name__)
         # The name of this instance for the migration lock
@@ -91,7 +92,7 @@ class MongoDb:
                 **self.__params, serverSelectionTimeoutMS=timeout * 1000, uuidRepresentation="standard"
             )
 
-            database = self.__client.sensor_config
+            database = self.__client[self.__database]
             try:
                 await self.__init_database(self.__client, database)
                 self.__logger.info(
@@ -143,7 +144,7 @@ class MongoDb:
             If the database was migrated to another schema
         """
         assert self.__client is not None, "Not connected"
-        await watch_schema(self.__client.sensor_config, timeout=timeout)
+        await watch_schema(self.__client[self.__database], timeout=timeout)
 
     async def __init_database(
         self, client: motor.motor_asyncio.AsyncIOMotorClient, database: motor.motor_asyncio.AsyncIOMotorDatabase

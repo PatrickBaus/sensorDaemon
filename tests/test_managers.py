@@ -432,8 +432,10 @@ class TestDatabaseManager:
 
         manager = managers.DatabaseManager(host="mongodb://localhost")
 
-        mongo.assert_called_once_with(host="mongodb://localhost")
+        mongo.assert_called_once_with(database="sensor_config", host="mongodb://localhost")
         assert manager._DatabaseManager__database_driver is database  # type: ignore[attr-defined]
+        managers.DatabaseManager(database="lab_config", host="mongodb://localhost")
+        assert mongo.call_args.kwargs["database"] == "lab_config"
 
     @pytest.mark.asyncio
     async def test_cancel_tasks_delegates_to_helper(self, monkeypatch):
