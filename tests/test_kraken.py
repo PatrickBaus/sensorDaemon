@@ -122,18 +122,54 @@ def test_the_log_is_configured_and_deprecated_settings_are_reported(environment,
 SAMPLE_DOTENV = Path(__file__).parent.parent / ".env.example"
 
 
+def setting_fields() -> dict[str, tuple[Any, str]]:
+    """Return the settings of the daemon by the names of their variables, as their class and field."""
+    return {
+        env_name(settings_cls, field): (settings_cls, field)
+        for settings_cls in (DatabaseSettings, MqttSettings, NodeSettings, LogSettings)
+        # pylint cannot infer the fields of a pydantic model
+        for field in settings_cls.model_fields  # pylint: disable=not-an-iterable
+    }
+
+
 @pytest.mark.skipif(not SAMPLE_DOTENV.exists(), reason=".env.example is not part of the Docker image")
 def test_the_example_lists_all_settings():
     """.env.example lists every setting of the daemon, and only those. The deprecated name is only mentioned."""
     example = SAMPLE_DOTENV.read_text(encoding="utf-8")
     listed = {match.group(1) for match in re.finditer(r"^#?([A-Z][A-Z0-9_]*)=", example, re.MULTILINE)}
-    settings = {
-        env_name(settings_cls, field)
-        for settings_cls in (DatabaseSettings, MqttSettings, NodeSettings, LogSettings)
-        for field in settings_cls.model_fields
-    }
+    assert listed == set(setting_fields()) - {"APPLICATION_LOG_LEVEL"}
 
-    assert listed == settings - {"APPLICATION_LOG_LEVEL"}
+
+# The variables of .env.example, that are required: it shows an example, not a default. The values let the settings of
+# their group be read, when another variable of the group is checked.
+REQUIRED_EXAMPLES = {"CONFIG_DATABASE_HOST": "mongodb://kraken:example@db.example", "MQTT_HOST": "broker.example"}
+# The variables of .env.example, whose value is not the default of their field, with the reason
+COMPUTED_DEFAULTS: dict[str, str] = {}
+
+
+@pytest.mark.skipif(not SAMPLE_DOTENV.exists(), reason=".env.example is not part of the Docker image")
+def test_the_example_shows_the_defaults(environment, tmp_path):
+    """
+    The values, that .env.example shows, are the defaults: read through the settings, they give the default values. A
+    required variable has no default.
+    """
+    environment.chdir(tmp_path)  # No .env file
+    shown = dict(re.findall(r"^#([A-Z][A-Z0-9_]*)=(.*)$", SAMPLE_DOTENV.read_text(encoding="utf-8"), re.MULTILINE))
+    fields = setting_fields()
+    for name, value in shown.items():
+        settings_cls, field = fields[name]
+        if name in REQUIRED_EXAMPLES:
+            assert settings_cls.model_fields[field].is_required(), f"{name} has a default"
+            continue
+        if name in COMPUTED_DEFAULTS:
+            continue
+        for required, example in REQUIRED_EXAMPLES.items():
+            environment.setenv(required, example)
+        environment.setenv(name, value)
+        default = settings_cls.model_fields[field].get_default(call_default_factory=True)
+        assert str(getattr(read_settings(settings_cls), field)) == str(default), f"{name}={value}"
+        environment.delenv(name)
+    assert set(REQUIRED_EXAMPLES) | set(COMPUTED_DEFAULTS) <= set(shown)
 
 
 def test_the_name_of_the_config_database(environment):

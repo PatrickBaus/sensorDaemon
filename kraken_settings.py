@@ -94,7 +94,7 @@ class NodeSettings(EnvSettings):
     hostname: str | None = None
     address: str | None = None
     label: str | None = None
-    status_interval: float = Field(default=10, gt=0)
+    status_interval: float = Field(default=10.0, gt=0)
 
 
 class LogSettings(EnvSettings):
