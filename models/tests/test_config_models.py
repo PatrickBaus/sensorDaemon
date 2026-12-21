@@ -298,7 +298,7 @@ def float_schemas(schema: Any) -> list[dict[str, Any]]:
 
 def test_no_model_accepts_a_float_that_is_not_finite():
     """Every float field of the package is a FiniteFloat, so that a new field is not forgotten."""
-    models = [
+    models: list[type[BaseModel]] = [
         model
         for model in (getattr(kraken_config_models, name) for name in kraken_config_models.__all__)
         if isinstance(model, type) and issubclass(model, BaseModel)

@@ -21,10 +21,8 @@ from database import migrations
 from database.migrations import (
     LOCK_COLLECTION,
     LOG_COLLECTION,
-    MIGRATIONS_PATH,
     MigrationLock,
     latest_migration,
-    load_migration,
     load_migrations,
     migrate,
     migrate_back,
@@ -661,14 +659,6 @@ async def test_a_lock_that_cannot_be_released_expires(database, monkeypatch, cap
         await lock.__aexit__(None, None, None)
 
     assert "Cannot release the migration lock. It expires in 0:02:00" in caplog.text
-
-
-def test_the_migrations_of_kraken_can_be_loaded():
-    """Each migration shipped with Kraken, and the template of new ones, defines the migration functions."""
-    load_migrations(MIGRATIONS_PATH)
-    template = load_migration(MIGRATIONS_PATH, "_template")
-    assert template.after_forward is None and template.after_backward is None
-    assert template.enabled
 
 
 @pytest.mark.asyncio

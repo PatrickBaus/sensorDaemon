@@ -357,7 +357,9 @@ async def _run_step(  # pylint: disable=too-many-arguments
         # Not a failed migration. The caller reconnects and migrates again.
         raise
     except Exception as exc:
-        raise MigrationError(f"Cannot migrate {direction} {migration.name}: {exc!r}") from exc
+        # A migration explains why it refuses to run with a MigrationError. Other errors are shown with their type.
+        reason = str(exc) if isinstance(exc, MigrationError) else repr(exc)
+        raise MigrationError(f"Cannot migrate {direction} {migration.name}: {reason}") from exc
 
 
 async def _dry_run(
@@ -396,8 +398,10 @@ async def _dry_run(
                 except pymongo.errors.AutoReconnect:
                     raise
                 except Exception as exc:
+                    # A MigrationError lists the issues, e.g. one per line. Other errors are shown with their type.
+                    reason = str(exc) if isinstance(exc, MigrationError) else repr(exc)
                     raise MigrationError(
-                        f"Dry run: Migrating {direction} {migration.name} would fail: {exc!r}. Nothing was changed."
+                        f"Dry run: Migrating {direction} {migration.name} would fail: {reason}. Nothing was changed."
                     ) from exc
                 if (migration.after_backward if backward else migration.after_forward) is not None:
                     logger.info(
