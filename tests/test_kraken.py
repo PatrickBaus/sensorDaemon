@@ -54,13 +54,35 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
     environment.setenv("CONFIG_DATABASE_USER", "kraken")
     environment.setenv("CONFIG_DATABASE_PASSWORD_FILE", str(password_file))
     environment.setenv("MQTT_CLIENT_USER", "kraken")
+    environment.setenv("MQTT_CLIENT_PASSWORD_FILE", str(password_file))
     assert read_settings(DatabaseSettings).parameters() == {
         "host": "mongodb://db.example",
         "username": "kraken",
         "password": "secret",
     }
     mqtt = read_settings(MqttSettings).parameters()
-    assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883)], "kraken", None)
+    assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883)], "kraken", "secret")
+
+    environment.delenv("MQTT_CLIENT_USER")
+    environment.delenv("MQTT_CLIENT_PASSWORD_FILE")
+    mqtt = read_settings(MqttSettings).parameters()
+    assert (mqtt.username, mqtt.password) == (None, None)
+
+
+@pytest.mark.parametrize(["given", "missing"], [["USER", "PASSWORD"], ["PASSWORD", "USER"]])
+def test_half_a_login_of_the_broker(given, missing, environment):
+    """A login of the broker, that is only half set, is a mistake. The message names the missing part."""
+    environment.setenv(f"MQTT_CLIENT_{given}", "hidden-value")
+
+    with pytest.raises(SettingsError) as error:
+        load_settings(MqttSettings)
+
+    assert str(error.value) == (
+        f"Invalid settings:\n  MQTT_*: MQTT_CLIENT_{missing} is not set, but MQTT_CLIENT_{given} is. Set"
+        f" MQTT_CLIENT_{missing} (or MQTT_CLIENT_{missing}_FILE) to log in to the broker, or remove MQTT_CLIENT_{given}"
+        " to connect without a login."
+    )
+    assert "hidden-value" not in str(error.value)
 
 
 @pytest.mark.parametrize(
@@ -186,6 +208,7 @@ def test_the_passwords_of_the_daemon_are_never_shown(environment):
     environment.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")
     environment.setenv("CONFIG_DATABASE_USER", "kraken")
     environment.setenv("CONFIG_DATABASE_PASSWORD", "hidden-pw")
+    environment.setenv("MQTT_CLIENT_USER", "kraken")
     environment.setenv("MQTT_CLIENT_PASSWORD", "hidden-pw")
 
     database, mqtt = load_settings(DatabaseSettings, MqttSettings)
