@@ -668,6 +668,7 @@ def test_the_migrations_of_kraken_can_be_loaded():
     load_migrations(MIGRATIONS_PATH)
     template = load_migration(MIGRATIONS_PATH, "_template")
     assert template.after_forward is None and template.after_backward is None
+    assert template.enabled
 
 
 @pytest.mark.asyncio

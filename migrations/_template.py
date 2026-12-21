@@ -10,6 +10,9 @@ database" in the README.
 # pylint: disable=invalid-name,unused-argument
 from typing import Any
 
+# Optional: ship the migration disabled. Kraken then only checks it with a dry run and keeps the current schema.
+# ENABLED = False
+
 
 async def forward(database: Any, session: Any) -> None:
     """Migrate the database to the new schema. Pass the session to each query, so that it is part of the transaction."""
