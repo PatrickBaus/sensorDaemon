@@ -4,9 +4,9 @@
 Copy this template to a module named after the current time (UTC) and the change, e.g.
 `cp migrations/_template.py "migrations/$(date -u +%Y-%m-%dT%H%M%SZ)_<name>.py"`.
 
-A migration works on the documents as they are stored (pymongo), e.g. with `update_many()`. It must not import the models
-of Kraken (`database.models`, `kraken_config_models`), because they change with the schema, while a migration converts
-the documents of the schema it was written for, forever. Kraken creates the indexes from its models after migrating.
+A migration works on the documents as they are stored (pymongo), e.g. with `update_many()`. It must not import the
+models of Kraken (`database.models`, `kraken_config_models`), because they change with the schema, while a migration
+converts the documents of the schema it was written for, forever. Kraken creates the indexes from its models after migrating.
 Keep it short: MongoDB aborts a transaction after 60 s by default. Test it like the ones in `tests/migrations`.
 """
 
