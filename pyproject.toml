@@ -130,7 +130,7 @@ docs = [
 ]
 lint = [
     "mypy~=2.5.0",
-    "pylint~=4.2.0",
+    "pylint~=4.2.1",
     "pylint-pydantic~=0.4.1",
 ]
 # Regenerates the hash-pinned requirements.txt, see scripts/update-requirements.sh
