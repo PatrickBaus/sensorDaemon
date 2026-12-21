@@ -191,10 +191,16 @@ def test_the_sids_and_the_topics_are_unique_within_a_sensor(  # pylint: disable=
         adapter.validate_python(document | {"channels": [first, duplicate]})
 
 
+def test_a_sid_may_be_negative():
+    """A LabNode uses negative sids, e.g. -11."""
+    channels = [LABNODE["channels"][0] | {"sid": -11}]
+
+    assert SENSOR_ADAPTER.validate_python(LABNODE | {"channels": channels}).channels[0].sid == -11
+
+
 @pytest.mark.parametrize(
     "document, channel_change",
     [
-        (TINKERFORGE, {"sid": -1}),
         (TINKERFORGE, {"topic": ""}),
         (TINKERFORGE, {"interval": -1}),
         (TINKERFORGE, {"interval": 2**32 / 1000}),  # The devices store the period as uint32 in ms
@@ -204,7 +210,7 @@ def test_the_sids_and_the_topics_are_unique_within_a_sensor(  # pylint: disable=
     ],
 )
 def test_the_limits_of_a_channel(document, channel_change):
-    """The sid, the topic and the settings of the devices are checked."""
+    """The topic and the settings of the devices are checked."""
     channels = [document["channels"][0] | channel_change]
 
     with pytest.raises(ValidationError):

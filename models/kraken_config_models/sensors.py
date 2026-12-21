@@ -44,11 +44,11 @@ from .models import DeviceDocument, FunctionCall
 class Channel(BaseModel):
     """
     A channel of a sensor: one of the readings of the sensor, published on its own topic. `sid` is the number of the
-    reading, e.g. the index of a value read from a generic sensor.
+    reading, e.g. the index of a value read from a generic sensor. It may be negative, e.g. for a LabNode.
     """
 
     # pylint: disable=too-few-public-methods
-    sid: int = Field(ge=0)
+    sid: int
     topic: str = Field(min_length=1)
     unit: str = ""  # Empty, e.g. for a dimensionless value
     description: str = ""
