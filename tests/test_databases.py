@@ -6,14 +6,12 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 from uuid import uuid4
 
 import pymongo
 import pytest
-import pytest_asyncio
-from beanie import init_beanie
-from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockDatabase
+from pymongo import AsyncMongoClient
 
 import databases
 from async_event_bus import TopicNotRegisteredError, event_bus
@@ -67,19 +65,20 @@ class FakeCollection:  # pylint: disable=too-few-public-methods
         self.change_streams = list(change_streams)
         self.resume_after = []
 
-    def watch(self, _pipeline, full_document, resume_after):  # pylint: disable=unused-argument
+    async def watch(self, _pipeline, full_document, resume_after):  # pylint: disable=unused-argument
         """Return the next fake change stream and record the resume token used."""
         self.resume_after.append(resume_after)
         return self.change_streams.pop(0)
 
 
-def fake_model(collection, model_validate=lambda document: document):
-    """Create a database model that is backed by a fake collection."""
-    return SimpleNamespace(
-        get_motor_collection=lambda: collection,
-        get_settings=lambda: SimpleNamespace(name="Test"),
-        model_validate=model_validate,
-    )
+def fake_model(model_validate=lambda document: document):
+    """Create a database model of the collection Test."""
+    return SimpleNamespace(collection=SimpleNamespace(name="Test"), model_validate=model_validate)
+
+
+def monitoring_context(collection) -> databases.Context:
+    """Create a context, whose database holds the fake collection Test."""
+    return databases.Context(topic="test", database=cast(Any, {"Test": collection}))
 
 
 def delete_change(token):
@@ -109,9 +108,9 @@ async def test_monitor_database_resumes_after_connection_loss():
             FakeChangeStream([delete_change("token-2")]),
         ]
     )
-    context = databases.Context(topic="test")
+    context = monitoring_context(collection)
 
-    changes = await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 2), 1)
+    changes = await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 2), 1)
 
     assert [change_type for change_type, _ in changes] == [ChangeType.REMOVE, ChangeType.REMOVE]
     assert collection.resume_after == [None, "token-1"]
@@ -127,10 +126,10 @@ async def test_monitor_database_drops_a_resume_token_that_is_no_longer_valid(cap
             FakeChangeStream([delete_change("token-2")]),
         ]
     )
-    context = databases.Context(topic="test")
+    context = monitoring_context(collection)
 
     with caplog.at_level("ERROR"):
-        await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 2), 1)
+        await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 2), 1)
 
     assert collection.resume_after == [None, "token-1", None]
     assert "Changes made while disconnected may have been missed" in caplog.text
@@ -146,8 +145,8 @@ async def test_monitor_database_skips_invalid_documents(caplog):
         "fullDocument": {"interval": 1000, "topic": "sensors/test", "unit": "K"},
     }
     collection = FakeCollection([FakeChangeStream([invalid, valid])])
-    context = databases.Context(topic="test")
-    model = fake_model(collection, model_validate=TinkerforgeSensorConfigModel.model_validate)
+    context = monitoring_context(collection)
+    model = fake_model(model_validate=TinkerforgeSensorConfigModel.model_validate)
 
     with caplog.at_level("ERROR"):
         changes = await asyncio.wait_for(take(context._monitor_database(model, timeout=0), 1), 1)
@@ -160,7 +159,8 @@ async def test_monitor_database_skips_invalid_documents(caplog):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# The connection and the contexts that serve the configs. The queries run on an in-memory MongoDB (mongomock-motor).
+# The connection and the contexts that serve the configs. The queries run on the MongoDB replica set of the tests (see
+# tests/conftest.py), the handling of the errors on mocks.
 # ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -177,12 +177,32 @@ def unauthorized(command: str = "find") -> pymongo.errors.OperationFailure:
     return pymongo.errors.OperationFailure(message, code=13, details=details)
 
 
-@pytest_asyncio.fixture(name="database")
-async def database_fixture():
-    """An empty in-memory configuration database."""
-    database: AsyncMongoMockDatabase[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard").sensor_config
-    await init_beanie(database=database, document_models=databases.DOCUMENT_MODELS)
-    return database
+def offline_database(monkeypatch, clients: int = 1) -> SimpleNamespace:
+    """
+    Let databases.MongoDb connect to no database. Its clients do not connect, until they are used, and the migration
+    and the creation of the indexes are mocks.
+
+    Returns
+    -------
+    SimpleNamespace
+        The `clients` created in turn, whose `close()` is a mock, and the mocks `migrate` and `create_indexes`
+    """
+    created: list[AsyncMongoClient[dict[str, Any]]] = []
+    for _ in range(clients):
+        client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient("mongodb://db.example:27017")
+        client.close = AsyncMock(wraps=client.close)  # type: ignore[method-assign]
+        created.append(client)
+    monkeypatch.setattr(databases, "AsyncMongoClient", Mock(side_effect=created))
+    mocks = SimpleNamespace(clients=created, migrate=AsyncMock(), create_indexes=AsyncMock())
+    monkeypatch.setattr(databases, "migrate", mocks.migrate)
+    monkeypatch.setattr(databases.MongoDb, "_MongoDb__drop_outdated_unique_indexes", AsyncMock())
+    monkeypatch.setattr(databases.MongoDb, "_MongoDb__create_indexes", mocks.create_indexes)
+    return mocks
+
+
+async def insert(database, document: DeviceDocument) -> None:
+    """Store a document in its collection, like a program, that edits the configs, does."""
+    await database[document.collection.name].insert_one(document.model_dump(by_alias=True))
 
 
 def host_document():
@@ -250,32 +270,79 @@ def test_the_hostname_does_not_contain_the_credentials(host, expected):
 
 
 @pytest.mark.asyncio
-async def test_an_outdated_unique_index_is_replaced(monkeypatch, caplog):
+async def test_the_client_is_configured_like_the_database(daemon_database):
+    """The client connects to the host of the settings, stores the uuids in the standard format and is closed again."""
+    mongodb = databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017")
+    async with mongodb:
+        assert mongodb.database.name == daemon_database.name
+    kwargs = databases.AsyncMongoClient.call_args.kwargs  # type: ignore[attr-defined]
+    assert kwargs["host"] == "mongodb://db.example:27017"
+    assert kwargs["uuidRepresentation"] == "standard"
+    with pytest.raises(AssertionError, match="Not connected"):
+        _ = mongodb.database
+
+
+@pytest.mark.asyncio
+async def test_the_unique_indexes_of_the_collections_are_created(daemon_database):
+    """The daemon creates the unique index of each collection, that the shared collection metadata describes."""
+    async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
+        pass
+
+    for model in databases.DOCUMENT_MODELS:
+        indexes = await daemon_database[model.collection.name].index_information()
+        unique_indexes = [
+            (tuple(field for field, _ in index["key"]), index.get("partialFilterExpression"))
+            for index in indexes.values()
+            if index.get("unique")
+        ]
+        assert unique_indexes == [(model.collection.unique_fields, model.collection.unique_filter)], model
+
+
+@pytest.mark.asyncio
+async def test_only_one_enabled_host_may_use_a_hostname_and_port(daemon_database):
+    """A hostname may move to another device, so a disabled host may keep it. Two enabled hosts may not share it."""
+    async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
+        pass
+    host = host_document().model_dump(exclude={"id", "enabled"})
+
+    await insert(daemon_database, SensorHostModel(**host, enabled=True))
+    await insert(daemon_database, SensorHostModel(**host, enabled=False))
+    await insert(daemon_database, SensorHostModel(**host, enabled=False))
+    await insert(daemon_database, SensorHostModel(**{**host, "port": 1235}, enabled=True))
+    with pytest.raises(pymongo.errors.DuplicateKeyError):
+        await insert(daemon_database, SensorHostModel(**host, enabled=True))
+
+
+@pytest.mark.asyncio
+async def test_an_outdated_unique_index_is_replaced(daemon_database, caplog):
     """
     Older versions created a unique index on (hostname, port) of all hosts. It has the same name as the index of the
-    enabled hosts, so MongoDB does not create the new one. It is replaced, other indexes are kept.
+    enabled hosts, and MongoDB does not create an index with the name of an existing one, that has other options. It is
+    replaced, so that the new one only applies to the enabled hosts. Other indexes are kept.
     """
-    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
-    hosts = client.sensor_config.SensorHost
+    hosts = daemon_database.SensorHost
     await hosts.create_index([("hostname", 1), ("port", 1)], unique=True)
     await hosts.create_index([("label", 1)])
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
 
     with caplog.at_level("WARNING"):
-        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
-            pass
-        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
-            pass  # The index is up to date now
+        for _ in range(2):  # The second time, the index is up to date
+            async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
+                pass
 
-    assert caplog.text.count("Replacing the index hostname_1_port_1 of the SensorHost collection") == 1
+    replaced = [message for message in caplog.messages if message.startswith("Worker (MongoDB): Replacing the index")]
+    assert replaced == [
+        "Worker (MongoDB): Replacing the index hostname_1_port_1 of the SensorHost collection by the unique index of"
+        " the documents matching {'enabled': True}."
+    ]
     indexes = await hosts.index_information()
+    assert indexes["hostname_1_port_1"]["unique"] is True
     assert indexes["hostname_1_port_1"]["partialFilterExpression"] == {"enabled": True}
     assert "label_1" in indexes
     host = host_document().model_dump(exclude={"id", "enabled"})
     for enabled in (True, False, False):
-        await SensorHostModel(**host, enabled=enabled).insert()
+        await insert(daemon_database, SensorHostModel(**host, enabled=enabled))
     with pytest.raises(pymongo.errors.DuplicateKeyError):
-        await SensorHostModel(**host, enabled=True).insert()
+        await insert(daemon_database, SensorHostModel(**host, enabled=True))
 
 
 @pytest.mark.parametrize(
@@ -291,58 +358,54 @@ async def test_an_outdated_unique_index_is_replaced(monkeypatch, caplog):
 @pytest.mark.asyncio
 async def test_the_configs_are_served_if_the_indexes_cannot_be_created(monkeypatch, caplog, error, message):
     """An error while creating the indexes is logged once. The daemon runs without the indexes instead of retrying."""
-    init = AsyncMock(side_effect=[error, None])
-    monkeypatch.setattr(databases, "init_beanie", init)
-    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+    database = offline_database(monkeypatch)
+    database.create_indexes.side_effect = error
 
-    with caplog.at_level("ERROR"):
+    with caplog.at_level("INFO"):
         async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
             pass
 
     assert caplog.text.count("Cannot create the indexes of the config database") == 1
     assert message in caplog.text
-    assert init.await_count == 2
-    assert init.await_args is not None
-    assert init.await_args.kwargs["skip_indexes"] is True
+    assert "Successfully connected to database" in caplog.text
+    assert database.create_indexes.await_count == 1
 
 
 @pytest.mark.asyncio
-async def test_existing_duplicates_are_logged_and_the_indexes_skipped(monkeypatch, caplog):
-    """Enabled hosts, that share a hostname and port, from before the index, do not stop the daemon."""
-    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
-    await init_beanie(database=client.sensor_config, document_models=databases.DOCUMENT_MODELS, skip_indexes=True)
+async def test_existing_duplicates_are_logged_and_the_indexes_skipped(daemon_database, caplog):
+    """
+    MongoDB refuses to create a unique index over duplicates. Enabled hosts, that share a hostname and port, from before
+    the index, are logged and do not stop the daemon. The configs are still served.
+    """
     host = host_document().model_dump(exclude={"id", "enabled"})
     for label, enabled in (("Old", True), ("New", True), ("Disabled", False)):
-        await SensorHostModel(**{**host, "label": label}, enabled=enabled).insert()
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+        await insert(daemon_database, SensorHostModel(**{**host, "label": label}, enabled=enabled))
 
     with caplog.at_level("ERROR"):
-        async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
+        async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
             pass
 
-    assert caplog.text.count("Cannot create the unique index of the SensorHost collection") == 1
-    assert "The configs 'Old', 'New' share hostname='192.0.2.1', port=1234" in caplog.text
-    assert "Disabled" not in caplog.text
-    indexes = await client.sensor_config.SensorHost.index_information()
+    assert caplog.messages == [
+        "Worker (MongoDB): Cannot create the unique index of the SensorHost collection. The configs 'Old', 'New' share"
+        " hostname='192.0.2.1', port=1234. Running without the indexes until the duplicates are fixed."
+    ]
+    indexes = await daemon_database.SensorHost.index_information()
     assert not any(index.get("unique") for index in indexes.values())
-    assert len(await SensorHostModel.find_all().to_list()) == 3
+    assert await daemon_database.SensorHost.count_documents({}) == 3
 
 
 @pytest.mark.asyncio
 async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, caplog):
     """The connection is retried until the database is reachable. The error is logged once."""
-    init = AsyncMock(side_effect=[pymongo.errors.AutoReconnect("down"), pymongo.errors.AutoReconnect("down"), None])
-    monkeypatch.setattr(databases, "init_beanie", init)
-    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
-    monkeypatch.setattr(databases.asyncio, "sleep", AsyncMock())
+    database = offline_database(monkeypatch, clients=3)
+    database.migrate.side_effect = [pymongo.errors.AutoReconnect("down"), pymongo.errors.AutoReconnect("down"), None]
+    monkeypatch.setattr(databases, "asyncio", SimpleNamespace(sleep=AsyncMock()))  # Not the one pymongo uses
 
     with caplog.at_level("INFO"):
         async with databases.MongoDb(database="sensor_config", host="mongodb://user:secret@db.example:27017"):
-            pass
+            assert [client.close.await_count for client in database.clients] == [1, 1, 0]
 
-    assert init.await_count == 3
+    assert database.migrate.await_count == 3
     assert caplog.text.count("Cannot connect to the config database at db.example:27017") == 1
     assert "Successfully connected to database (db.example:27017)" in caplog.text
     assert "secret" not in caplog.text
@@ -351,23 +414,17 @@ async def test_connecting_retries_until_the_database_is_reachable(monkeypatch, c
 @pytest.mark.asyncio
 async def test_connecting_retries_while_the_login_is_refused(monkeypatch, caplog):
     """A database, that refuses the login or the queries, is tried again every few seconds. It is logged once."""
-    init = AsyncMock(side_effect=[unauthorized(), unauthorized(), None])
-    monkeypatch.setattr(databases, "init_beanie", init)
-    clients: list[AsyncMongoMockClient[dict[str, Any]]] = [
-        AsyncMongoMockClient(uuidRepresentation="standard") for _ in range(3)
-    ]
-    closes = [Mock() for _ in clients]
-    for client, close in zip(clients, closes):
-        client.close = close  # type: ignore[method-assign]
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(side_effect=clients))
+    database = offline_database(monkeypatch, clients=3)
+    database.create_indexes.side_effect = [unauthorized(), unauthorized(), None]
     sleep = AsyncMock()
-    monkeypatch.setattr(databases.asyncio, "sleep", sleep)
+    monkeypatch.setattr(databases, "asyncio", SimpleNamespace(sleep=sleep))  # Not the one pymongo uses
 
     with caplog.at_level("INFO"):
         async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
-            pass
+            # The clients, that were refused, are closed
+            assert [client.close.await_count for client in database.clients] == [1, 1, 0]
 
-    assert init.await_count == 3
+    assert database.create_indexes.await_count == 3
     errors = [record for record in caplog.records if record.levelname == "ERROR"]
     assert [record.getMessage() for record in errors] == [
         "Worker (MongoDB): Cannot use the config database at mongodb://db.example:27017: The config database refused"
@@ -377,18 +434,27 @@ async def test_connecting_retries_while_the_login_is_refused(monkeypatch, caplog
     assert errors[0].exc_info is None
     assert "Running without the indexes" not in caplog.text  # A refused login is not taken for a broken index
     assert sleep.await_args_list == [call(databases.RETRY_INTERVAL)] * 2
-    assert [close.call_count for close in closes] == [1, 1, 0]  # The clients, that were refused, are closed
+    assert [client.close.await_count for client in database.clients] == [1, 1, 1]  # Closed when leaving the context
 
 
 @pytest.mark.asyncio
 async def test_connecting_raises_other_failures(monkeypatch):
-    """Other failures of the database, e.g. a broken migration, are not retried here."""
-    monkeypatch.setattr(databases, "init_beanie", AsyncMock(side_effect=pymongo.errors.OperationFailure("broken")))
-    client: AsyncMongoMockClient[dict[str, Any]] = AsyncMongoMockClient(uuidRepresentation="standard")
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", Mock(return_value=client))
+    """Other failures of the database, e.g. a broken migration, are not retried here. The client is closed."""
+    database = offline_database(monkeypatch)
+    database.migrate.side_effect = pymongo.errors.OperationFailure("broken")
 
     with pytest.raises(pymongo.errors.OperationFailure, match="broken"):
         async with databases.MongoDb(database="sensor_config", host="mongodb://db.example:27017"):
+            pass
+
+    assert database.clients[0].close.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_host_is_raised():
+    """A host, that is not a MongoDB URI, is a mistake in the settings. It is not retried."""
+    with pytest.raises(ValueError, match="Port contains non-digit characters"):
+        async with databases.MongoDb(database="sensor_config", host="db.example:port"):
             pass
 
 
@@ -412,21 +478,22 @@ async def test_the_host_context_retries_listing_the_hosts(monkeypatch, caplog):
     If the hosts cannot be listed, the error is logged once, without a traceback, and the query is repeated, until it
     succeeds. A host is only listed once.
     """
-    first, second = host_document(), host_document()
+    first, second = {"_id": uuid4()}, {"_id": uuid4()}
     queries = [
         FailingQuery([first], error=unauthorized()),
         FailingQuery([], error=unauthorized()),
         FailingQuery([first, second]),
     ]
-    monkeypatch.setattr(SensorHostModel, "find_all", Mock(side_effect=queries))
+    hosts = Mock(find=Mock(side_effect=queries))
     sleep = AsyncMock()
-    monkeypatch.setattr(databases.asyncio, "sleep", sleep)
+    monkeypatch.setattr(databases, "asyncio", SimpleNamespace(sleep=sleep))  # Not the one pymongo uses
 
     with caplog.at_level("INFO"):
-        async with databases.HostContext():
+        async with databases.HostContext(cast(Any, {"SensorHost": hosts})):
             found = [uuid async for uuid in await event_bus.call("db_autodiscovery_sensors/get")]
 
-    assert found == [first.id, second.id]
+    assert found == [first["_id"], second["_id"]]
+    assert hosts.find.call_args_list == [call({}, {"_id": True})] * 3  # Only the ids are read
     errors = [record for record in caplog.records if record.levelname == "ERROR"]
     assert [record.getMessage() for record in errors] == [
         "Error while listing the hosts of the database: The config database refused the operation (error code 13)."
@@ -441,8 +508,10 @@ async def test_the_host_context_retries_listing_the_hosts(monkeypatch, caplog):
 @pytest.mark.asyncio
 async def test_the_base_context_must_be_implemented():
     """The base class of the contexts only defines the interface."""
-    context = databases.Context(topic="test")
+    database = MagicMock()
+    context = databases.Context(topic="test", database=database)
     assert context.topic == "test"
+    assert context.database is database
     with pytest.raises(NotImplementedError):
         async with context:
             pass
@@ -466,30 +535,23 @@ async def test_the_base_context_must_be_implemented():
 )
 def test_database_errors_are_logged_once(error_code, message, caplog):
     """Each error is logged with a description. A repeated error is not logged again."""
-    context = databases.Context(topic="test")
-    model = cast(type[DeviceDocument], SimpleNamespace(get_settings=lambda: SimpleNamespace(name="SensorHost")))
+    context = databases.Context(topic="test", database=MagicMock())
     with caplog.at_level("INFO"):
-        context._log_database_error(model, error_code, previous_error_code=0)
-        context._log_database_error(model, error_code, previous_error_code=error_code)
+        context._log_database_error(SensorHostModel, error_code, previous_error_code=0)
+        context._log_database_error(SensorHostModel, error_code, previous_error_code=error_code)
     assert caplog.text.count(message) == 1
     assert "Worker (SensorHost database)" in caplog.text
-
-
-def test_the_name_of_a_model_without_settings():
-    """A model without a collection name is named by its class."""
-    model = cast(type[DeviceDocument], SimpleNamespace(get_settings=lambda: None))
-    assert databases.Context._database_name(model) == str(model)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
 async def test_the_contexts_serve_the_configs(
-    database, context_class, model, document, key
+    mongodb_database, context_class, model, document, key
 ):  # pylint: disable=unused-argument
     """On entering, a context offers the configs on the event bus and announces that it is ready."""
     stored = document()
-    await stored.insert()
-    context = context_class()
+    await insert(mongodb_database, stored)
+    context = context_class(mongodb_database)
     status = event_bus.subscribe(f"{context.topic}/status_update")
     ready = asyncio.ensure_future(anext(status))
     await asyncio.sleep(0)
@@ -497,7 +559,12 @@ async def test_the_contexts_serve_the_configs(
     async with context:
         assert await asyncio.wait_for(ready, timeout=1) is True
         config = await event_bus.call(f"{context.topic}/get_config", key(stored))
-        assert config["uuid"] == stored.id and "id" not in config
+        assert config == stored.model_dump(exclude={"id", "date_created", "date_modified"}) | {
+            "date_created": config["date_created"],
+            "date_modified": config["date_modified"],
+            "uuid": stored.id,
+        }
+        assert "id" not in config and list(config)[-1] == "uuid"
         unknown = -1 if isinstance(key(stored), int) else uuid4()
         assert await event_bus.call(f"{context.topic}/get_config", unknown) is None
 
@@ -507,17 +574,35 @@ async def test_the_contexts_serve_the_configs(
 
 
 @pytest.mark.asyncio
-async def test_the_host_context_lists_all_hosts(database):  # pylint: disable=unused-argument
+async def test_the_host_context_lists_all_hosts(mongodb_database):
     """The host context lists the ids of all hosts, so that they can be started."""
     hosts = [host_document(), host_document()]
     hosts[1].port = 4321  # (hostname, port) is unique
     for host in hosts:
-        await host.insert()
+        await insert(mongodb_database, host)
 
-    async with databases.HostContext():
+    async with databases.HostContext(mongodb_database):
         found = [uuid async for uuid in await event_bus.call("db_autodiscovery_sensors/get")]
 
     assert sorted(found) == sorted(host.id for host in hosts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
+async def test_an_invalid_config_in_the_database_is_not_served(
+    mongodb_database, caplog, context_class, model, document, key
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """A stored config, that is not valid, is logged and not served."""
+    stored = document()
+    await mongodb_database[model.collection.name].insert_one(
+        stored.model_dump(by_alias=True) | {"date_created": "not a date"}
+    )
+
+    with caplog.at_level("ERROR"):
+        async with context_class(mongodb_database) as context:
+            assert await event_bus.call(f"{context.topic}/get_config", key(stored)) is None
+
+    assert "date_created" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -534,18 +619,18 @@ async def test_the_host_context_lists_all_hosts(database):  # pylint: disable=un
     ids=["invalid", "reconnect", "replica set starting", "failure", "error"],
 )
 async def test_errors_while_querying_a_config(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    database, monkeypatch, caplog, context_class, model, document, key, errors, returns_config, log
+    monkeypatch, caplog, context_class, model, document, key, errors, returns_config, log
 ):  # pylint: disable=unused-argument
     """
     A config that cannot be read is None. While the database is not available, the query is repeated. Errors are
     logged.
     """
     stored = document()
-    monkeypatch.setattr(model, "find_one", AsyncMock(side_effect=[*errors, stored]))
-    monkeypatch.setattr(databases.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(databases.Context, "_find_one", AsyncMock(side_effect=[*errors, stored]))
+    monkeypatch.setattr(databases, "asyncio", SimpleNamespace(sleep=AsyncMock()))  # Not the one pymongo uses
 
     with caplog.at_level("INFO"):
-        async with context_class() as context:
+        async with context_class(MagicMock()) as context:
             config = await event_bus.call(f"{context.topic}/get_config", key(stored))
 
     assert (config is not None) == returns_config
@@ -556,13 +641,13 @@ async def test_errors_while_querying_a_config(  # pylint: disable=too-many-argum
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
-async def test_the_contexts_publish_the_changes(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    database, monkeypatch, context_class, model, document, key
+async def test_the_contexts_publish_the_changes(
+    monkeypatch, context_class, model, document, key
 ):  # pylint: disable=unused-argument
     """The changes of the database are published on the event bus, so that the sensors can be reconfigured."""
     changed = document()
     removed_uuid = uuid4()
-    context = context_class()
+    context = context_class(MagicMock())
     expected = {
         databases.HostContext: [
             (f"nodes/by_uuid/{changed.id}/update", "config"),
@@ -620,9 +705,9 @@ async def test_monitor_database_converts_the_changes():
             )
         ]
     )
-    context = databases.Context(topic="test")
+    context = monitoring_context(collection)
 
-    changes = await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 4), 1)
+    changes = await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 4), 1)
 
     assert changes == [
         (ChangeType.UPDATE, "updated"),
@@ -638,9 +723,9 @@ async def test_monitor_database_continues_after_the_end_of_a_change_stream():
     collection = FakeCollection(
         [FakeChangeStream([delete_change("token-1")], end=True), FakeChangeStream([delete_change("token-2")])]
     )
-    context = databases.Context(topic="test")
+    context = monitoring_context(collection)
 
-    await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 2), 1)
+    await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 2), 1)
 
     assert collection.resume_after == [None, "token-1"]
 
@@ -672,10 +757,10 @@ async def test_monitor_database_continues_after_the_end_of_a_change_stream():
 async def test_monitor_database_reconnects_after_errors(error, message, caplog):
     """Errors of the change stream are logged and the change stream is opened again."""
     collection = FakeCollection([FakeChangeStream([], error=error), FakeChangeStream([delete_change("token-1")])])
-    context = databases.Context(topic="test")
+    context = monitoring_context(collection)
 
     with caplog.at_level("ERROR"):
-        await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 1), 1)
+        await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 1), 1)
 
     assert message in caplog.text
     assert "clusterTime" not in caplog.text and "secret-hash" not in caplog.text
@@ -691,10 +776,40 @@ async def test_monitor_database_drops_the_resume_token_if_resuming_fails(caplog)
             FakeChangeStream([delete_change("token-2")]),
         ]
     )
-    context = databases.Context(topic="test")
+    context = monitoring_context(collection)
 
     with caplog.at_level("ERROR"):
-        await asyncio.wait_for(take(context._monitor_database(fake_model(collection), timeout=0), 2), 1)
+        await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 2), 1)
 
     assert collection.resume_after == [None, None]
     assert "Changes made while disconnected may have been missed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_monitor_database_watches_the_collection_of_the_model(mongodb_database, monkeypatch):
+    """The changes of the collection of a model are read from its change stream and validated with the model."""
+    context = databases.TinkerforgeContext(mongodb_database)
+    stream_opened = asyncio.Event()
+    log_database_error = context._log_database_error
+
+    def log_and_notify(database_model, error_code, previous_error_code):
+        log_database_error(database_model, error_code, previous_error_code)
+        if error_code is None:
+            stream_opened.set()
+
+    monkeypatch.setattr(context, "_log_database_error", log_and_notify)
+    reader = asyncio.create_task(take(context._monitor_database(TinkerforgeSensorModel, timeout=0), 3))
+    await asyncio.wait_for(stream_opened.wait(), 10)
+    bricklet = tinkerforge_document()
+    bricklets = mongodb_database[TinkerforgeSensorModel.collection.name]
+
+    await insert(mongodb_database, bricklet)
+    await bricklets.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
+    await bricklets.delete_one({"_id": bricklet.id})
+    (added_type, added), (updated_type, updated), removed = await asyncio.wait_for(reader, 10)
+
+    assert (added_type, updated_type) == (ChangeType.ADD, ChangeType.UPDATE)
+    assert isinstance(added, TinkerforgeSensorModel) and isinstance(updated, TinkerforgeSensorModel)
+    assert (added.id, added.label, updated.id, updated.label) == (bricklet.id, "Bricklet", bricklet.id, "Renamed")
+    assert added.config == bricklet.config
+    assert removed == (ChangeType.REMOVE, bricklet.id)

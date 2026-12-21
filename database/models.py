@@ -3,17 +3,18 @@ This file contains all database data models that represent either sensor
 hosts/nodes or sensors.
 
 The fields, defaults and validators are defined by the plain pydantic models of the package `kraken_config_models`
-(see models/ in this repository). The documents here add beanie and the settings of the collections. The order of the
-base classes keeps the order of the fields, and therefore of the keys of model_dump(), the same as before the split.
+(see models/ in this repository). The documents here add the id stored as the `_id` of a MongoDB document, the
+collection of each document and the units of old configs, that are stored as an ObjectId. The order of the base classes
+keeps the order of the fields, and therefore of the keys of model_dump(), the same as before the split.
 """
 
+from typing import Annotated, Any, ClassVar
 from uuid import UUID, uuid4
 
 import kraken_config_models as config_models
-import pymongo
-from beanie import Document, PydanticObjectId
+from bson import ObjectId
 from kraken_config_models import CollectionMetadata, FunctionCall, HostBaseModel
-from pydantic import Field
+from pydantic import BeforeValidator, ConfigDict, Field
 
 __all__ = [
     "BaseDocument",
@@ -23,6 +24,7 @@ __all__ = [
     "HostBaseModel",
     "LabnodeSensorConfigModel",
     "LabnodeSensorModel",
+    "ObjectIdStr",
     "SensorHostModel",
     "TimeStampedDocument",
     "TinkerforgeSensorConfigModel",
@@ -30,29 +32,39 @@ __all__ = [
 ]
 
 
-def _unique_indexes(collection: CollectionMetadata) -> list[pymongo.IndexModel]:
-    """Return the unique index of a collection."""
-    keys = [(field, pymongo.ASCENDING) for field in collection.unique_fields]
-    if collection.unique_filter is None:
-        return [pymongo.IndexModel(keys, unique=True)]
-    return [pymongo.IndexModel(keys, unique=True, partialFilterExpression=collection.unique_filter)]
+def _object_id_to_str(value: Any) -> Any:
+    """Convert an ObjectId to its hex string, the way the drivers publish it. Other values are validated as a str."""
+    return str(value) if isinstance(value, ObjectId) else value
 
 
-class BaseDocument(config_models.BaseDocument, Document):  # pylint: disable=too-many-ancestors
-    """The base model used by all database entries. It makes sure that the id is a universally/globally unique id"""
-
-    # UUIDs instead of Beanie's default ObjectId; Beanie supports overriding the id type
-    id: UUID = Field(default_factory=uuid4)  # type: ignore[assignment]
+# A str, that may be stored as an ObjectId. Old configs reference a unit document by its ObjectId instead of naming the
+# unit.
+ObjectIdStr = Annotated[str, BeforeValidator(_object_id_to_str)]
 
 
-class TimeStampedDocument(BaseDocument, config_models.TimeStampedDocument):  # pylint: disable=too-many-ancestors
+class BaseDocument(config_models.BaseDocument):
+    """
+    The base model used by all database entries. It makes sure that the id is a universally/globally unique id. The
+    id is stored as the `_id` of the MongoDB document, model_dump() keeps the key `id`.
+    """
+
+    # The id can be set by either name: by `_id` from the database, by `id` in the code
+    model_config = ConfigDict(validate_by_name=True, validate_by_alias=True)
+
+    # The collection of the documents of a model, that is stored in the database
+    collection: ClassVar[CollectionMetadata]
+
+    id: UUID = Field(default_factory=uuid4, alias="_id")
+
+
+class TimeStampedDocument(BaseDocument, config_models.TimeStampedDocument):
     """
     A base class that implements a minimal audit trail by recording the
     creation date and the date of the last change.
     """
 
 
-class DeviceDocument(TimeStampedDocument, config_models.DeviceDocument):  # pylint: disable=too-many-ancestors
+class DeviceDocument(TimeStampedDocument, config_models.DeviceDocument):
     """The database base model used by device drivers."""
 
 
@@ -61,13 +73,7 @@ class SensorHostModel(DeviceDocument, config_models.SensorHostModel):  # pylint:
     An ethernet connected sensor host (inherited from the HostBaseModel).
     """
 
-    # pylint: disable=too-few-public-methods
-
-    class Settings:
-        """Defines the database 'table' name."""
-
-        name = config_models.SENSOR_HOST.name
-        indexes = _unique_indexes(config_models.SENSOR_HOST)
+    collection = config_models.SENSOR_HOST
 
 
 class TinkerforgeSensorConfigModel(config_models.TinkerforgeSensorConfigModel):
@@ -75,9 +81,7 @@ class TinkerforgeSensorConfigModel(config_models.TinkerforgeSensorConfigModel):
     The configuration of a sensor made by Tinkerforge GmbH.
     """
 
-    # pylint: disable=too-few-public-methods
-    # Old configs may reference a unit document by its ObjectId
-    unit: PydanticObjectId | str = ""  # type: ignore[assignment]
+    unit: ObjectIdStr = ""
 
 
 class TinkerforgeSensorModel(
@@ -87,14 +91,9 @@ class TinkerforgeSensorModel(
     The configuration of a sensor node, which is called a stack by Tinkerforge.
     """
 
-    # pylint: disable=too-few-public-methods
+    collection = config_models.TINKERFORGE_SENSOR
+
     config: dict[str, TinkerforgeSensorConfigModel]  # type: ignore[assignment]  # bson does not allow int keys
-
-    class Settings:  # pylint: disable=too-few-public-methods
-        """Sets the index used. Also defines the database 'table' name."""
-
-        name = config_models.TINKERFORGE_SENSOR.name
-        indexes = _unique_indexes(config_models.TINKERFORGE_SENSOR)
 
 
 class LabnodeSensorConfigModel(config_models.LabnodeSensorConfigModel):
@@ -102,28 +101,18 @@ class LabnodeSensorConfigModel(config_models.LabnodeSensorConfigModel):
     The configuration of a LabNode sensor.
     """
 
-    # pylint: disable=too-few-public-methods
-    # Old configs may reference a unit document by its ObjectId
-    unit: PydanticObjectId | str = ""  # type: ignore[assignment]
+    unit: ObjectIdStr = ""
 
 
 class LabnodeSensorModel(DeviceDocument, config_models.LabnodeSensorModel):  # pylint: disable=too-many-ancestors
     """Labnode driver config"""
 
+    collection = config_models.LABNODE_SENSOR
+
     config: dict[str, LabnodeSensorConfigModel]  # type: ignore[assignment]  # bson does not allow int keys
-
-    class Settings:  # pylint: disable=too-few-public-methods
-        """Sets the index used. Also defines the database 'table' name."""
-
-        name = config_models.LABNODE_SENSOR.name
-        indexes = _unique_indexes(config_models.LABNODE_SENSOR)
 
 
 class GenericSensorModel(DeviceDocument, config_models.GenericSensorModel):  # pylint: disable=too-many-ancestors
     """Generic driver config. Used by the GPIB/SCPI devices."""
 
-    class Settings:  # pylint: disable=too-few-public-methods
-        """Sets the index used. Also defines the database 'table' name."""
-
-        name = config_models.GENERIC_SENSOR.name
-        indexes = _unique_indexes(config_models.GENERIC_SENSOR)
+    collection = config_models.GENERIC_SENSOR

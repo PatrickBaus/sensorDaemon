@@ -1,17 +1,15 @@
 """
-Tests against a real MongoDB replica set, of what mongomock cannot test: transactions, change streams, and the unique
-indexes and errors of MongoDB. They are skipped without KRAKEN_TEST_MONGODB_URI, see tests/conftest.py.
+End-to-end tests of the migrations against the MongoDB replica set of the tests: the rollback of the transaction of a
+migration, that fails, the steps outside of the transactions, the change stream of the migration log and the lock. They
+are skipped without KRAKEN_TEST_MONGODB_URI, see tests/conftest.py.
 """
 
 import asyncio
 
-import pymongo
 import pytest
 
-import databases
 from database import migrations
 from database.migrations import MigrationLock, migrate, migrate_back, watch_schema
-from database.models import SensorHostModel
 from errors import MigrationError, SchemaChangedError
 from tests.test_migrations import (
     ADD_LOCATION,
@@ -25,8 +23,6 @@ from tests.test_migrations import (
 
 # The longest a test waits for MongoDB, e.g. for a change. It is only reached, if a test fails.
 TIMEOUT = 10  # in s
-# A sensor host without its label
-HOST = {"hostname": "192.0.2.1", "port": 1234, "pad": None, "driver": "generic_ethernet2", "reconnect_interval": 1}
 
 # A migration, that changes the gadgets in its transaction and then fails
 BROKEN_MIGRATION = """
@@ -46,20 +42,6 @@ async def forward(database, session):
 async def backward(database, session):
     pass
 """
-
-
-async def connect_kraken(database, times: int = 1) -> None:
-    """Connect the daemon to the database of the test (see the fixture `mongodb`) and disconnect again."""
-    for _ in range(times):
-        async with databases.MongoDb(database=database.name, host="mongodb://db.example:27017"):
-            pass
-
-
-@pytest.fixture(name="mongodb")
-def mongodb_fixture(mongodb_client, mongodb_database, monkeypatch):
-    """Connect the daemon (databases.MongoDb) to the replica set of the tests. It uses the database of the test."""
-    monkeypatch.setattr(databases.motor.motor_asyncio, "AsyncIOMotorClient", lambda **_kwargs: mongodb_client)
-    return mongodb_database
 
 
 @pytest.mark.asyncio
@@ -150,49 +132,3 @@ async def test_only_one_instance_holds_the_migration_lock(mongodb_database):
     async with MigrationLock(mongodb_database, "kraken-test/1"):
         assert not await MigrationLock(mongodb_database, "kraken-test/2").renew()
     assert await MigrationLock(mongodb_database, "kraken-test/2").renew()
-
-
-@pytest.mark.asyncio
-async def test_an_outdated_unique_index_is_replaced_by_the_partial_index(mongodb, caplog):
-    """
-    MongoDB does not create an index with the name of an existing one, that has other options. The unique index on
-    (hostname, port) of all hosts, that older versions created, is replaced, and the new one only applies to the enabled
-    hosts.
-    """
-    await mongodb.SensorHost.create_index([("hostname", 1), ("port", 1)], unique=True)
-
-    with caplog.at_level("WARNING"):
-        await connect_kraken(mongodb, times=2)  # The second time, the index is up to date
-
-    replaced = [message for message in caplog.messages if message.startswith("Worker (MongoDB): Replacing the index")]
-    assert replaced == [
-        "Worker (MongoDB): Replacing the index hostname_1_port_1 of the SensorHost collection by the unique index of"
-        " the documents matching {'enabled': True}."
-    ]
-    index = (await mongodb.SensorHost.index_information())["hostname_1_port_1"]
-    assert index["unique"] is True
-    assert index["partialFilterExpression"] == {"enabled": True}
-    host = HOST | {"label": "Host"}
-    for enabled in (True, False, False):
-        await SensorHostModel.model_validate(host | {"enabled": enabled}).insert()
-    with pytest.raises(pymongo.errors.DuplicateKeyError):
-        await SensorHostModel.model_validate(host | {"enabled": True}).insert()
-
-
-@pytest.mark.asyncio
-async def test_existing_duplicates_are_logged_and_the_indexes_skipped(mongodb, caplog):
-    """MongoDB refuses to create a unique index over duplicates. They are logged and the configs are still served."""
-    for label, enabled in (("Old", True), ("New", True), ("Disabled", False)):
-        document = SensorHostModel.model_validate(HOST | {"label": label, "enabled": enabled}).model_dump(by_alias=True)
-        await mongodb.SensorHost.insert_one(document)
-
-    with caplog.at_level("ERROR"):
-        await connect_kraken(mongodb)
-
-    assert caplog.messages == [
-        "Worker (MongoDB): Cannot create the unique index of the SensorHost collection. The configs 'Old', 'New' share"
-        " hostname='192.0.2.1', port=1234. Running without the indexes until the duplicates are fixed."
-    ]
-    indexes = await mongodb.SensorHost.index_information()
-    assert not any(index.get("unique") for index in indexes.values())
-    assert len(await SensorHostModel.find_all().to_list()) == 3

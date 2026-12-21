@@ -1,8 +1,8 @@
 """
 The MongoDB collections of the configuration database, their documents and their unique indexes.
 
-This is plain data, so that a program without pymongo or beanie knows them. The Kraken daemon builds the settings of its
-beanie documents from it.
+This is plain data, so that a program without pymongo knows them. The Kraken daemon creates the unique indexes of the
+collections from it.
 """
 
 from dataclasses import dataclass

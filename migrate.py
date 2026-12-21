@@ -16,10 +16,11 @@ import asyncio
 import logging
 import socket
 import sys
+from typing import Any
 from uuid import uuid4
 
-import motor.motor_asyncio
 import pymongo.errors
+from pymongo import AsyncMongoClient
 
 from database.error_messages import format_error
 from database.migrations import MIGRATIONS_PATH, current_migration, latest_migration, migrate, migrate_back
@@ -46,7 +47,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 
 async def run(arguments: argparse.Namespace, settings: DatabaseSettings) -> None:
     """Run the command on the configuration database."""
-    client: motor.motor_asyncio.AsyncIOMotorClient = motor.motor_asyncio.AsyncIOMotorClient(
+    client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(
         **settings.parameters(), serverSelectionTimeoutMS=SERVER_SELECTION_TIMEOUT * 1000, uuidRepresentation="standard"
     )
     database = client[settings.name]
@@ -61,7 +62,7 @@ async def run(arguments: argparse.Namespace, settings: DatabaseSettings) -> None
             target = None if arguments.target == INITIAL else arguments.target
             await migrate_back(client, database, owner=owner, target=target, path=MIGRATIONS_PATH)
     finally:
-        client.close()
+        await client.close()
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -12,10 +12,10 @@ from typing import Any, AsyncGenerator, Self, Unpack
 from uuid import UUID, uuid4
 
 import kraken_config_models as config_models
-import motor.motor_asyncio
-import pymongo  # to access the error classes
-from beanie import Document, init_beanie
+import pymongo
 from pydantic import ValidationError
+from pymongo import AsyncMongoClient
+from pymongo.asynchronous.database import AsyncDatabase
 
 from async_event_bus import event_bus
 from data_types import ChangeType
@@ -31,8 +31,8 @@ from database.models import (
 )
 from database.parameters import DatabaseParams
 
-DOCUMENT_MODELS: list[type[Document]] = [
-    BaseDocument,
+# The documents of the collections read by the daemon
+DOCUMENT_MODELS: list[type[DeviceDocument]] = [
     SensorHostModel,
     TinkerforgeSensorModel,
     LabnodeSensorModel,
@@ -44,6 +44,26 @@ DOCUMENT_MODELS: list[type[Document]] = [
 RETRY_INTERVAL = 5
 
 
+def unique_indexes(collection: config_models.CollectionMetadata) -> list[pymongo.IndexModel]:
+    """
+    Return the unique index of a collection, as described by its metadata.
+
+    Parameters
+    ----------
+    collection: CollectionMetadata
+        The collection
+
+    Returns
+    -------
+    list of pymongo.IndexModel
+        The unique index
+    """
+    keys = [(field, pymongo.ASCENDING) for field in collection.unique_fields]
+    if collection.unique_filter is None:
+        return [pymongo.IndexModel(keys, unique=True)]
+    return [pymongo.IndexModel(keys, unique=True, partialFilterExpression=collection.unique_filter)]
+
+
 class MongoDb:
     """
     The Mongo DB abstraction for the settings database.
@@ -52,7 +72,7 @@ class MongoDb:
     def __init__(self, *, database: str, **kwargs: Unpack[DatabaseParams]) -> None:
         self.__params = kwargs
         self.__database = database
-        self.__client: motor.motor_asyncio.AsyncIOMotorClient | None = None
+        self.__client: AsyncMongoClient[dict[str, Any]] | None = None
         self.__logger = logging.getLogger(__name__)
         # The name of this instance for the migration lock
         self.__instance_name = f"{socket.gethostname()}/{uuid4()}"
@@ -66,14 +86,35 @@ class MongoDb:
             self.__params["host"].find("@") + 1 : last_occurance if last_occurance >= 0 else len(self.__params["host"])
         ]
 
+    @property
+    def database(self) -> AsyncDatabase[dict[str, Any]]:
+        """
+        Returns
+        -------
+        AsyncDatabase
+            The config database. Only available while connected.
+        """
+        assert self.__client is not None, "Not connected"
+        return self.__client[self.__database]
+
     async def __aenter__(self) -> Self:
-        await self.__connect()
+        try:
+            await self.__connect()
+        except BaseException:
+            await self.__close()
+            raise
         return self
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        pass
+        await self.__close()
+
+    async def __close(self) -> None:
+        """Close the connection to the database, if any."""
+        if self.__client is not None:
+            await self.__client.close()
+            self.__client = None
 
     async def __connect(self):
         """
@@ -88,7 +129,7 @@ class MongoDb:
                     "Worker (MongoDB): Connecting to database (%s).",
                     self.hostname,
                 )
-            self.__client = motor.motor_asyncio.AsyncIOMotorClient(
+            self.__client = AsyncMongoClient(
                 **self.__params, serverSelectionTimeoutMS=timeout * 1000, uuidRepresentation="standard"
             )
 
@@ -107,6 +148,7 @@ class MongoDb:
                         self.hostname,
                         format_error(exc, f"Retrying in {timeout} s."),
                     )
+                await self.__close()
                 await asyncio.sleep(timeout)
                 continue
             except pymongo.errors.OperationFailure as exc:
@@ -121,7 +163,7 @@ class MongoDb:
                         format_error(exc, f"Retrying every {RETRY_INTERVAL} s."),
                     )
                     login_error_logged = True
-                self.__client.close()
+                await self.__close()
                 await asyncio.sleep(RETRY_INTERVAL)
                 continue
             finally:
@@ -143,14 +185,13 @@ class MongoDb:
         errors.SchemaChangedError
             If the database was migrated to another schema
         """
-        assert self.__client is not None, "Not connected"
-        await watch_schema(self.__client[self.__database], timeout=timeout)
+        await watch_schema(self.database, timeout=timeout)
 
     async def __init_database(
-        self, client: motor.motor_asyncio.AsyncIOMotorClient, database: motor.motor_asyncio.AsyncIOMotorDatabase
+        self, client: AsyncMongoClient[dict[str, Any]], database: AsyncDatabase[dict[str, Any]]
     ) -> None:
         """
-        Migrate the database to the schema of this version, then initialise beanie and create the indexes. If the
+        Migrate the database to the schema of this version, then create the unique indexes of the collections. If the
         indexes cannot be created, e.g. because existing documents violate a unique index, the daemon logs the reason
         and runs without creating the indexes, until it is fixed. The configs are served either way.
 
@@ -162,8 +203,7 @@ class MongoDb:
         await migrate(client, database, owner=self.__instance_name)
         try:
             await self.__drop_outdated_unique_indexes(database)
-            await init_beanie(database=database, document_models=DOCUMENT_MODELS)
-            return
+            await self.__create_indexes(database)
         except pymongo.errors.DuplicateKeyError:
             await self.__log_duplicates(database)
         except pymongo.errors.OperationFailure as exc:
@@ -173,12 +213,27 @@ class MongoDb:
                 "Worker (MongoDB): Cannot create the indexes of the config database: %s Running without the indexes.",
                 exc.details.get("errmsg", exc) if exc.details else exc,
             )
-        await init_beanie(database=database, document_models=DOCUMENT_MODELS, skip_indexes=True)
 
-    async def __drop_outdated_unique_indexes(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
+    @staticmethod
+    async def __create_indexes(database: AsyncDatabase[dict[str, Any]]) -> None:
+        """
+        Create the unique indexes of the collections read by the daemon. An index, that exists, is kept.
+
+        Raises
+        ------
+        pymongo.errors.DuplicateKeyError
+            If existing documents violate a unique index
+        pymongo.errors.OperationFailure
+            If an index cannot be created for another reason
+        """
+        for document_model in DOCUMENT_MODELS:
+            collection = document_model.collection
+            await database[collection.name].create_indexes(unique_indexes(collection))
+
+    async def __drop_outdated_unique_indexes(self, database: AsyncDatabase[dict[str, Any]]) -> None:
         """
         Drop the indexes on the unique fields of a collection, that differ from the unique index of the collection
-        metadata, so that beanie can create it. MongoDB does not replace an index with the same (generated) name, e.g.
+        metadata, so that it can be created. MongoDB does not replace an index with the same (generated) name, e.g.
         the unique index on (hostname, port) of all hosts, that older versions created, by the one of the enabled hosts.
         Other indexes are kept.
         """
@@ -200,26 +255,23 @@ class MongoDb:
                 )
                 await database[collection.name].drop_index(name)
 
-    async def __log_duplicates(self, database: motor.motor_asyncio.AsyncIOMotorDatabase) -> None:
+    async def __log_duplicates(self, database: AsyncDatabase[dict[str, Any]]) -> None:
         """Log the documents, that prevent the unique indexes from being created."""
         for collection in config_models.COLLECTIONS:
-            duplicates = (
-                await database[collection.name]
-                .aggregate(
-                    [
-                        {"$match": collection.unique_filter or {}},
-                        {
-                            "$group": {
-                                "_id": {field: f"${field}" for field in collection.unique_fields},
-                                "labels": {"$push": "$label"},
-                                "count": {"$sum": 1},
-                            }
-                        },
-                        {"$match": {"count": {"$gt": 1}}},
-                    ]
-                )
-                .to_list(None)
+            cursor = await database[collection.name].aggregate(
+                [
+                    {"$match": collection.unique_filter or {}},
+                    {
+                        "$group": {
+                            "_id": {field: f"${field}" for field in collection.unique_fields},
+                            "labels": {"$push": "$label"},
+                            "count": {"$sum": 1},
+                        }
+                    },
+                    {"$match": {"count": {"$gt": 1}}},
+                ]
             )
+            duplicates = await cursor.to_list(None)
             for duplicate in duplicates:
                 self.__logger.error(
                     "Worker (MongoDB): Cannot create the unique index of the %s collection. The configs %s share %s."
@@ -249,8 +301,19 @@ class Context:  # pylint: disable=too-few-public-methods
         """
         return self.__topic
 
-    def __init__(self, topic: str) -> None:
+    @property
+    def database(self) -> AsyncDatabase[dict[str, Any]]:
+        """
+        Returns
+        -------
+        AsyncDatabase
+            The config database the context reads from.
+        """
+        return self.__database
+
+    def __init__(self, topic: str, database: AsyncDatabase[dict[str, Any]]) -> None:
         self.__topic = topic
+        self.__database = database
         self.__logger = logging.getLogger(__name__)
 
     async def __aenter__(self) -> Self:
@@ -308,14 +371,38 @@ class Context:  # pylint: disable=too-few-public-methods
     @staticmethod
     def _database_name(database_model: type[DeviceDocument]) -> str:
         """Return the name of the database 'table' for log messages."""
-        settings = database_model.get_settings()
-        database_name = None if settings is None else settings.name
-        return str(database_model) if database_name is None else database_name
+        return database_model.collection.name
+
+    async def _find_one(self, database_model: type[DeviceDocument], query: dict[str, Any]) -> DeviceDocument | None:
+        """
+        Find a document of a database table.
+
+        Parameters
+        ----------
+        database_model: type[DeviceDocument]
+            The database model of the table to query
+        query: dict
+            The query filter
+
+        Returns
+        -------
+        DeviceDocument or None
+            The document found or None, if there is none
+
+        Raises
+        ------
+        pydantic.ValidationError
+            If the document found is not a valid `database_model`
+        pymongo.errors.PyMongoError
+            If the database cannot be queried
+        """
+        document = await self.__database[database_model.collection.name].find_one(query)
+        return None if document is None else database_model.model_validate(document)
 
     @staticmethod
     def _parse_change(
         database_model: type[DeviceDocument], change: dict[str, Any]
-    ) -> tuple[ChangeType, UUID | Document] | None:
+    ) -> tuple[ChangeType, UUID | DeviceDocument] | None:
         """
         Convert a change stream event to a change type and either the new document or the uuid of the deleted
         document.
@@ -329,7 +416,7 @@ class Context:  # pylint: disable=too-few-public-methods
 
         Returns
         -------
-        tuple of ChangeType and UUID or Document or None
+        tuple of ChangeType and UUID or DeviceDocument or None
             The change or None if the event type is not relevant
 
         Raises
@@ -347,7 +434,7 @@ class Context:  # pylint: disable=too-few-public-methods
 
     async def _monitor_database(
         self, database_model: type[DeviceDocument], timeout: float
-    ) -> AsyncGenerator[tuple[ChangeType, UUID | Document], None]:
+    ) -> AsyncGenerator[tuple[ChangeType, UUID | DeviceDocument], None]:
         """
         Monitor all changes made to a certain database table.
 
@@ -360,7 +447,7 @@ class Context:  # pylint: disable=too-few-public-methods
 
         Yields
         -------
-        tuple of ChangeType and UUID or Document
+        tuple of ChangeType and UUID or DeviceDocument
             An iterator that yields the type of change and either the new DeviceDocument or the UUID of the deleted
             device
         """
@@ -371,9 +458,10 @@ class Context:  # pylint: disable=too-few-public-methods
         # In a Mongo DB the __id cannot be updated. It can only be removed and recreated. It is therefore safe to link
         # all configs to this uuid.
         pipeline: list[dict[str, dict[str, str]]] = []
+        collection = self.__database[database_model.collection.name]
         while "loop not cancelled":
             try:
-                async with database_model.get_motor_collection().watch(
+                async with await collection.watch(
                     pipeline, full_document="updateLookup", resume_after=resume_token
                 ) as change_stream:
                     previous_error_code = None
@@ -440,8 +528,8 @@ class LabnodeContext(Context):
     endpoint to query for sensor configs via the event bus.
     """
 
-    def __init__(self):
-        super().__init__(topic="db_labnode_sensors")
+    def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
+        super().__init__(topic="db_labnode_sensors", database=database)
         self.__logger = logging.getLogger(__name__)
 
     async def __aenter__(self) -> Self:
@@ -472,7 +560,7 @@ class LabnodeContext(Context):
         while "not connected":
             connection_attempt += 1
             try:
-                device = await LabnodeSensorModel.find_one(LabnodeSensorModel.id == uuid)
+                device = await self._find_one(LabnodeSensorModel, {"_id": uuid})
             except ValueError as exc:
                 # If the pydantic validation fails, we get a ValueError
                 self.__logger.error("Error while getting configuration for LabNode device %s: %s", uuid, exc)
@@ -546,8 +634,8 @@ class GenericSensorContext(Context):
     endpoint to query for sensor configs via the event bus.
     """
 
-    def __init__(self):
-        super().__init__(topic="db_generic_sensors")
+    def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
+        super().__init__(topic="db_generic_sensors", database=database)
         self.__logger = logging.getLogger(__name__)
 
     async def __aenter__(self) -> Self:
@@ -578,7 +666,7 @@ class GenericSensorContext(Context):
         while "not connected":
             connection_attempt += 1
             try:
-                device = await GenericSensorModel.find_one(GenericSensorModel.host == uuid)
+                device = await self._find_one(GenericSensorModel, {"host": uuid})
             except ValueError as exc:
                 # If the pydantic validation fails, we get a ValueError
                 self.__logger.error(
@@ -655,8 +743,8 @@ class HostContext(Context):
     endpoint to query for sensor configs via the event bus.
     """
 
-    def __init__(self):
-        super().__init__(topic="db_autodiscovery_sensors")
+    def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
+        super().__init__(topic="db_autodiscovery_sensors", database=database)
         self.__logger = logging.getLogger(__name__)
 
     async def __aenter__(self) -> Self:
@@ -685,9 +773,8 @@ class HostContext(Context):
         previous_error: str | None = None
         while "hosts not listed":
             try:
-                async for host in SensorHostModel.find_all(  # pylint: disable=not-an-iterable
-                    projection_model=BaseDocument
-                ):
+                async for document in self.database[SensorHostModel.collection.name].find({}, {"_id": True}):
+                    host = BaseDocument.model_validate(document)
                     if host.id not in listed:
                         listed.add(host.id)
                         yield host.id
@@ -723,7 +810,7 @@ class HostContext(Context):
         while "not connected":
             connection_attempt += 1
             try:
-                device = await SensorHostModel.find_one(SensorHostModel.id == uuid)
+                device = await self._find_one(SensorHostModel, {"_id": uuid})
             except ValueError as exc:
                 # If the pydantic validation fails, we get a ValueError
                 self.__logger.error("Error while getting configuration for host %s: %s", uuid, exc)
@@ -797,8 +884,8 @@ class TinkerforgeContext(Context):
     endpoint to query for sensor configs via the event bus.
     """
 
-    def __init__(self):
-        super().__init__(topic="db_tinkerforge_sensors")
+    def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
+        super().__init__(topic="db_tinkerforge_sensors", database=database)
         self.__logger = logging.getLogger(__name__)
 
     async def __aenter__(self) -> Self:
@@ -829,7 +916,7 @@ class TinkerforgeContext(Context):
         while "not connected":
             connection_attempt += 1
             try:
-                device = await TinkerforgeSensorModel.find_one(TinkerforgeSensorModel.uid == uid)
+                device = await self._find_one(TinkerforgeSensorModel, {"uid": uid})
             except ValueError as exc:
                 # TODO: Handle the timeout and retry getting the config, otherwise a sensor might end up unconfigured...
                 # If the pydantic validation fails, we get a ValueError

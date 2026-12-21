@@ -346,8 +346,8 @@ scripts/update-requirements.sh
 
 ## Models of the configuration database
 The models of the configuration database (the hosts and the sensors) are a small package of their own in
-[`models/`](models), `kraken-config-models`. It only depends on [pydantic](https://docs.pydantic.dev/), not on beanie,
-motor or pymongo, so other programs, e.g. a web interface that edits the configs, can validate the documents with the
+[`models/`](models), `kraken-config-models`. It only depends on [pydantic](https://docs.pydantic.dev/), not on
+pymongo, so other programs, e.g. a web interface that edits the configs, can validate the documents with the
 same models as the daemon. Install it alone from a release tag of this repository, that contains `models/`:
 
 ```bash
@@ -374,8 +374,8 @@ port. If existing configs violate a unique index, the daemon logs them and runs 
 fixed. An index on the unique fields with other options, e.g. the unique index on (hostname, port) of all hosts that
 older versions created, is replaced. If the indexes cannot be created for another reason, the daemon logs it and serves
 the configs without them. The package has the version of the daemon release it was taken from. The daemon uses it as the base of its
-beanie documents in `database/models.py`. The Docker image installs it, when running Kraken from a git checkout, install it next to the
-other dependencies:
+documents in `database/models.py`, which it reads with the asyncio client of [pymongo](https://pymongo.readthedocs.io/).
+The Docker image installs it, when running Kraken from a git checkout, install it next to the other dependencies:
 
 ```bash
 python3 -m pip install --require-hashes -r requirements.txt
@@ -449,7 +449,8 @@ change. Modules starting with an underscore are skipped.
 cp migrations/_template.py "migrations/$(date -u +%Y-%m-%dT%H%M%SZ)_add_location.py"
 ```
 
-A migration defines two coroutine functions, that get the motor database and the session of the transaction:
+A migration defines two coroutine functions, that get the database (a pymongo `AsyncDatabase`) and the session of
+the transaction:
 `forward()` migrates the database to the new schema, `backward()` back to the previous one. Pass the `session` to each
 query, so that it is part of the transaction.
 
@@ -504,20 +505,17 @@ python3 -m pip install --require-hashes -r requirements.txt
 python3 -m pip install --no-deps --editable ./models
 python3 -m pip install --group test --group version
 python3 -m setuptools_scm --force-write-version-files
-pytest --cov
-```
-
-Most tests of the configuration database run on an in-memory database (mongomock-motor). The tests marked `mongodb`,
-e.g. of the transactions and change streams, need a real MongoDB replica set. Without one they are skipped. With
-[Docker](https://www.docker.com/), [`scripts/start-test-mongodb.sh`](scripts/start-test-mongodb.sh) builds
-[`tests/mongodb/Dockerfile`](tests/mongodb/Dockerfile), starts it as a single-node replica set and prints its URI. The
-CI uses the same script, and Dependabot keeps the image of the Dockerfile up to date:
-
-```bash
 export KRAKEN_TEST_MONGODB_URI="$(scripts/start-test-mongodb.sh)"
 pytest --cov
 docker rm -f kraken-test-mongodb
 ```
+
+The tests of the configuration database, marked `mongodb`, e.g. of the queries, transactions, indexes and change
+streams, need a MongoDB replica set at `KRAKEN_TEST_MONGODB_URI`. Without one they are skipped, and the coverage is
+below the 100 % that `pytest --cov` requires. With [Docker](https://www.docker.com/),
+[`scripts/start-test-mongodb.sh`](scripts/start-test-mongodb.sh) builds [`tests/mongodb/Dockerfile`](tests/mongodb/Dockerfile),
+starts it as a single-node replica set and prints its URI, see above. The CI uses the same script, and Dependabot keeps
+the image of the Dockerfile up to date.
 
 Any other replica set works as well, e.g. `KRAKEN_TEST_MONGODB_URI="mongodb://127.0.0.1:27017/?replicaSet=rs0"`.
 Each test gets a database of its own with a unique name, that is dropped afterwards. The CI sets

@@ -3,36 +3,16 @@
 import copy
 import os
 from typing import Any
+from unittest.mock import Mock
 from uuid import uuid4
 
-import mongomock.collection
-import motor.motor_asyncio
 import pymongo
 import pytest
 import pytest_asyncio
+from pymongo import AsyncMongoClient
 
+import databases
 from async_event_bus import event_bus
-
-
-def _create_indexes(self, indexes, session=None):
-    """
-    mongomock 4.3 passes only some options of an IndexModel to create_index() and drops the partialFilterExpression,
-    which beanie uses to create the partial unique index of the hosts. Pass all options, like MongoDB does.
-
-    Upstream fix: https://github.com/mongomock/mongomock/pull/797 (issue #798). Remove this patch, once a mongomock
-    release contains the fix.
-    """
-    names = []
-    for index in indexes:
-        options = {key: value for key, value in index.document.items() if key != "key"}
-        names.append(self.create_index(index.document["key"].items(), session=session, **options))
-    return names
-
-
-@pytest.fixture(autouse=True)
-def mongomock_partial_indexes(monkeypatch):
-    """Create the indexes of IndexModels with all their options."""
-    monkeypatch.setattr(mongomock.collection.Collection, "create_indexes", _create_indexes)
 
 
 @pytest.fixture(name="tinkerforge_database")
@@ -50,8 +30,9 @@ def tinkerforge_database_fixture():
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# A real MongoDB for the tests, that mongomock cannot run, e.g. of transactions, change streams and indexes. The tests,
-# that use these fixtures, are marked with @pytest.mark.mongodb. See "Running the tests" in the README.
+# A real MongoDB replica set for the tests of the configuration database, e.g. of the queries, transactions, change
+# streams and indexes. The tests, that use these fixtures, are marked with @pytest.mark.mongodb. See "Running the tests"
+# in the README.
 # ----------------------------------------------------------------------------------------------------------------------
 
 # The URI of a MongoDB replica set, e.g. mongodb://127.0.0.1:27017/?directConnection=true. The tests, that need it, are
@@ -86,12 +67,10 @@ def mongodb_uri_fixture() -> str:
 
 @pytest_asyncio.fixture(name="mongodb_client")
 async def mongodb_client_fixture(mongodb_uri):
-    """A motor client of the MongoDB replica set, configured like the one of the daemon (see databases.py)."""
-    client: motor.motor_asyncio.AsyncIOMotorClient[dict[str, Any]] = motor.motor_asyncio.AsyncIOMotorClient(
-        mongodb_uri, uuidRepresentation="standard"
-    )
+    """A client of the MongoDB replica set, configured like the one of the daemon (see databases.py)."""
+    client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(mongodb_uri, uuidRepresentation="standard")
     yield client
-    client.close()
+    await client.close()
 
 
 @pytest_asyncio.fixture(name="mongodb_database")
@@ -100,6 +79,20 @@ async def mongodb_database_fixture(mongodb_client):
     name = f"kraken_test_{uuid4().hex}"
     yield mongodb_client[name]
     await mongodb_client.drop_database(name)
+
+
+@pytest.fixture(name="daemon_database")
+def daemon_database_fixture(mongodb_uri, mongodb_database, monkeypatch):
+    """
+    Connect the daemon (databases.MongoDb) to the replica set of the tests, whatever host it is given, with the other
+    options of its client. Returns the database of the test, which the daemon uses, if it is given its name.
+    """
+
+    def connect(*, host: str, **kwargs: Any) -> AsyncMongoClient[dict[str, Any]]:  # pylint: disable=unused-argument
+        return AsyncMongoClient(mongodb_uri, **kwargs)
+
+    monkeypatch.setattr(databases, "AsyncMongoClient", Mock(side_effect=connect))
+    return mongodb_database
 
 
 def pytest_collection_modifyitems(items):
