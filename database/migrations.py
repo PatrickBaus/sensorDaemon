@@ -3,7 +3,7 @@ The schema migrations of the configuration database.
 
 The migrations are the modules in `migrations/` at the root of the repository, named `<YYYY-MM-DDTHHMMSSZ>_<name>.py`
 after the time they were written in ISO 8601 (UTC). They are applied in the order of their names, by the daemon, when it
-connects to the database, or by hand with `migrate.py`. See the README for how to write one.
+connects to the database, or by hand with `migrate.py`. See `migrations/_template.py` for how to write one.
 
 Each migration module defines two coroutine functions, that take the database and the session of the transaction:
 
