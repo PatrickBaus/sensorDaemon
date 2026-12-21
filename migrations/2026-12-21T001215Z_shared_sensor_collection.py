@@ -48,9 +48,6 @@ from bson import ObjectId
 
 from errors import MigrationError
 
-# Shipped disabled: enabled together with the daemon's switch to the collection Sensor
-ENABLED = False
-
 SENSOR_COLLECTION = "Sensor"
 # A key of the config of a Tinkerforge sensor or LabNode: its sid, an integer, which may be negative
 SID_KEY = re.compile(r"-?[0-9]+")

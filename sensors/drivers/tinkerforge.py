@@ -477,17 +477,14 @@ class TinkerforgeSensor:
         )
 
     @staticmethod
-    def _parse_callback_configuration(
-        sid: str | int, config: dict[str, Any]
-    ) -> tuple[int, str, str, AdvancedCallbackConfiguration]:
+    def _parse_callback_configuration(channel: dict[str, Any]) -> tuple[int, str, str, AdvancedCallbackConfiguration]:
         """
 
         Parameters
         ----------
-        sid: int or str
-            The secondary id, naming the sensor of the node. Each node may have multiple sensors with a separate sid.
-        config: dict
-            A dictionary containing the keys 'interval' (in s), 'trigger_only_on_change', 'unit', and 'topic'
+        channel: dict
+            A channel of the config: a dictionary containing the keys 'sid', 'interval' (in s),
+            'trigger_only_on_change', 'unit', and 'topic'
 
         Returns
         -------
@@ -497,15 +494,14 @@ class TinkerforgeSensor:
             The topic is a str defining where to publish the data
             The callback_config is an AdvancedCallbackConfiguration that specifies the configuration of this sensor
         """
-        sid = int(sid)
         callback_config = AdvancedCallbackConfiguration(
-            period=config["interval"],  # in s, like the database
-            value_has_to_change=config["trigger_only_on_change"],
+            period=channel["interval"],  # in s, like the database
+            value_has_to_change=channel["trigger_only_on_change"],
             option=ThresholdOption.OFF,
             minimum=None,
             maximum=None,
         )
-        return sid, config["unit"], config["topic"], callback_config
+        return channel["sid"], channel["unit"], channel["topic"], callback_config
 
     async def _apply_callback_configuration(self, sid: int, config: CallbackConfiguration) -> None:
         """
@@ -672,7 +668,7 @@ class TinkerforgeSensor:
         Parameters
         ----------
         config: dict
-            The config of the device. Its key 'config' holds the configs of the sensors by their sid.
+            The config of the device. Its key 'channels' holds the configs of the sensors, each with its sid.
 
         Returns
         -------
@@ -681,10 +677,10 @@ class TinkerforgeSensor:
             that could not be configured, is left out.
         """
         return await stream.list(
-            stream.iterate(config["config"].items())
+            stream.iterate(config["channels"])
+            | pipe.map(self._parse_callback_configuration)
             # The type hints of starmap() only accept variadic callables of the form f(arg, *args), not functions with
             # a fixed number of parameters.
-            | pipe.starmap(self._parse_callback_configuration)  # type: ignore[arg-type]
             | pipe.starmap(self._set_callback_configuration)  # type: ignore[arg-type]
             | pipe.flatten()
         )

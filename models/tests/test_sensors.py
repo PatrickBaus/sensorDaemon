@@ -300,9 +300,9 @@ def test_the_unique_indexes_of_the_sensor_collection():
         assert set(index.fields) <= set(models[index.filter["type"]].model_fields)
 
 
-def test_the_sensor_collection_is_not_created_before_the_migration():
-    """The daemon only creates the collections of COLLECTIONS. The shared collection is added by its migration."""
-    assert SENSOR not in COLLECTIONS
+def test_the_sensor_collection_is_created_by_the_daemon():
+    """The daemon creates the indexes of the collections of COLLECTIONS: the hosts and the shared sensor collection."""
+    assert COLLECTIONS == (SENSOR_HOST, SENSOR)
 
 
 def test_a_collection_with_one_unique_index():
