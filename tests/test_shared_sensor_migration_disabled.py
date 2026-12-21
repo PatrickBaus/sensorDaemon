@@ -89,6 +89,8 @@ async def test_a_conflict_is_logged_and_kraken_keeps_running(daemon_database, ca
     assert caplog.records[0].getMessage() == PENDING
     error = caplog.records[1].getMessage()
     assert error.startswith(f"Worker (MongoDB): Dry run: Migrating forward {MIGRATION} would fail: ")
+    # The issues are listed one per line, not as the repr() of the error
+    assert "\\n" not in error and "\n  - " in error
     assert (
         f"The enabled sensors 'Cold box humidity' ({bricklet()['_id']}) in TinkerforgeSensor, 'Laser current"
         f" controller' ({shared_topic['_id']}) in LabnodeSensor share the topic 'fictitious/coldbox/temperature'."
