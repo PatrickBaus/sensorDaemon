@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, TracebackType
-from typing import Any, Awaitable, Callable, Self
+from typing import Any, Awaitable, Callable, Iterable, Self
 
 import pymongo
 import pymongo.errors
@@ -318,6 +318,11 @@ def _position(migrations: list[Migration], name: str | None) -> int:
     )
 
 
+def _bullets(names: Iterable[str]) -> str:
+    """Return the names as a list with one name per line."""
+    return "\n".join(f"  - {name}" for name in names)
+
+
 async def _run_step(  # pylint: disable=too-many-arguments
     client: AsyncMongoClient[Any],
     database: AsyncDatabase[Any],
@@ -508,7 +513,11 @@ async def migrate(
         else:
             for migration in enabled[applied:]:
                 await _run_step(client, database, lock, migration, backward=False, recorded=migration.name)
-            logger.info("Worker (MongoDB): Migrated the config database to %s.", enabled[-1].name)
+            logger.info(
+                "Worker (MongoDB): Migrated the config database to %s. Applied the migrations:\n%s",
+                enabled[-1].name,
+                _bullets(migration.name for migration in enabled[applied:]),
+            )
     if disabled:
         # Outside of the lock: the dry run changes nothing
         await _check_disabled(client, database, disabled)
@@ -578,7 +587,14 @@ async def migrate_back(  # pylint: disable=too-many-arguments
         for index in range(applied - 1, keep - 1, -1):
             previous = migrations[index - 1].name if index > 0 else None
             await _run_step(client, database, lock, migrations[index], backward=True, recorded=previous)
-        logger.info("Worker (MongoDB): The config database is at %s.", target or "the initial schema")
+        if applied > keep:
+            logger.info(
+                "Worker (MongoDB): The config database is at %s. Undid the migrations:\n%s",
+                target or "the initial schema",
+                _bullets(migrations[index].name for index in range(applied - 1, keep - 1, -1)),
+            )
+        else:
+            logger.info("Worker (MongoDB): The config database is at %s.", target or "the initial schema")
 
 
 def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:

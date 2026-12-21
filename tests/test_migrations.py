@@ -102,7 +102,10 @@ async def test_the_migrations_are_applied_in_order(client, database, caplog):
     assert await current_migration(database) == RENAME_LABEL
     assert await migrations_applied(database) == [(ADD_LOCATION, "forward"), (RENAME_LABEL, "forward")]
     assert f"Migrating the config database forward: {ADD_LOCATION}" in caplog.text
-    assert f"Migrated the config database to {RENAME_LABEL}" in caplog.text
+    assert (
+        f"Migrated the config database to {RENAME_LABEL}. Applied the migrations:\n"
+        f"  - {ADD_LOCATION}\n  - {RENAME_LABEL}" in caplog.text
+    )
     assert await database[LOCK_COLLECTION].count_documents({}) == 0  # The lock was released
 
 
@@ -275,7 +278,7 @@ async def test_the_migrations_are_rolled_back_in_reverse_order(client, database,
     assert await gadgets(database) == [{"label": "Gadget 1", "location": "lab"}]
     assert await current_migration(database) == ADD_LOCATION
     assert f"Migrating the config database backward: {RENAME_LABEL}" in caplog.text
-    assert f"The config database is at {ADD_LOCATION}" in caplog.text
+    assert f"The config database is at {ADD_LOCATION}. Undid the migrations:\n  - {RENAME_LABEL}" in caplog.text
 
     await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
     assert await gadgets(database) == [{"label": "Gadget 1"}]
@@ -287,8 +290,12 @@ async def test_the_migrations_are_rolled_back_in_reverse_order(client, database,
     assert await database[LOCK_COLLECTION].count_documents({}) == 0
 
     # A database at the target is not changed
-    await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS)
     assert await migrations_applied(database) == rolled_back
+    assert "The config database is at the initial schema." in caplog.text
+    assert "Undid" not in caplog.text
 
 
 @pytest.mark.asyncio
