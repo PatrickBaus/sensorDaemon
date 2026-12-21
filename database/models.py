@@ -6,9 +6,6 @@ The fields, defaults and validators are defined by the plain pydantic models of 
 (see models/ in this repository). The documents here add the id stored as the `_id` of a MongoDB document and the
 collection of each document. The order of the base classes keeps the order of the fields, and therefore of the keys of
 model_dump(), the same as before the split.
-
-The sensors are stored in the shared collection `Sensor` and validated with the models of the package as they are, see
-`kraken_config_models.sensors`.
 """
 
 from typing import ClassVar

@@ -79,8 +79,7 @@ SENSOR_HOST = CollectionMetadata(
     name="SensorHost", model=SensorHostModel, unique_fields=("hostname", "port"), unique_filter={"enabled": True}
 )
 
-# The shared collection of all sensors, see sensors.py. It replaced TinkerforgeSensor, LabnodeSensor and GenericSensor
-# with the migration `2026-12-21T001215Z_shared_sensor_collection`.
+# The shared collection of all sensors, see sensors.py.
 # * The topic of a channel is unique across all enabled sensors, of every type. A disabled sensor keeps its topics, e.g.
 #   a broken sensor, that was replaced by a new one, which publishes on the same topics. The filter on the topics
 #   leaves out the sensors without channels: MongoDB would index an empty array as one (missing) key, so that only one
@@ -101,9 +100,6 @@ SENSOR = CollectionMetadata(
 # The collections of the configuration database, whose unique indexes the daemon creates
 COLLECTIONS: tuple[CollectionMetadata, ...] = (SENSOR_HOST, SENSOR)
 
-# The collections of the sensors before the migration to the shared collection `Sensor`. They are no longer read by the
-# daemon, and dropped by the migration. They are kept for the programs, that still read the old schema, and will be
-# removed with the old models in models.py.
 TINKERFORGE_SENSOR = CollectionMetadata(name="TinkerforgeSensor", model=TinkerforgeSensorModel, unique_fields=("uid",))
 LABNODE_SENSOR = CollectionMetadata(name="LabnodeSensor", model=LabnodeSensorModel, unique_fields=("uid",))
 GENERIC_SENSOR = CollectionMetadata(name="GenericSensor", model=GenericSensorModel, unique_fields=("host",))
