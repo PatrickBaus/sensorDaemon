@@ -84,6 +84,44 @@ async def test_the_database_is_migrated_forward_and_back(client, mongodb_client)
     assert closed(client)
 
 
+@pytest.mark.asyncio
+async def test_a_dry_run_changes_nothing(client, mongodb_client, caplog):
+    """`forward --dry-run` and `back --dry-run` only check the migrations and log the issues."""
+    database = mongodb_client[client.name]
+    await insert_gadget(database)
+
+    with caplog.at_level("INFO"):
+        await run("forward", "--dry-run")
+    assert await current_migration(database) is None
+    assert caplog.messages[-1] == "Dry run: The migrations would succeed. Nothing was changed."
+
+    await run("forward")
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        await run("back", "initial", "--dry-run")
+    assert await current_migration(database) == RENAME_LABEL
+    assert caplog.messages[-1] == "Dry run: The migrations would succeed. Nothing was changed."
+    assert closed(client)
+
+
+@pytest.mark.usefixtures("client")
+def test_a_migration_that_would_fail_in_a_dry_run_is_reported(monkeypatch, tmp_path, caplog):
+    """A dry run, that finds an issue, is reported without a traceback and fails with exit code 1."""
+    (tmp_path / "2026-01-01T000000Z_broken.py").write_text(
+        "async def forward(database, session):\n    raise ValueError('duplicate topic')\n\n"
+        "async def backward(database, session):\n    pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(migrate, "MIGRATIONS_PATH", tmp_path)
+
+    assert migrate.main(["forward", "--dry-run"]) == 1
+
+    assert (
+        "Dry run: Migrating forward 2026-01-01T000000Z_broken would fail: ValueError('duplicate topic')" in caplog.text
+    )
+    assert not any(record.exc_info for record in caplog.records)
+
+
 def test_invalid_settings_are_reported(client, monkeypatch, caplog):
     """Without the settings of the database, the script reports them and fails."""
     monkeypatch.delenv("CONFIG_DATABASE_HOST")

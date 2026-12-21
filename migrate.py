@@ -5,6 +5,7 @@ own, when it connects. Use this script to see where the database is, or to migra
 an older version of Kraken:
 
     python3 migrate.py status
+    python3 migrate.py forward --dry-run  # Check the new migrations and log the issues, without changing anything
     python3 migrate.py back <migration>   # Undo the migrations after <migration>
     python3 migrate.py back initial       # Undo all migrations
 
@@ -39,9 +40,15 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Show or change the schema version of the configuration database.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="show the migration the database is at, and the one of this version")
-    commands.add_parser("forward", help="apply the new migrations, like Kraken does, when it connects")
+    forward = commands.add_parser("forward", help="apply the new migrations, like Kraken does, when it connects")
     back = commands.add_parser("back", help="undo the migrations after the given one")
     back.add_argument("target", help=f"the name of the migration to go back to, or '{INITIAL}' to undo all migrations")
+    for command in (forward, back):
+        command.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="run the migrations in a transaction, that is aborted, and log the issues, without changing anything",
+        )
     return parser.parse_args(argv)
 
 
@@ -57,10 +64,12 @@ async def run(arguments: argparse.Namespace, settings: DatabaseSettings) -> None
             print(f"The config database is at:  {await current_migration(database) or INITIAL}")
             print(f"This version of Kraken uses: {latest_migration(MIGRATIONS_PATH) or INITIAL}")
         elif arguments.command == "forward":
-            await migrate(client, database, owner=owner, path=MIGRATIONS_PATH)
+            await migrate(client, database, owner=owner, path=MIGRATIONS_PATH, dry_run=arguments.dry_run)
         else:
             target = None if arguments.target == INITIAL else arguments.target
-            await migrate_back(client, database, owner=owner, target=target, path=MIGRATIONS_PATH)
+            await migrate_back(
+                client, database, owner=owner, target=target, path=MIGRATIONS_PATH, dry_run=arguments.dry_run
+            )
     finally:
         await client.close()
 

@@ -332,8 +332,62 @@ async def _run_step(  # pylint: disable=too-many-arguments
         raise MigrationError(f"Cannot migrate {direction} {migration.name}: {exc!r}") from exc
 
 
+async def _dry_run(
+    client: AsyncMongoClient[Any], database: AsyncDatabase[Any], steps: list[tuple[Migration, bool]]
+) -> None:
+    """
+    Run the migration steps in a single transaction, then abort it, so that nothing is changed. The later steps see the
+    changes of the earlier ones. The steps after the commit (`after_forward()`, `after_backward()`) are not run, because
+    they cannot be undone, and the migration log and the lock are not written either.
+
+    Parameters
+    ----------
+    client: AsyncMongoClient
+        The client connected to the database
+    database: AsyncDatabase
+        The database
+    steps: list of tuple of Migration and bool
+        The migrations and whether each one is undone (True) or applied (False), in the order they would run
+
+    Raises
+    ------
+    MigrationError
+        If a step fails. The error names the step and the reason.
+    pymongo.errors.AutoReconnect
+        If the connection to the database was lost
+    """
+    logger = logging.getLogger(__name__)
+    async with client.start_session() as session:
+        await session.start_transaction()
+        try:
+            for migration, backward in steps:
+                direction = "backward" if backward else "forward"
+                logger.info("Dry run: Migrating the config database %s: %s.", direction, migration.name)
+                try:
+                    await (migration.backward if backward else migration.forward)(database, session)
+                except pymongo.errors.AutoReconnect:
+                    raise
+                except Exception as exc:
+                    raise MigrationError(
+                        f"Dry run: Migrating {direction} {migration.name} would fail: {exc!r}. Nothing was changed."
+                    ) from exc
+                if (migration.after_backward if backward else migration.after_forward) is not None:
+                    logger.info(
+                        "Dry run: The steps of %s after its transaction are not run, e.g. dropping collections.",
+                        migration.name,
+                    )
+        finally:
+            await session.abort_transaction()
+    logger.info("Dry run: The migrations would succeed. Nothing was changed.")
+
+
 async def migrate(
-    client: AsyncMongoClient[Any], database: AsyncDatabase[Any], *, owner: str, path: Path = MIGRATIONS_PATH
+    client: AsyncMongoClient[Any],
+    database: AsyncDatabase[Any],
+    *,
+    owner: str,
+    path: Path = MIGRATIONS_PATH,
+    dry_run: bool = False,
 ) -> None:
     """
     Apply the migrations, that were not applied to the database yet, in the order of their names. Each migration runs
@@ -349,6 +403,9 @@ async def migrate(
         A unique name of this instance for the migration lock
     path: Path
         The directory of the migration modules
+    dry_run: bool
+        Only check, whether the migrations would succeed, and log the issues, without changing the database. See
+        `_dry_run()`.
 
     Raises
     ------
@@ -360,6 +417,13 @@ async def migrate(
     """
     logger = logging.getLogger(__name__)
     migrations = load_migrations(path)
+    if dry_run:
+        applied = _position(migrations, await current_migration(database))
+        if applied == len(migrations):
+            logger.info("Dry run: The config database is up to date.")
+            return
+        await _dry_run(client, database, [(migration, False) for migration in migrations[applied:]])
+        return
     async with MigrationLock(database, owner) as lock:
         applied = _position(migrations, await current_migration(database))
         if applied > 0 and migrations[applied - 1].after_forward is not None:
@@ -373,6 +437,18 @@ async def migrate(
         logger.info("Worker (MongoDB): Migrated the config database to %s.", migrations[-1].name)
 
 
+async def _back_range(database: AsyncDatabase[Any], migrations: list[Migration], target: str | None) -> tuple[int, int]:
+    """Return the number of migrations applied and the number to keep, when migrating back to `target`."""
+    applied = _position(migrations, await current_migration(database))
+    keep = _position(migrations, target)
+    if keep > applied:
+        raise MigrationError(
+            f"The config database is at {migrations[applied - 1].name if applied else 'the initial schema'}, which"
+            f" is older than {target}. Start Kraken to migrate it forward."
+        )
+    return applied, keep
+
+
 async def migrate_back(  # pylint: disable=too-many-arguments
     client: AsyncMongoClient[Any],
     database: AsyncDatabase[Any],
@@ -380,6 +456,7 @@ async def migrate_back(  # pylint: disable=too-many-arguments
     owner: str,
     target: str | None,
     path: Path = MIGRATIONS_PATH,
+    dry_run: bool = False,
 ) -> None:
     """
     Migrate the database back to the migration `target`, e.g. before going back to an older version of Kraken. The
@@ -397,6 +474,9 @@ async def migrate_back(  # pylint: disable=too-many-arguments
         The name of the migration to go back to, or None for the initial schema
     path: Path
         The directory of the migration modules
+    dry_run: bool
+        Only check, whether the migrations could be undone, and log the issues, without changing the database. See
+        `_dry_run()`.
 
     Raises
     ------
@@ -410,14 +490,12 @@ async def migrate_back(  # pylint: disable=too-many-arguments
     migrations = load_migrations(path)
     if target is not None and target not in {migration.name for migration in migrations}:
         raise MigrationError(f"The migration {target} is unknown to this version of Kraken.")
+    if dry_run:
+        applied, keep = await _back_range(database, migrations, target)
+        await _dry_run(client, database, [(migrations[index], True) for index in range(applied - 1, keep - 1, -1)])
+        return
     async with MigrationLock(database, owner) as lock:
-        applied = _position(migrations, await current_migration(database))
-        keep = _position(migrations, target)
-        if keep > applied:
-            raise MigrationError(
-                f"The config database is at {migrations[applied - 1].name if applied else 'the initial schema'}, which"
-                f" is older than {target}. Start Kraken to migrate it forward."
-            )
+        applied, keep = await _back_range(database, migrations, target)
         for index in range(applied - 1, keep - 1, -1):
             previous = migrations[index - 1].name if index > 0 else None
             await _run_step(client, database, lock, migrations[index], backward=True, recorded=previous)

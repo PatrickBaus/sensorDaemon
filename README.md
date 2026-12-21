@@ -491,10 +491,21 @@ python3 migrate.py status                                # The migration of the 
 python3 migrate.py back 2026-01-01T120000Z_add_location  # Undo the migrations after this one
 python3 migrate.py back initial                          # Undo all migrations
 python3 migrate.py forward                               # Apply the new migrations, like Kraken does, when it connects
+python3 migrate.py forward --dry-run                     # Check the new migrations, without changing anything
+python3 migrate.py back initial --dry-run                # Check the rollback, without changing anything
 ```
 
 A running instance of Kraken stops, when the database is migrated back, and a newer version applies the migrations
 again, when it connects. So stop the newer instances first.
+
+#### Dry run
+`--dry-run` checks the migrations before they are applied, e.g. against the production database before updating Kraken.
+It runs all migrations, that would be applied or undone, in a single transaction, that is aborted at the end, so the
+database is not changed. Each migration sees the changes of the ones before it. The issues, that a migration finds,
+e.g. configs that conflict with a new unique index, are logged, and the script exits with code 1. A dry run neither
+takes the migration lock nor writes the migration log. The steps after the transaction (`after_forward()`,
+`after_backward()`, e.g. dropping a collection) are not run, because they cannot be undone; the dry run logs, which
+migrations have such steps. MongoDB aborts a transaction after 60 s by default, which limits the size of a dry run.
 
 ## Tests
 Set up the dependencies like the [CI/CD pipeline](.github/workflows/ci.yml) does and run the tests with
