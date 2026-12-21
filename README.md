@@ -431,6 +431,10 @@ python3 migrate.py back 2026-01-01T120000Z_add_location  # Undo the migrations a
 python3 migrate.py back initial                          # Undo all migrations
 ```
 
+This version ships the migration `2026-12-21T001215Z_shared_sensor_collection`, which moves the sensors to the shared
+collection `Sensor`, disabled. Fix the sensor configs listed in the log of its dry run before upgrading to the version,
+that enables it.
+
 ## Tests
 Set up the dependencies like the [CI/CD pipeline](.github/workflows/ci.yml) does and run the tests with
 [pytest](https://docs.pytest.org/):
