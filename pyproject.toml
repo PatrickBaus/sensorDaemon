@@ -80,7 +80,8 @@ relative_files = true
 # Only the code of Kraken is measured, not the tests. This includes the models package in models/, that CI and
 # development install in editable mode, so that it is imported from the checkout.
 source = ["."]
-omit = ["tests/*", "models/tests/*", "_version.py"]
+# The migrations are only checked by tests/test_migration_modules.py, like a linter, not tested one by one
+omit = ["tests/*", "models/tests/*", "_version.py", "migrations/*"]
 
 [tool.coverage.report]
 fail_under = 100
