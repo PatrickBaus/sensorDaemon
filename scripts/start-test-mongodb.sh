@@ -32,7 +32,10 @@ docker run --detach --name "${CONTAINER}" \
 
 mongosh() {
     # DO_NOT_TRACK: no telemetry of mongosh
-    docker exec --env DO_NOT_TRACK=1 "${CONTAINER}" mongosh --quiet --eval "$1"
+    # HOME: the image sets HOME=/data/db, so mongosh would write its state to /data/db/.mongodb, while the entrypoint
+    # of the image still changes the owner of the files in /data/db. A file, that mongosh removes meanwhile, makes the
+    # entrypoint fail ("chown: cannot dereference ...") and the container exit.
+    docker exec --env DO_NOT_TRACK=1 --env HOME=/tmp "${CONTAINER}" mongosh --quiet --eval "$1"
 }
 
 # Initiate the replica set, once mongod accepts connections, then wait until the node is the primary and accepts
