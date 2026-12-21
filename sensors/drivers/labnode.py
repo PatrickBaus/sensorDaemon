@@ -196,8 +196,8 @@ class LabnodeSensor:
         )
 
     @staticmethod
-    def _parse_configuration(sid: str, config: dict[str, Any]):
-        return int(sid), config["interval"], config["unit"], config["topic"], config["timeout"]
+    def _parse_configuration(channel: dict[str, Any]):
+        return channel["sid"], channel["interval"], channel["unit"], channel["topic"], channel["timeout"]
 
     def _configure_and_stream(self, config: dict[str, Any] | None) -> Stream[DataEvent]:
         if config is None:
@@ -212,8 +212,8 @@ class LabnodeSensor:
             | pipe.filter(lambda result: False),
             # The type hints of starmap() only accept variadic callables of the form f(arg, *args), not functions
             # with a fixed number of parameters.
-            stream.iterate(config["config"].items())
-            | pipe.starmap(self._parse_configuration)  # type: ignore[arg-type]
+            stream.iterate(config["channels"])
+            | pipe.map(self._parse_configuration)
             | pipe.starmap(self._read_sensor)  # type: ignore[arg-type]
             | pipe.flatten(),
         )

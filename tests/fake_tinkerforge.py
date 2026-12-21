@@ -82,14 +82,16 @@ def tinkerforge_config(uid: int, uuid: UUID, interval: float = 1, on_connect: li
         "enabled": True,
         "label": "Test bricklet",
         "description": "",
-        "config": {
-            "0": {
-                "interval": interval,
-                "trigger_only_on_change": False,
-                "description": "",
+        "type": "tinkerforge",
+        "channels": [
+            {
+                "sid": 0,
                 "topic": "sensors/temperature",
                 "unit": "K",
+                "description": "",
+                "interval": interval,
+                "trigger_only_on_change": False,
             }
-        },
+        ],
         "on_connect": on_connect or [],
     }

@@ -10,28 +10,14 @@ from uuid import UUID
 
 import kraken_config_models
 import pytest
-from bson import ObjectId
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from database.models import (
-    BaseDocument,
-    FunctionCall,
-    GenericSensorModel,
-    HostBaseModel,
-    LabnodeSensorConfigModel,
-    LabnodeSensorModel,
-    SensorHostModel,
-    TimeStampedDocument,
-    TinkerforgeSensorConfigModel,
-    TinkerforgeSensorModel,
-)
+import database.models
+from database.models import BaseDocument, FunctionCall, HostBaseModel, SensorHostModel, TimeStampedDocument
 
 # The documents of the daemon and the plain models they are made of
 DOCUMENTS: list[tuple[type[BaseDocument], type[BaseModel]]] = [
     (SensorHostModel, kraken_config_models.SensorHostModel),
-    (TinkerforgeSensorModel, kraken_config_models.TinkerforgeSensorModel),
-    (LabnodeSensorModel, kraken_config_models.LabnodeSensorModel),
-    (GenericSensorModel, kraken_config_models.GenericSensorModel),
 ]
 
 
@@ -83,50 +69,26 @@ def test_the_documents_have_the_fields_of_the_shared_models(document, model):
         ), name
 
 
-@pytest.mark.parametrize(
-    "document,collection",
-    [
-        (SensorHostModel, kraken_config_models.SENSOR_HOST),
-        (TinkerforgeSensorModel, kraken_config_models.TINKERFORGE_SENSOR),
-        (LabnodeSensorModel, kraken_config_models.LABNODE_SENSOR),
-        (GenericSensorModel, kraken_config_models.GENERIC_SENSOR),
-    ],
-)
-def test_the_collections_are_those_of_the_collection_metadata(document, collection):
-    """Each document is stored in the collection, that the shared collection metadata describes."""
-    assert document.collection is collection
+def test_the_hosts_are_stored_in_the_collection_of_the_collection_metadata():
+    """The hosts are stored in the collection, that the shared collection metadata describes."""
+    assert SensorHostModel.collection is kraken_config_models.SENSOR_HOST
+
+
+def test_the_sensors_have_no_document_of_the_daemon():
+    """The sensors are validated with the models of the shared collection as they are."""
+    assert not {"TinkerforgeSensorModel", "LabnodeSensorModel", "GenericSensorModel"} & set(dir(database.models))
 
 
 def test_the_id_is_stored_as_the_id_of_the_mongodb_document():
     """The id is read from the `_id` of a stored document. It keeps its name in the configs of the daemon."""
     uuid = UUID("00000000-0000-4000-8000-000000000001")
-    stored = {"_id": uuid, "label": "Bricklet", "uid": 1, "config": {}}
+    stored = {"_id": uuid, "label": "Host", "hostname": "192.0.2.1", "port": 1, "pad": None, "driver": "labnode"}
+    stored |= {"reconnect_interval": None}
 
-    document = TinkerforgeSensorModel.model_validate(stored)
+    document = SensorHostModel.model_validate(stored)
 
     assert document.id == uuid
-    assert (
-        TinkerforgeSensorModel.model_validate({"id": uuid, "label": "Bricklet", "uid": 1, "config": {}}).id == uuid
-    )  # Set by its name
-    assert list(document.model_dump())[0] == "id" and "_id" not in document.model_dump()
+    by_name = {key: value for key, value in stored.items() if key != "_id"} | {"id": uuid}
+    assert SensorHostModel.model_validate(by_name).id == uuid  # Set by its name
+    assert "id" in document.model_dump() and "_id" not in document.model_dump()
     assert document.model_dump(by_alias=True)["_id"] == uuid
-
-
-@pytest.mark.parametrize(
-    "document,config_model",
-    [(TinkerforgeSensorModel, TinkerforgeSensorConfigModel), (LabnodeSensorModel, LabnodeSensorConfigModel)],
-)
-def test_a_unit_may_be_the_object_id_of_a_unit_document(document, config_model):
-    """Old configs reference a unit document by its ObjectId instead of naming the unit. It is read as a hex string."""
-    unit = ObjectId("0123456789abcdef01234567")
-    device = document.model_validate(
-        {"label": None, "uid": 1, "config": {"0": {"interval": 1, "topic": "sensors/t", "unit": unit, "timeout": None}}}
-    )
-    assert isinstance(device.config["0"], config_model)
-    assert device.config["0"].unit == "0123456789abcdef01234567" == str(unit)  # The unit, that the drivers publish
-    assert device.config["0"].model_dump()["unit"] == "0123456789abcdef01234567"
-    assert config_model(interval=1, topic="sensors/t", unit="K", timeout=None).unit == "K"
-    with pytest.raises(ValidationError, match="unit"):
-        config_model(interval=1, topic="sensors/t", unit=1, timeout=None)
-    with pytest.raises(ValidationError, match="topic"):
-        config_model(interval=1, topic="", unit=unit, timeout=None)

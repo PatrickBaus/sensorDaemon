@@ -46,7 +46,7 @@ def fake_ip_connection():
 def test_interval_is_passed_as_period_in_s():
     """The database stores the interval in s, like tinkerforge_async expects the callback period."""
     sid, unit, topic, callback_config = TinkerforgeSensor._parse_callback_configuration(
-        "1", {"interval": 1.5, "trigger_only_on_change": False, "unit": "K", "topic": "sensors/test"}
+        {"sid": 1, "interval": 1.5, "trigger_only_on_change": False, "unit": "K", "topic": "sensors/test"}
     )
 
     assert (sid, unit, topic) == (1, "K", "sensors/test")
@@ -60,7 +60,7 @@ async def test_the_device_receives_the_interval_in_ms(device_class):
     """An interval of 1 s in the database is sent to the device as 1000 ms."""
     device = device_class(12345, fake_ip_connection())
     sid, _, _, callback_config = TinkerforgeSensor._parse_callback_configuration(
-        "0", {"interval": 1, "trigger_only_on_change": True, "unit": "K", "topic": "sensors/test"}
+        {"sid": 0, "interval": 1, "trigger_only_on_change": True, "unit": "K", "topic": "sensors/test"}
     )
 
     await device.set_callback_configuration(sid, *callback_config)
@@ -290,7 +290,7 @@ async def test_a_bricklet_is_monitored_once_for_all_of_its_sensors(tinkerforge_d
     connection = FakeTinkerforgeConnection()
     device = BrickletHumidityV2(12345, cast(IPConnectionAsync, connection))
     config = tinkerforge_config(12345, uuid4())
-    config["config"]["1"] = dict(config["config"]["0"], topic="sensors/humidity_temperature")
+    config["channels"].append(dict(config["channels"][0], sid=1, topic="sensors/humidity_temperature"))
     tinkerforge_database[12345] = config
 
     async with streamcontext(TinkerforgeSensor(device).stream_data()) as data:
@@ -333,7 +333,7 @@ async def test_a_bricklet_without_sensors_is_not_monitored(tinkerforge_database,
             [{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}] if on_connect else []
         ),
     )
-    config["config"] = {}
+    config["channels"] = []
     tinkerforge_database[12345] = config
 
     with caplog.at_level("INFO"):
@@ -353,7 +353,7 @@ async def test_a_bricklet_without_sensors_is_not_monitored(tinkerforge_database,
 def edge_count_config(uid: int) -> dict:
     """The config of an IO-4 Bricklet 2.0 with the edge counter of channel 0 (sid 5), read every 10 ms."""
     config = tinkerforge_config(uid, uuid4(), interval=0.01)
-    config["config"] = {"5": config["config"]["0"]}
+    config["channels"] = [dict(config["channels"][0], sid=5)]
     return config
 
 

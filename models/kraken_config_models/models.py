@@ -1,9 +1,15 @@
 """
 The data models of the configuration database of Kraken: the sensor hosts/nodes and the sensors.
 
-These are plain pydantic models. The Kraken daemon adds the `_id` and the collection of each document to them in
+These are plain pydantic models. The Kraken daemon adds the `_id` and the collection of the hosts to them in
 `database/models.py`, other programs, e.g. a web interface, can validate the documents with them without installing
 pymongo.
+
+The sensor models of this module (`TinkerforgeSensorModel`, `LabnodeSensorModel`, `GenericSensorModel` and their config
+models) describe the collections TinkerforgeSensor, LabnodeSensor and GenericSensor of the schema before the migration
+`2026-12-21T001215Z_shared_sensor_collection`. The daemon no longer reads them, see `sensors.py` for the shared
+collection `Sensor`, that replaced them. They are kept for the programs, that still read the old schema, and will be
+removed in a later release.
 """
 
 from datetime import UTC, datetime

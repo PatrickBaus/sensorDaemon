@@ -12,6 +12,10 @@ import kraken_config_models
 import pytest
 from kraken_config_models import (
     COLLECTIONS,
+    LABNODE_SENSOR,
+    SENSOR,
+    SENSOR_HOST,
+    TINKERFORGE_SENSOR,
     FunctionCall,
     GenericSensorModel,
     HostBaseModel,
@@ -21,6 +25,7 @@ from kraken_config_models import (
     TimeStampedDocument,
     TinkerforgeSensorConfigModel,
     TinkerforgeSensorModel,
+    UniqueIndex,
 )
 from pydantic import BaseModel, ValidationError
 
@@ -312,14 +317,20 @@ def test_no_model_accepts_a_float_that_is_not_finite():
 
 def test_the_collections_of_the_configuration_database():
     """The collection names and unique indexes are those the daemon creates."""
+    assert {collection.name: collection for collection in COLLECTIONS} == {"SensorHost": SENSOR_HOST, "Sensor": SENSOR}
+    assert SENSOR_HOST.model is SensorHostModel
+    assert SENSOR_HOST.unique_indexes == (UniqueIndex(("hostname", "port"), {"enabled": True}),)
+    assert set(SENSOR_HOST.unique_fields) | set(SENSOR_HOST.unique_filter or {}) <= set(SensorHostModel.model_fields)
+
+
+def test_the_collections_before_the_shared_sensor_collection():
+    """The collections of the old schema are kept for the programs, that still read it, but not created any more."""
     assert {
         collection.name: (collection.model, collection.unique_fields, collection.unique_filter)
-        for collection in COLLECTIONS
+        for collection in (TINKERFORGE_SENSOR, LABNODE_SENSOR, kraken_config_models.GENERIC_SENSOR)
     } == {
-        "SensorHost": (SensorHostModel, ("hostname", "port"), {"enabled": True}),
         "TinkerforgeSensor": (TinkerforgeSensorModel, ("uid",), None),
         "LabnodeSensor": (LabnodeSensorModel, ("uid",), None),
         "GenericSensor": (GenericSensorModel, ("host",), None),
     }
-    for collection in COLLECTIONS:
-        assert set(collection.unique_fields) | set(collection.unique_filter or {}) <= set(collection.model.model_fields)
+    assert not {"TinkerforgeSensor", "LabnodeSensor", "GenericSensor"} & {collection.name for collection in COLLECTIONS}

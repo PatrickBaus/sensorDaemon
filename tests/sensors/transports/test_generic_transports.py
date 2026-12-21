@@ -101,8 +101,8 @@ def scpi_sensor_config(host_uuid, sensor_uuid):
         "on_read": {"function": "query_number", "args": ["MEAS?"], "kwargs": {}, "timeout": 1},
         "on_after_read": [],
         "on_disconnect": [],
-        "topic": "sensors/test",
-        "unit": "V",
+        "type": "generic",
+        "channels": [{"sid": 0, "topic": "sensors/test", "unit": "V", "description": ""}],
     }
 
 

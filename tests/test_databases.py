@@ -9,23 +9,25 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, call
 from uuid import uuid4
 
+import kraken_config_models as config_models
 import pymongo
 import pytest
+from kraken_config_models import (
+    Channel,
+    FunctionCall,
+    GenericSensor,
+    LabnodeChannel,
+    LabnodeSensor,
+    TinkerforgeChannel,
+    TinkerforgeSensor,
+)
+from pydantic import BaseModel
 from pymongo import AsyncMongoClient
 
 import databases
 from async_event_bus import TopicNotRegisteredError, event_bus
 from data_types import ChangeType
-from database.models import (
-    DeviceDocument,
-    FunctionCall,
-    GenericSensorModel,
-    LabnodeSensorConfigModel,
-    LabnodeSensorModel,
-    SensorHostModel,
-    TinkerforgeSensorConfigModel,
-    TinkerforgeSensorModel,
-)
+from database.models import SensorHostModel
 
 
 class FakeChangeStream:
@@ -71,9 +73,9 @@ class FakeCollection:  # pylint: disable=too-few-public-methods
         return self.change_streams.pop(0)
 
 
-def fake_model(model_validate=lambda document: document):
-    """Create a database model of the collection Test."""
-    return SimpleNamespace(collection=SimpleNamespace(name="Test"), model_validate=model_validate)
+def fake_model(model_validate=lambda document: document) -> databases.Documents:
+    """Create the documents of the collection Test."""
+    return databases.Documents(collection=cast(Any, SimpleNamespace(name="Test")), validate=model_validate)
 
 
 def monitoring_context(collection) -> databases.Context:
@@ -84,6 +86,20 @@ def monitoring_context(collection) -> databases.Context:
 def delete_change(token):
     """Create a change stream event for a deleted document."""
     return {"_id": token, "operationType": "delete", "documentKey": {"_id": uuid4()}}
+
+
+def notify_when_opened(context: databases.Context, monkeypatch) -> asyncio.Event:
+    """Return an event, that is set, when the change stream of the context was opened."""
+    stream_opened = asyncio.Event()
+    log_database_error = context._log_database_error
+
+    def log_and_notify(documents, error_code, previous_error_code):
+        log_database_error(documents, error_code, previous_error_code)
+        if error_code is None:
+            stream_opened.set()
+
+    monkeypatch.setattr(context, "_log_database_error", log_and_notify)
+    return stream_opened
 
 
 async def take(generator, count):
@@ -138,15 +154,11 @@ async def test_monitor_database_drops_a_resume_token_that_is_no_longer_valid(cap
 @pytest.mark.asyncio
 async def test_monitor_database_skips_invalid_documents(caplog):
     """An invalid document is logged and skipped. Monitoring continues with the next change."""
-    invalid = {"_id": "token-1", "operationType": "insert", "fullDocument": {"topic": "missing interval"}}
-    valid = {
-        "_id": "token-2",
-        "operationType": "insert",
-        "fullDocument": {"interval": 1000, "topic": "sensors/test", "unit": "K"},
-    }
+    invalid = {"_id": "token-1", "operationType": "insert", "fullDocument": {"topic": "missing sid"}}
+    valid = {"_id": "token-2", "operationType": "insert", "fullDocument": {"sid": 0, "topic": "sensors/test"}}
     collection = FakeCollection([FakeChangeStream([invalid, valid])])
     context = monitoring_context(collection)
-    model = fake_model(model_validate=TinkerforgeSensorConfigModel.model_validate)
+    model = fake_model(model_validate=Channel.model_validate)
 
     with caplog.at_level("ERROR"):
         changes = await asyncio.wait_for(take(context._monitor_database(model, timeout=0), 1), 1)
@@ -200,9 +212,10 @@ def offline_database(monkeypatch, clients: int = 1) -> SimpleNamespace:
     return mocks
 
 
-async def insert(database, document: DeviceDocument) -> None:
+async def insert(database, document: BaseModel) -> None:
     """Store a document in its collection, like a program, that edits the configs, does."""
-    await database[document.collection.name].insert_one(document.model_dump(by_alias=True))
+    collection = databases.HOSTS if isinstance(document, SensorHostModel) else databases.SENSORS
+    await database[collection.name].insert_one(document.model_dump(by_alias=True))
 
 
 def host_document():
@@ -212,46 +225,64 @@ def host_document():
     )
 
 
-def tinkerforge_document():
+def tinkerforge_document(**kwargs: Any) -> TinkerforgeSensor[TinkerforgeChannel]:
     """A Tinkerforge bricklet"""
-    config = TinkerforgeSensorConfigModel(interval=1, topic="sensors/t", unit="K")
-    return TinkerforgeSensorModel(uid=12345, config={"0": config}, label="Bricklet")
-
-
-def labnode_document():
-    """A LabNode"""
-    config = LabnodeSensorConfigModel(interval=1, topic="sensors/l", unit="K", timeout=1)
-    return LabnodeSensorModel(uid=1, config={"0": config}, label="LabNode")
-
-
-def generic_document():
-    """A generic sensor of a host"""
-    on_read = FunctionCall(function="query_number", args=["MEAS?"], kwargs={}, timeout=1)
-    return GenericSensorModel(
-        host=uuid4(),
-        driver="generic_scpi2",
-        interval=1,
-        on_read=on_read,
-        on_after_read=[],
-        topic="sensors/g",
-        unit="V",
-        label="Sensor",
+    channel = TinkerforgeChannel(sid=0, interval=1, topic="sensors/t", unit="K")
+    return TinkerforgeSensor[TinkerforgeChannel].model_validate(
+        {"uid": 12345, "channels": [channel], "label": "Bricklet"} | kwargs
     )
 
 
-# The contexts, the model they serve, the key a config is queried with, and the topic of the event bus
+def labnode_document(**kwargs: Any) -> LabnodeSensor[LabnodeChannel]:
+    """A LabNode"""
+    channel = LabnodeChannel(sid=0, interval=1, topic="sensors/l", unit="K", timeout=1)
+    return LabnodeSensor[LabnodeChannel].model_validate({"uid": 1, "channels": [channel], "label": "LabNode"} | kwargs)
+
+
+def generic_document(**kwargs: Any) -> GenericSensor[Channel]:
+    """A generic sensor of a host"""
+    on_read = FunctionCall(function="query_number", args=["MEAS?"], kwargs={}, timeout=1)
+    return GenericSensor[Channel].model_validate(
+        {
+            "host": uuid4(),
+            "driver": "generic_scpi2",
+            "interval": 1,
+            "on_read": on_read,
+            "channels": [Channel(sid=0, topic="sensors/g", unit="V"), Channel(sid=1, topic="sensors/g1", unit="W")],
+            "label": "Sensor",
+        }
+        | kwargs
+    )
+
+
+# The contexts, the collection they serve, a document, the key a config is queried with, and the topic of the event bus
 CONTEXTS = [
-    pytest.param(databases.HostContext, SensorHostModel, host_document, lambda doc: doc.id, id="host"),
     pytest.param(
-        databases.TinkerforgeContext,
-        TinkerforgeSensorModel,
+        databases.HostContext, databases.HOSTS, host_document, lambda doc: doc.id, "db_autodiscovery_sensors", id="host"
+    ),
+    pytest.param(
+        databases.SensorContext,
+        databases.SENSORS,
         tinkerforge_document,
         lambda doc: doc.uid,
+        "db_tinkerforge_sensors",
         id="tinkerforge",
     ),
-    pytest.param(databases.LabnodeContext, LabnodeSensorModel, labnode_document, lambda doc: doc.id, id="labnode"),
     pytest.param(
-        databases.GenericSensorContext, GenericSensorModel, generic_document, lambda doc: doc.host, id="generic"
+        databases.SensorContext,
+        databases.SENSORS,
+        labnode_document,
+        lambda doc: doc.id,
+        "db_labnode_sensors",
+        id="labnode",
+    ),
+    pytest.param(
+        databases.SensorContext,
+        databases.SENSORS,
+        generic_document,
+        lambda doc: doc.host,
+        "db_generic_sensors",
+        id="generic",
     ),
 ]
 
@@ -284,18 +315,31 @@ async def test_the_client_is_configured_like_the_database(daemon_database):
 
 @pytest.mark.asyncio
 async def test_the_unique_indexes_of_the_collections_are_created(daemon_database):
-    """The daemon creates the unique index of each collection, that the shared collection metadata describes."""
+    """The daemon creates the unique indexes of each collection, that the shared collection metadata describes."""
     async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
         pass
 
-    for model in databases.DOCUMENT_MODELS:
-        indexes = await daemon_database[model.collection.name].index_information()
-        unique_indexes = [
-            (tuple(field for field, _ in index["key"]), index.get("partialFilterExpression"))
-            for index in indexes.values()
+    for collection in config_models.COLLECTIONS:
+        indexes = await daemon_database[collection.name].index_information()
+        unique_indexes = {
+            name: (tuple(field for field, _ in index["key"]), index.get("partialFilterExpression"))
+            for name, index in indexes.items()
             if index.get("unique")
-        ]
-        assert unique_indexes == [(model.collection.unique_fields, model.collection.unique_filter)], model
+        }
+        assert unique_indexes == {
+            databases.index_name(index): (index.fields, index.filter) for index in collection.unique_indexes
+        }, collection.name
+
+
+def test_the_names_of_the_indexes_name_their_filter():
+    """MongoDB does not allow two indexes with the same name, so the name of a partial index names its filter."""
+    assert [databases.index_name(index) for index in config_models.SENSOR.unique_indexes] == [
+        "channels.topic_1_enabled_True_channels.topic_exists_True",
+        "uid_1_type_tinkerforge",
+        "uid_1_type_labnode",
+        "host_1_type_generic",
+    ]
+    assert databases.index_name(config_models.UniqueIndex(("hostname", "port"))) == "hostname_1_port_1"
 
 
 @pytest.mark.asyncio
@@ -335,8 +379,9 @@ async def test_an_outdated_unique_index_is_replaced(daemon_database, caplog):
         " the documents matching {'enabled': True}."
     ]
     indexes = await hosts.index_information()
-    assert indexes["hostname_1_port_1"]["unique"] is True
-    assert indexes["hostname_1_port_1"]["partialFilterExpression"] == {"enabled": True}
+    assert "hostname_1_port_1" not in indexes
+    assert indexes["hostname_1_port_1_enabled_True"]["unique"] is True
+    assert indexes["hostname_1_port_1_enabled_True"]["partialFilterExpression"] == {"enabled": True}
     assert "label_1" in indexes
     host = host_document().model_dump(exclude={"id", "enabled"})
     for enabled in (True, False, False):
@@ -386,8 +431,9 @@ async def test_existing_duplicates_are_logged_and_the_indexes_skipped(daemon_dat
             pass
 
     assert caplog.messages == [
-        "Worker (MongoDB): Cannot create the unique index of the SensorHost collection. The configs 'Old', 'New' share"
-        " hostname='192.0.2.1', port=1234. Running without the indexes until the duplicates are fixed."
+        "Worker (MongoDB): Cannot create the unique index hostname_1_port_1_enabled_True of the SensorHost collection."
+        " The configs 'Old', 'New' share hostname='192.0.2.1', port=1234. Running without the index until the"
+        " duplicates are fixed."
     ]
     indexes = await daemon_database.SensorHost.index_information()
     assert not any(index.get("unique") for index in indexes.values())
@@ -537,28 +583,28 @@ def test_database_errors_are_logged_once(error_code, message, caplog):
     """Each error is logged with a description. A repeated error is not logged again."""
     context = databases.Context(topic="test", database=MagicMock())
     with caplog.at_level("INFO"):
-        context._log_database_error(SensorHostModel, error_code, previous_error_code=0)
-        context._log_database_error(SensorHostModel, error_code, previous_error_code=error_code)
+        context._log_database_error(databases.HOSTS, error_code, previous_error_code=0)
+        context._log_database_error(databases.HOSTS, error_code, previous_error_code=error_code)
     assert caplog.text.count(message) == 1
     assert "Worker (SensorHost database)" in caplog.text
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
-async def test_the_contexts_serve_the_configs(
-    mongodb_database, context_class, model, document, key
+@pytest.mark.parametrize("context_class,documents,document,key,topic", CONTEXTS)
+async def test_the_contexts_serve_the_configs(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    mongodb_database, context_class, documents, document, key, topic
 ):  # pylint: disable=unused-argument
     """On entering, a context offers the configs on the event bus and announces that it is ready."""
     stored = document()
     await insert(mongodb_database, stored)
     context = context_class(mongodb_database)
-    status = event_bus.subscribe(f"{context.topic}/status_update")
+    status = event_bus.subscribe(f"{topic}/status_update")
     ready = asyncio.ensure_future(anext(status))
     await asyncio.sleep(0)
 
     async with context:
         assert await asyncio.wait_for(ready, timeout=1) is True
-        config = await event_bus.call(f"{context.topic}/get_config", key(stored))
+        config = await event_bus.call(f"{topic}/get_config", key(stored))
         assert config == stored.model_dump(exclude={"id", "date_created", "date_modified"}) | {
             "date_created": config["date_created"],
             "date_modified": config["date_modified"],
@@ -566,10 +612,10 @@ async def test_the_contexts_serve_the_configs(
         }
         assert "id" not in config and list(config)[-1] == "uuid"
         unknown = -1 if isinstance(key(stored), int) else uuid4()
-        assert await event_bus.call(f"{context.topic}/get_config", unknown) is None
+        assert await event_bus.call(f"{topic}/get_config", unknown) is None
 
     with pytest.raises(TopicNotRegisteredError):
-        await event_bus.call(f"{context.topic}/get_config", key(stored))
+        await event_bus.call(f"{topic}/get_config", key(stored))
     await status.aclose()
 
 
@@ -588,25 +634,23 @@ async def test_the_host_context_lists_all_hosts(mongodb_database):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
+@pytest.mark.parametrize("context_class,documents,document,key,topic", CONTEXTS)
 async def test_an_invalid_config_in_the_database_is_not_served(
-    mongodb_database, caplog, context_class, model, document, key
+    mongodb_database, caplog, context_class, documents, document, key, topic
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """A stored config, that is not valid, is logged and not served."""
     stored = document()
-    await mongodb_database[model.collection.name].insert_one(
-        stored.model_dump(by_alias=True) | {"date_created": "not a date"}
-    )
+    await mongodb_database[documents.name].insert_one(stored.model_dump(by_alias=True) | {"date_created": "not a date"})
 
     with caplog.at_level("ERROR"):
-        async with context_class(mongodb_database) as context:
-            assert await event_bus.call(f"{context.topic}/get_config", key(stored)) is None
+        async with context_class(mongodb_database):
+            assert await event_bus.call(f"{topic}/get_config", key(stored)) is None
 
     assert "date_created" in caplog.text
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
+@pytest.mark.parametrize("context_class,documents,document,key,topic", CONTEXTS)
 @pytest.mark.parametrize(
     "errors,returns_config,log",
     [
@@ -619,7 +663,7 @@ async def test_an_invalid_config_in_the_database_is_not_served(
     ids=["invalid", "reconnect", "replica set starting", "failure", "error"],
 )
 async def test_errors_while_querying_a_config(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    monkeypatch, caplog, context_class, model, document, key, errors, returns_config, log
+    monkeypatch, caplog, context_class, documents, document, key, topic, errors, returns_config, log
 ):  # pylint: disable=unused-argument
     """
     A config that cannot be read is None. While the database is not available, the query is repeated. Errors are
@@ -630,8 +674,8 @@ async def test_errors_while_querying_a_config(  # pylint: disable=too-many-argum
     monkeypatch.setattr(databases, "asyncio", SimpleNamespace(sleep=AsyncMock()))  # Not the one pymongo uses
 
     with caplog.at_level("INFO"):
-        async with context_class(MagicMock()) as context:
-            config = await event_bus.call(f"{context.topic}/get_config", key(stored))
+        async with context_class(MagicMock()):
+            config = await event_bus.call(f"{topic}/get_config", key(stored))
 
     assert (config is not None) == returns_config
     assert caplog.records and caplog.records[-1].levelname == log
@@ -640,38 +684,11 @@ async def test_errors_while_querying_a_config(  # pylint: disable=too-many-argum
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context_class,model,document,key", CONTEXTS)
-async def test_the_contexts_publish_the_changes(
-    monkeypatch, context_class, model, document, key
-):  # pylint: disable=unused-argument
-    """The changes of the database are published on the event bus, so that the sensors can be reconfigured."""
-    changed = document()
+async def test_the_host_context_publishes_the_changes(monkeypatch):
+    """The changes of the hosts are published on the event bus, so that the transports can be replaced."""
+    changed = host_document()
     removed_uuid = uuid4()
-    context = context_class(MagicMock())
-    expected = {
-        databases.HostContext: [
-            (f"nodes/by_uuid/{changed.id}/update", "config"),
-            ("db_autodiscovery_sensors/add_host", changed.id),
-            (f"nodes/by_uuid/{removed_uuid}/update", None),
-        ],
-        databases.LabnodeContext: [
-            (f"nodes/by_uuid/{changed.id}/update", "config"),
-            (f"nodes/by_uuid/{changed.id}/add", "config"),
-            (f"nodes/by_uuid/{removed_uuid}/update", None),
-        ],
-        databases.GenericSensorContext: [
-            (f"nodes/by_uuid/{changed.id}/update", "config"),
-            (f"nodes/by_uuid/{getattr(changed, 'host', None)}/add", "config"),
-            (f"nodes/by_uuid/{removed_uuid}/update", None),
-        ],
-        databases.TinkerforgeContext: [
-            (f"nodes/by_uuid/{changed.id}/remove", None),
-            (f"nodes/tinkerforge/{getattr(changed, 'uid', None)}/update", "config"),
-            (f"nodes/by_uuid/{changed.id}/remove", None),
-            (f"nodes/tinkerforge/{getattr(changed, 'uid', None)}/update", "config"),
-            (f"nodes/by_uuid/{removed_uuid}/remove", None),
-        ],
-    }[context_class]
+    context = databases.HostContext(MagicMock())
     published = []
     monkeypatch.setattr(databases.event_bus, "publish", lambda topic, event: published.append((topic, event)))
 
@@ -683,9 +700,12 @@ async def test_the_contexts_publish_the_changes(
     monkeypatch.setattr(context, "_monitor_database", changes)
     await context.monitor_changes(timeout=1)
 
-    assert [(topic, "config" if isinstance(event, dict) else event) for topic, event in published] == expected
-    configs = [event for _, event in published if isinstance(event, dict)]
-    assert all(config["uuid"] == changed.id and "id" not in config for config in configs)
+    assert [(topic, "config" if isinstance(event, dict) else event) for topic, event in published] == [
+        (f"nodes/by_uuid/{changed.id}/update", "config"),
+        ("db_autodiscovery_sensors/add_host", changed.id),
+        (f"nodes/by_uuid/{removed_uuid}/update", None),
+    ]
+    assert published[0][1]["uuid"] == changed.id and "id" not in published[0][1]
 
 
 @pytest.mark.asyncio
@@ -787,29 +807,21 @@ async def test_monitor_database_drops_the_resume_token_if_resuming_fails(caplog)
 
 @pytest.mark.asyncio
 async def test_monitor_database_watches_the_collection_of_the_model(mongodb_database, monkeypatch):
-    """The changes of the collection of a model are read from its change stream and validated with the model."""
-    context = databases.TinkerforgeContext(mongodb_database)
-    stream_opened = asyncio.Event()
-    log_database_error = context._log_database_error
-
-    def log_and_notify(database_model, error_code, previous_error_code):
-        log_database_error(database_model, error_code, previous_error_code)
-        if error_code is None:
-            stream_opened.set()
-
-    monkeypatch.setattr(context, "_log_database_error", log_and_notify)
-    reader = asyncio.create_task(take(context._monitor_database(TinkerforgeSensorModel, timeout=0), 3))
+    """The changes of a collection are read from its change stream and validated with the model of each type."""
+    context = databases.SensorContext(mongodb_database)
+    stream_opened = notify_when_opened(context, monkeypatch)
+    reader = asyncio.create_task(take(context._monitor_database(databases.SENSORS, timeout=0), 3))
     await asyncio.wait_for(stream_opened.wait(), 10)
     bricklet = tinkerforge_document()
-    bricklets = mongodb_database[TinkerforgeSensorModel.collection.name]
+    sensors = mongodb_database[databases.SENSORS.name]
 
     await insert(mongodb_database, bricklet)
-    await bricklets.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
-    await bricklets.delete_one({"_id": bricklet.id})
+    await sensors.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
+    await sensors.delete_one({"_id": bricklet.id})
     (added_type, added), (updated_type, updated), removed = await asyncio.wait_for(reader, 10)
 
     assert (added_type, updated_type) == (ChangeType.ADD, ChangeType.UPDATE)
-    assert isinstance(added, TinkerforgeSensorModel) and isinstance(updated, TinkerforgeSensorModel)
+    assert isinstance(added, TinkerforgeSensor) and isinstance(updated, TinkerforgeSensor)
     assert (added.id, added.label, updated.id, updated.label) == (bricklet.id, "Bricklet", bricklet.id, "Renamed")
-    assert added.config == bricklet.config
+    assert added.channels == bricklet.channels
     assert removed == (ChangeType.REMOVE, bricklet.id)

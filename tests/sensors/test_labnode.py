@@ -87,7 +87,10 @@ def labnode_config(uuid, enabled=True, on_connect=None):
         "enabled": enabled,
         "label": "Test LabNode",
         "description": "",
-        "config": {"0": {"interval": 0.01, "description": "", "topic": "sensors/labnode", "unit": "K", "timeout": 1}},
+        "type": "labnode",
+        "channels": [
+            {"sid": 0, "topic": "sensors/labnode", "unit": "K", "description": "", "interval": 0.01, "timeout": 1}
+        ],
         "on_connect": on_connect or [],
     }
 

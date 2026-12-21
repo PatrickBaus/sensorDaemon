@@ -193,9 +193,58 @@ class GenericDriverMixin:
         else:
             logging.getLogger(__name__).error("Error while reading %s. Error: %s", self, exc)
 
+    @staticmethod
+    def _channels(config: dict[str, Any]) -> dict[int, tuple[str, str]]:
+        """
+        The topic and the unit of each reading by its sid, from the channels of the config.
+
+        Parameters
+        ----------
+        config: dict
+            The device config
+
+        Returns
+        -------
+        dict of int and tuple of str and str
+            The topic and the unit by the sid
+        """
+        return {channel["sid"]: (channel["topic"], channel["unit"]) for channel in config["channels"]}
+
+    def _has_channel(self, channels: dict[int, tuple[str, str]], dropped: set[int], data: tuple[int, Any]) -> bool:
+        """
+        Check whether a reading has a channel. A reading without one is dropped. This is logged once per sid and config.
+
+        Parameters
+        ----------
+        channels: dict of int and tuple of str and str
+            The topic and the unit by the sid
+        dropped: set of int
+            The sids dropped so far with this config. The sid of a reading, that is dropped, is added.
+        data: tuple of int and Any
+            The sid and the value of the reading
+
+        Returns
+        -------
+        bool
+            True if the reading has a channel and is published
+        """
+        sid = data[0]
+        if sid in channels:
+            return True
+        if sid not in dropped:
+            dropped.add(sid)
+            logging.getLogger(__name__).warning(
+                "%s returned a reading with sid %i, which has no channel in its config. The reading is not published."
+                " Add a channel with this sid to the sensor config to publish it.",
+                self,
+                sid,
+            )
+        return False
+
     def _configure_and_stream(self, config: dict[str, Any]) -> Stream[DataEvent]:
         if config is None:
             return stream.empty()
+        channels = self._channels(config)
         # Run all config steps in order (concat) and one at a time (task_limit=1). Drop the output. There is nothing to
         # compare them to (filter => false), then read the device.
         config_stream = stream.chain(
@@ -205,9 +254,10 @@ class GenericDriverMixin:
             | pipe.filter(lambda result: False),
             self._read_device(config)
             | catch.pipe(ValueError, on_exc=self.on_error)
+            | pipe.filter(partial(self._has_channel, channels, set()))
             | pipe.starmap(
                 lambda sid, item: DataEvent(
-                    sender=config["uuid"], topic=config["topic"], value=item, sid=sid, unit=config["unit"]
+                    sender=config["uuid"], topic=channels[sid][0], value=item, sid=sid, unit=channels[sid][1]
                 )
             )
             | finally_action.pipe(stream.call(self._clean_up, config["on_disconnect"])),

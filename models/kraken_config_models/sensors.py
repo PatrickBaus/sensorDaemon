@@ -1,7 +1,7 @@
 """
 The models of the shared `Sensor` collection: one document per sensor, of every type, with one entry per channel in
-`channels`. They replace the collections TinkerforgeSensor, LabnodeSensor and GenericSensor, see the models in
-`models.py`, once the configuration database has been migrated.
+`channels`. They replaced the collections TinkerforgeSensor, LabnodeSensor and GenericSensor, see the old models in
+`models.py`, with the migration `2026-12-21T001215Z_shared_sensor_collection`.
 
 The sensor models are generic in the type of their channels, so that another program can store more settings per
 channel in the same document, without redefining the sensor types. E.g. a web interface, that stores how long the data
