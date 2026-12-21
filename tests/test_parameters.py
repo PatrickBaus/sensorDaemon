@@ -37,8 +37,20 @@ def test_a_login_in_the_uri_takes_precedence(caplog, username, password, ignored
     "host,username,password,message",
     [
         ("mongodb://db.example", None, None, "The config database needs a login"),
-        ("mongodb://db.example", "kraken", None, "The config database needs a login"),
-        ("mongodb://db.example", None, "hidden-pw", "The config database needs a login"),
+        (
+            "mongodb://db.example",
+            "kraken",
+            None,
+            "CONFIG_DATABASE_PASSWORD is not set, but CONFIG_DATABASE_USER is. Set CONFIG_DATABASE_PASSWORD (or"
+            " CONFIG_DATABASE_PASSWORD_FILE), or put the login into CONFIG_DATABASE_HOST",
+        ),
+        (
+            "mongodb://db.example",
+            None,
+            "hidden-pw",
+            "CONFIG_DATABASE_USER is not set, but CONFIG_DATABASE_PASSWORD is. Set CONFIG_DATABASE_USER (or"
+            " CONFIG_DATABASE_USER_FILE), or put the login into CONFIG_DATABASE_HOST",
+        ),
         ("mongodb://db.example/?replicaSet=user@rs0", None, None, "The config database needs a login"),
         (
             "db.example:27017",

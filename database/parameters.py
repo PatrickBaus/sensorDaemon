@@ -112,6 +112,13 @@ def database_parameters(host: str, username: str | None = None, password: str | 
                 "is" if len(ignored) == 1 else "are",
             )
         return {"host": host}
+    if bool(username) != bool(password):
+        missing, given = ("USER", "PASSWORD") if not username else ("PASSWORD", "USER")
+        raise ValueError(
+            f"CONFIG_DATABASE_{missing} is not set, but CONFIG_DATABASE_{given} is. Set CONFIG_DATABASE_{missing} (or"
+            f" CONFIG_DATABASE_{missing}_FILE), or put the login into CONFIG_DATABASE_HOST"
+            " (mongodb://user:password@host)."
+        )
     if not username or not password:
         raise ValueError(
             "The config database needs a login. Set CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD (or their _FILE"
