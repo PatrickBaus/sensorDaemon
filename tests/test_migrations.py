@@ -350,6 +350,157 @@ async def test_a_rollback_to_a_newer_migration_is_refused(client, database):
         await migrate_back(client, database, owner=OWNER, target=RENAME_LABEL, path=TEST_MIGRATIONS)
 
 
+# A migration, that depends on the changes of the one before it
+NEEDS_LOCATION = """
+async def forward(database, session):
+    if await database.Gadget.count_documents({"location": "lab"}, session=session) == 0:
+        raise ValueError("no gadget in the lab")
+"""
+
+
+async def nothing_was_changed(database) -> None:
+    """Check, that a dry run left the database unchanged: the gadget, the log, the lock and the steps."""
+    assert await gadgets(database) == [{"label": "Gadget 1"}]
+    assert not await migrations_applied(database)
+    assert await database[LOCK_COLLECTION].count_documents({}) == 0
+    assert not await steps(database)
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_changes_nothing(client, database, caplog):
+    """A dry run applies the migrations in a transaction, that is aborted, and does not record them."""
+    await insert_gadget(database)
+
+    with caplog.at_level("INFO"):
+        await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS, dry_run=True)
+
+    await nothing_was_changed(database)
+    assert f"Dry run: Migrating the config database forward: {ADD_LOCATION}." in caplog.messages
+    assert f"Dry run: Migrating the config database forward: {RENAME_LABEL}." in caplog.messages
+    assert caplog.messages[-1] == "Dry run: The migrations would succeed. Nothing was changed."
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_runs_the_migrations_on_top_of_each_other(client, database, tmp_path):
+    """The later migrations of a dry run see the changes of the earlier ones, like in a real run."""
+    await insert_gadget(database)
+    path = migrations_directory(tmp_path, ADD_LOCATION)
+    write_migration(path, "2026-01-03T000000Z_needs_location", NEEDS_LOCATION)
+
+    await migrate(client, database, owner=OWNER, path=path, dry_run=True)
+
+    await nothing_was_changed(database)
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_reports_a_failing_migration(client, database, tmp_path):
+    """A migration, that would fail, is reported. The changes of the migrations before it are undone as well."""
+    await insert_gadget(database)
+    path = migrations_directory(tmp_path, ADD_LOCATION)
+    write_migration(
+        path, "2026-01-03T000000Z_broken", "async def forward(database, session):\n    raise ValueError('x')\n"
+    )
+
+    with pytest.raises(
+        MigrationError,
+        match=r"^Dry run: Migrating forward 2026-01-03T000000Z_broken would fail: ValueError\('x'\)\. "
+        r"Nothing was changed\.$",
+    ):
+        await migrate(client, database, owner=OWNER, path=path, dry_run=True)
+
+    await nothing_was_changed(database)
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_does_not_run_the_steps_after_the_transaction(client, database, tmp_path, caplog):
+    """The steps after the commit cannot be undone, so a dry run only says, that they are not run."""
+    await insert_gadget(database)
+    write_migration(tmp_path, "2026-01-01T000000Z_drop", AFTER_STEPS)
+
+    with caplog.at_level("INFO"):
+        await migrate(client, database, owner=OWNER, path=tmp_path, dry_run=True)
+
+    await nothing_was_changed(database)
+    assert (
+        "Dry run: The steps of 2026-01-01T000000Z_drop after its transaction are not run, e.g. dropping collections."
+        in caplog.messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_a_database_that_is_up_to_date(client, database, caplog):
+    """There is nothing to check."""
+    await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS)
+
+    with caplog.at_level("INFO"):
+        await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS, dry_run=True)
+
+    assert caplog.messages[-1] == "Dry run: The config database is up to date."
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_does_not_take_the_lock(client, database):
+    """A dry run changes nothing, so it does not wait for another instance, that migrates the database."""
+    await insert_gadget(database)
+    await hold_lock(database)
+
+    await asyncio.wait_for(migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS, dry_run=True), timeout=10)
+
+    assert (await database[LOCK_COLLECTION].find_one({}))["owner"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_a_connection_loss_during_a_dry_run_is_raised(client, database, tmp_path):
+    """A lost connection is not a migration, that would fail."""
+    write_migration(
+        tmp_path,
+        "2026-01-01T000000Z_lost",
+        "import pymongo.errors\n"
+        "async def forward(database, session):\n"
+        "    raise pymongo.errors.AutoReconnect('lost')\n",
+    )
+
+    with pytest.raises(pymongo.errors.AutoReconnect):
+        await migrate(client, database, owner=OWNER, path=tmp_path, dry_run=True)
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_a_rollback_changes_nothing(client, database, caplog):
+    """A rollback can be checked as well. It undoes the migrations in a transaction, that is aborted."""
+    await insert_gadget(database)
+    await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS)
+
+    with caplog.at_level("INFO"):
+        await migrate_back(client, database, owner=OWNER, target=None, path=TEST_MIGRATIONS, dry_run=True)
+
+    assert await gadgets(database) == [{"location": "lab", "name": "Gadget 1"}]
+    assert await current_migration(database) == RENAME_LABEL
+    assert await migrations_applied(database) == [(ADD_LOCATION, "forward"), (RENAME_LABEL, "forward")]
+    assert f"Dry run: Migrating the config database backward: {RENAME_LABEL}." in caplog.messages
+    assert caplog.messages[-1] == "Dry run: The migrations would succeed. Nothing was changed."
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_reports_a_failing_rollback(client, database, tmp_path):
+    """A rollback, that would fail, is reported, and nothing is changed."""
+    write_migration(
+        tmp_path, "2026-01-01T000000Z_stuck", "async def backward(database, session):\n    raise ValueError()\n"
+    )
+    await migrate(client, database, owner=OWNER, path=tmp_path)
+
+    with pytest.raises(MigrationError, match="^Dry run: Migrating backward 2026-01-01T000000Z_stuck would fail"):
+        await migrate_back(client, database, owner=OWNER, target=None, path=tmp_path, dry_run=True)
+
+    assert await current_migration(database) == "2026-01-01T000000Z_stuck"
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_a_rollback_to_a_newer_migration_is_refused(client, database):
+    """The checks of the target apply to a dry run as well."""
+    with pytest.raises(MigrationError, match=f"at the initial schema, which is older than {ADD_LOCATION}"):
+        await migrate_back(client, database, owner=OWNER, target=ADD_LOCATION, path=TEST_MIGRATIONS, dry_run=True)
+
+
 def test_the_migrations_are_loaded_in_the_order_of_their_names(tmp_path):
     """The names start with the time they were written. Modules starting with an underscore are skipped."""
     for name in ("2026-01-02T000000Z_second", "2026-01-01T000000Z_first"):
@@ -517,6 +668,7 @@ def test_the_migrations_of_kraken_can_be_loaded():
     load_migrations(MIGRATIONS_PATH)
     template = load_migration(MIGRATIONS_PATH, "_template")
     assert template.after_forward is None and template.after_backward is None
+    assert template.enabled
 
 
 @pytest.mark.asyncio

@@ -415,86 +415,21 @@ The daemon ignores the fields it does not know. Store the documents with `model_
 id as `_id`, and change them with `$set`, not by replacing them, so that the fields of the other programs survive.
 
 ## Migrations of the configuration database
-Kraken owns the schema of the configuration database. When the schema changes, the documents are converted by a
-migration in [`migrations/`](migrations).
-
-### How the migrations are applied
-Kraken applies the new migrations, when it connects to the database, before it creates the indexes and serves any
-config. The migrations are applied in the order of their names. Each one runs in a transaction of its own, which needs
-the replica set, that Kraken needs for the change streams anyway. The collection `migrations_log` records each migration
-in the same transaction, so a migration is either applied and recorded, or neither. The last one is marked as the
-current one.
-
-* Only one instance of Kraken migrates the database at a time. It holds a lock in the collection `migrations_lock`.
-  Other instances, that start at the same time, wait and then find the database up to date. The lock expires two
-  minutes after it was taken or renewed before a migration, so the lock of an instance, that crashed, does not block
-  the others.
-* If a migration fails, its transaction is aborted and the error is logged. The migrations before it stay applied.
-  Kraken does not serve the configs from a database, that is not migrated, and tries again every 5 s, e.g. after a
-  connection loss.
-* If the database was migrated by a newer version of Kraken, i.e. `migrations_log` names a migration unknown to this
-  version, Kraken refuses to use it, instead of applying the migrations again.
-* While Kraken is running, it watches `migrations_log`. If another instance migrates the database to a schema other
-  than the one of this version, e.g. a newer version of Kraken on another node, this instance logs the reason and stops
-  with exit code 1, including its sensors, because it cannot read the configs of the new schema. After a restart, it
-  refuses the database, see above, until it is updated. Instances older than this check do not stop. Update them
-  first.
-* Update the programs, that edit the configs, e.g. the web interface, together with Kraken.
-
-### Writing a migration
-Copy the template to a module named after the current time in ISO 8601 (UTC), e.g. `2026-01-01T120000Z`, and the
-change. Modules starting with an underscore are skipped.
-
-```bash
-cp migrations/_template.py "migrations/$(date -u +%Y-%m-%dT%H%M%SZ)_add_location.py"
-```
-
-A migration defines two coroutine functions, that get the database (a pymongo `AsyncDatabase`) and the session of
-the transaction:
-`forward()` migrates the database to the new schema, `backward()` back to the previous one. Pass the `session` to each
-query, so that it is part of the transaction.
-
-A migration must not import the models of Kraken (`database.models`, `kraken_config_models`), because they change with
-the schema, while a migration must convert the documents of the schema it was written for, forever. It works on the
-documents as they are stored, e.g. with `update_many()`, or by reading and writing each document. Kraken creates the
-indexes from its models after migrating, so a migration does not create them.
-
-```python
-async def forward(database, session):
-    await database.SensorHost.update_many(
-        {"location": {"$exists": False}}, {"$set": {"location": "lab"}}, session=session
-    )
-
-
-async def backward(database, session):
-    await database.SensorHost.update_many({}, {"$unset": {"location": ""}}, session=session)
-```
-
-Some commands cannot run in a transaction, e.g. dropping a collection. Put them in the optional coroutine functions
-`after_forward(database)` and `after_backward(database)`, which run after the commit. They must be safe to run again:
-`after_forward()` of the current migration runs again, each time Kraken connects, in case it crashed before it was done.
-E.g. a migration, that replaces a collection, copies the documents in `forward()` and drops the old collection in
-`after_forward()`.
-
-Keep each migration short: MongoDB aborts a transaction after 60 s by default. The tests in
-[`tests/test_migrations.py`](tests/test_migrations.py) run the migrations in [`tests/migrations`](tests/migrations) on an
-in-memory database. Test a new migration the same way. The tests in [`tests/test_mongodb.py`](tests/test_mongodb.py) run
-them in real transactions, see [Tests](#tests).
-
-### Migrating by hand
-[`migrate.py`](migrate.py) shows the schema version of the database, and migrates it back, e.g. before going back to an
-older version of Kraken. It reads the `CONFIG_DATABASE_*` settings like Kraken and takes the same lock. Run it in the
-working directory of the Docker image (`docker exec -it <container> python3 migrate.py ...`) or of the repository:
+Kraken migrates the configuration database to the schema of its version, when it starts, with the migrations in
+[`migrations/`](migrations), in the order of their names. Each migration runs in a transaction and is recorded in the
+collection `migrations_log`, and a lock lets only one instance migrate at a time. A migration can be shipped disabled
+(`ENABLED = False`): Kraken then keeps the current schema, logs that the migration is pending, and only checks it with a
+dry run, until a later version enables it. To write a migration, copy
+[`migrations/_template.py`](migrations/_template.py), see the comments there. [`migrate.py`](migrate.py) shows and
+changes the schema version by hand, e.g. in the Docker container (`docker exec -it <container> python3 migrate.py ...`):
 
 ```bash
 python3 migrate.py status                                # The migration of the database and the one of this version
+python3 migrate.py forward                               # Apply the new migrations, like Kraken does at startup
+python3 migrate.py forward --dry-run                     # Check the new and disabled migrations and log the issues
 python3 migrate.py back 2026-01-01T120000Z_add_location  # Undo the migrations after this one
 python3 migrate.py back initial                          # Undo all migrations
-python3 migrate.py forward                               # Apply the new migrations, like Kraken does, when it connects
 ```
-
-A running instance of Kraken stops, when the database is migrated back, and a newer version applies the migrations
-again, when it connects. So stop the newer instances first.
 
 ## Tests
 Set up the dependencies like the [CI/CD pipeline](.github/workflows/ci.yml) does and run the tests with

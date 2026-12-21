@@ -11,7 +11,16 @@ import pytest
 from pymongo import AsyncMongoClient
 
 import migrate
-from tests.test_migrations import ADD_LOCATION, RENAME_LABEL, TEST_MIGRATIONS, current_migration, gadgets, insert_gadget
+from tests.test_migration_switch import ADD_COLOR, with_disabled_migration
+from tests.test_migrations import (
+    ADD_LOCATION,
+    RENAME_LABEL,
+    TEST_MIGRATIONS,
+    current_migration,
+    gadgets,
+    insert_gadget,
+    set_current_migration,
+)
 
 
 @pytest.fixture(name="client")
@@ -67,6 +76,29 @@ def test_the_status_shows_both_schema_versions(client, capsys):
 
 
 @pytest.mark.asyncio
+async def test_the_status_shows_the_pending_disabled_migrations(client, mongodb_client, monkeypatch, tmp_path, capsys):
+    """`status` lists the disabled migrations, that are not applied, and this version uses the last enabled one."""
+    monkeypatch.setattr(migrate, "MIGRATIONS_PATH", with_disabled_migration(tmp_path))
+
+    await run("forward")
+    await run("status")
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"The config database is at:  {RENAME_LABEL}",
+        f"This version of Kraken uses: {RENAME_LABEL}",
+        f"Pending, not enabled yet:    {ADD_COLOR}",
+    ]
+
+    # A newer version enabled and applied it, so it is not pending
+    await set_current_migration(mongodb_client[client.name], ADD_COLOR)
+    await run("status")
+    assert capsys.readouterr().out.splitlines() == [
+        f"The config database is at:  {ADD_COLOR}",
+        f"This version of Kraken uses: {RENAME_LABEL}",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_the_database_is_migrated_forward_and_back(client, mongodb_client):
     """`forward` applies the migrations, `back` undoes those after the target, `back initial` all of them."""
     database = mongodb_client[client.name]
@@ -82,6 +114,61 @@ async def test_the_database_is_migrated_forward_and_back(client, mongodb_client)
     assert await current_migration(database) is None
     assert await gadgets(database) == [{"label": "Gadget 1"}]
     assert closed(client)
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_changes_nothing(client, mongodb_client, caplog):
+    """`forward --dry-run` and `back --dry-run` only check the migrations and log the issues."""
+    database = mongodb_client[client.name]
+    await insert_gadget(database)
+
+    with caplog.at_level("INFO"):
+        await run("forward", "--dry-run")
+    assert await current_migration(database) is None
+    assert caplog.messages[-1] == "Dry run: The migrations would succeed. Nothing was changed."
+
+    await run("forward")
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        await run("back", "initial", "--dry-run")
+    assert await current_migration(database) == RENAME_LABEL
+    assert caplog.messages[-1] == "Dry run: The migrations would succeed. Nothing was changed."
+    assert closed(client)
+
+
+@pytest.mark.usefixtures("client")
+def test_a_migration_that_would_fail_in_a_dry_run_is_reported(monkeypatch, tmp_path, caplog):
+    """A dry run, that finds an issue, is reported without a traceback and fails with exit code 1."""
+    (tmp_path / "2026-01-01T000000Z_broken.py").write_text(
+        "async def forward(database, session):\n    raise ValueError('duplicate topic')\n\n"
+        "async def backward(database, session):\n    pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(migrate, "MIGRATIONS_PATH", tmp_path)
+
+    assert migrate.main(["forward", "--dry-run"]) == 1
+
+    assert (
+        "Dry run: Migrating forward 2026-01-01T000000Z_broken would fail: ValueError('duplicate topic')" in caplog.text
+    )
+    assert not any(record.exc_info for record in caplog.records)
+
+
+@pytest.mark.usefixtures("client")
+def test_a_dry_run_checks_the_disabled_migrations(monkeypatch, tmp_path, caplog):
+    """`forward --dry-run` checks the disabled migrations as well and fails with exit code 1, if one would fail."""
+    path = with_disabled_migration(tmp_path)  # There is no gadget with a name
+    monkeypatch.setattr(migrate, "MIGRATIONS_PATH", path)
+
+    with caplog.at_level("INFO"):
+        assert migrate.main(["forward", "--dry-run"]) == 1
+
+    assert f"Dry run: The migrations {ADD_COLOR} are not enabled in this version of Kraken" in caplog.text
+    assert f"Dry run: Migrating forward {ADD_COLOR} would fail: ValueError('no gadget with a name')" in caplog.text
+    # Kraken itself only logs the issue
+    caplog.clear()
+    assert migrate.main(["forward"]) == 0
+    assert f"Dry run: Migrating forward {ADD_COLOR} would fail" in caplog.text
 
 
 def test_invalid_settings_are_reported(client, monkeypatch, caplog):

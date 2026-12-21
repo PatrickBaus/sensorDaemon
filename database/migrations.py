@@ -3,7 +3,7 @@ The schema migrations of the configuration database.
 
 The migrations are the modules in `migrations/` at the root of the repository, named `<YYYY-MM-DDTHHMMSSZ>_<name>.py`
 after the time they were written in ISO 8601 (UTC). They are applied in the order of their names, by the daemon, when it
-connects to the database, or by hand with `migrate.py`. See the README for how to write one.
+connects to the database, or by hand with `migrate.py`. See `migrations/_template.py` for how to write one.
 
 Each migration module defines two coroutine functions, that take the database and the session of the transaction:
 
@@ -18,6 +18,11 @@ current migration is called again, each time the database is migrated, in case K
 
 Before a migration is applied, the runner takes a lock in the collection `migrations_lock`, so that only one instance of
 Kraken migrates the database at a time.
+
+A migration module may set `ENABLED = False` to ship the migration disabled. Kraken does not apply it and keeps the
+schema of the last enabled migration, but checks it with a dry run each time it migrates the database, and logs the
+result. A later version enables the migration and Kraken applies it. A disabled migration must not be followed by an
+enabled one.
 
 While Kraken is running, it watches the collection `migrations_log`. If another instance migrates the database to a
 schema other than the one of this version, Kraken stops, because it cannot read the new schema.
@@ -59,6 +64,8 @@ class Migration:
     backward: Callable[[AsyncDatabase[Any], AsyncClientSession], Awaitable[None]]
     after_forward: Callable[[AsyncDatabase[Any]], Awaitable[None]] | None = None
     after_backward: Callable[[AsyncDatabase[Any]], Awaitable[None]] | None = None
+    # A disabled migration is not applied, only checked with a dry run
+    enabled: bool = True
 
 
 def _is_migration_name(name: str) -> bool:
@@ -122,7 +129,7 @@ def load_migration(path: Path, name: str) -> Migration:
     Raises
     ------
     MigrationError
-        If the module does not define the migration functions
+        If the module does not define the migration functions, or sets `ENABLED` to anything but a bool
     """
     spec = importlib.util.spec_from_file_location(f"kraken_migrations.{name}", path / f"{name}.py")
     assert spec is not None and spec.loader is not None
@@ -137,12 +144,17 @@ def load_migration(path: Path, name: str) -> Migration:
             raise MigrationError(f"The migration {name} does not define the coroutine function {function_name}().")
         return value
 
+    enabled = getattr(module, "ENABLED", True)
+    if not isinstance(enabled, bool):
+        raise MigrationError(f"The migration {name} sets ENABLED to {enabled!r}. It must be True or False.")
+
     return Migration(
         name=name,
         forward=function("forward", True),
         backward=function("backward", True),
         after_forward=function("after_forward", False),
         after_backward=function("after_backward", False),
+        enabled=enabled,
     )
 
 
@@ -163,9 +175,17 @@ def load_migrations(path: Path = MIGRATIONS_PATH) -> list[Migration]:
     Raises
     ------
     MigrationError
-        If the name of a module is invalid or a module does not define the migration functions
+        If the name of a module is invalid, a module does not define the migration functions, or an enabled migration
+        follows a disabled one
     """
-    return [load_migration(path, name) for name in migration_names(path)]
+    migrations = [load_migration(path, name) for name in migration_names(path)]
+    for earlier, later in zip(migrations, migrations[1:]):
+        if not earlier.enabled and later.enabled:
+            raise MigrationError(
+                f"The migration {later.name} is enabled, but the migration {earlier.name} before it is disabled."
+                " The migrations are applied in order, so a disabled migration must not be followed by an enabled one."
+            )
+    return migrations
 
 
 class MigrationLock:
@@ -278,12 +298,20 @@ async def _record(database: AsyncDatabase[Any], session: AsyncClientSession, nam
 
 
 def _position(migrations: list[Migration], name: str | None) -> int:
-    """Return the number of migrations applied, if `name` is the current one, or raise if it is unknown."""
+    """
+    Return the number of migrations applied, if `name` is the current one, or raise if it is unknown or disabled. A
+    disabled migration is never applied by this version, so the database was migrated by a newer one, that enabled it.
+    """
     if name is None:
         return 0
     for index, migration in enumerate(migrations):
-        if migration.name == name:
+        if migration.name == name and migration.enabled:
             return index + 1
+        if migration.name == name:
+            raise MigrationError(
+                f"The config database was migrated to {name}, which is not enabled in this version of Kraken. It was"
+                " probably migrated by a newer version. Update Kraken or migrate the database back with that version."
+            )
     raise MigrationError(
         f"The config database was migrated to {name}, which is unknown to this version of Kraken. It was probably"
         " migrated by a newer version. Update Kraken or migrate the database back with that version."
@@ -332,12 +360,96 @@ async def _run_step(  # pylint: disable=too-many-arguments
         raise MigrationError(f"Cannot migrate {direction} {migration.name}: {exc!r}") from exc
 
 
-async def migrate(
-    client: AsyncMongoClient[Any], database: AsyncDatabase[Any], *, owner: str, path: Path = MIGRATIONS_PATH
+async def _dry_run(
+    client: AsyncMongoClient[Any], database: AsyncDatabase[Any], steps: list[tuple[Migration, bool]]
 ) -> None:
     """
-    Apply the migrations, that were not applied to the database yet, in the order of their names. Each migration runs
-    in a transaction of its own, so a migration, that fails, leaves the database at the previous migration.
+    Run the migration steps in a single transaction, then abort it, so that nothing is changed. The later steps see the
+    changes of the earlier ones. The steps after the commit (`after_forward()`, `after_backward()`) are not run, because
+    they cannot be undone, and the migration log and the lock are not written either.
+
+    Parameters
+    ----------
+    client: AsyncMongoClient
+        The client connected to the database
+    database: AsyncDatabase
+        The database
+    steps: list of tuple of Migration and bool
+        The migrations and whether each one is undone (True) or applied (False), in the order they would run
+
+    Raises
+    ------
+    MigrationError
+        If a step fails. The error names the step and the reason.
+    pymongo.errors.AutoReconnect
+        If the connection to the database was lost
+    """
+    logger = logging.getLogger(__name__)
+    async with client.start_session() as session:
+        await session.start_transaction()
+        try:
+            for migration, backward in steps:
+                direction = "backward" if backward else "forward"
+                logger.info("Dry run: Migrating the config database %s: %s.", direction, migration.name)
+                try:
+                    await (migration.backward if backward else migration.forward)(database, session)
+                except pymongo.errors.AutoReconnect:
+                    raise
+                except Exception as exc:
+                    raise MigrationError(
+                        f"Dry run: Migrating {direction} {migration.name} would fail: {exc!r}. Nothing was changed."
+                    ) from exc
+                if (migration.after_backward if backward else migration.after_forward) is not None:
+                    logger.info(
+                        "Dry run: The steps of %s after its transaction are not run, e.g. dropping collections.",
+                        migration.name,
+                    )
+        finally:
+            await session.abort_transaction()
+    logger.info("Dry run: The migrations would succeed. Nothing was changed.")
+
+
+async def _check_disabled(
+    client: AsyncMongoClient[Any], database: AsyncDatabase[Any], disabled: list[Migration]
+) -> None:
+    """
+    Check the disabled migrations with a dry run on top of the database and log the result. A failing dry run is only
+    logged: the migrations are not applied, so Kraken keeps running with the current schema.
+
+    Raises
+    ------
+    pymongo.errors.AutoReconnect
+        If the connection to the database was lost. The caller reconnects and migrates again, like after a connection
+        loss during a migration.
+    """
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "Worker (MongoDB): The migrations %s are pending, but not enabled in this version of Kraken. The config"
+        " database keeps its schema. Checking them with a dry run.",
+        ", ".join(migration.name for migration in disabled),
+    )
+    try:
+        await _dry_run(client, database, [(migration, False) for migration in disabled])
+    except MigrationError as exc:
+        logger.error(
+            "Worker (MongoDB): %s The migration is not enabled yet, so Kraken keeps running with the current schema."
+            " Fix the issues before enabling it.",
+            exc,
+        )
+
+
+async def migrate(
+    client: AsyncMongoClient[Any],
+    database: AsyncDatabase[Any],
+    *,
+    owner: str,
+    path: Path = MIGRATIONS_PATH,
+    dry_run: bool = False,
+) -> None:
+    """
+    Apply the enabled migrations, that were not applied to the database yet, in the order of their names. Each
+    migration runs in a transaction of its own, so a migration, that fails, leaves the database at the previous
+    migration. Then the disabled migrations are checked with a dry run on top of the database, see `_check_disabled()`.
 
     Parameters
     ----------
@@ -349,28 +461,61 @@ async def migrate(
         A unique name of this instance for the migration lock
     path: Path
         The directory of the migration modules
+    dry_run: bool
+        Only check, whether the migrations would succeed, the disabled ones included, and log the issues, without
+        changing the database. See `_dry_run()`.
 
     Raises
     ------
     MigrationError
-        If the database was migrated by a newer version of Kraken, if a migration fails, or if the migration lock was
-        lost
+        If the database was migrated by a newer version of Kraken, if an enabled migration fails, or if the migration
+        lock was lost. A disabled migration, that would fail, is only logged.
     pymongo.errors.AutoReconnect
         If the connection to the database was lost. The migration, that was running, was not applied.
     """
     logger = logging.getLogger(__name__)
     migrations = load_migrations(path)
+    enabled = [migration for migration in migrations if migration.enabled]
+    # The disabled migrations follow the enabled ones, see load_migrations()
+    disabled = migrations[len(enabled) :]
+    if dry_run:
+        applied = _position(migrations, await current_migration(database))
+        if applied == len(migrations):
+            logger.info("Dry run: The config database is up to date.")
+            return
+        if disabled:
+            logger.info(
+                "Dry run: The migrations %s are not enabled in this version of Kraken. They are checked as well.",
+                ", ".join(migration.name for migration in disabled),
+            )
+        await _dry_run(client, database, [(migration, False) for migration in migrations[applied:]])
+        return
     async with MigrationLock(database, owner) as lock:
         applied = _position(migrations, await current_migration(database))
         if applied > 0 and migrations[applied - 1].after_forward is not None:
             # Finish the current migration, in case Kraken crashed after its transaction was committed
             await migrations[applied - 1].after_forward(database)  # type: ignore[misc]
-        if applied == len(migrations):
+        if applied == len(enabled):
             logger.debug("Worker (MongoDB): The config database is up to date.")
-            return
-        for migration in migrations[applied:]:
-            await _run_step(client, database, lock, migration, backward=False, recorded=migration.name)
-        logger.info("Worker (MongoDB): Migrated the config database to %s.", migrations[-1].name)
+        else:
+            for migration in enabled[applied:]:
+                await _run_step(client, database, lock, migration, backward=False, recorded=migration.name)
+            logger.info("Worker (MongoDB): Migrated the config database to %s.", enabled[-1].name)
+    if disabled:
+        # Outside of the lock: the dry run changes nothing
+        await _check_disabled(client, database, disabled)
+
+
+async def _back_range(database: AsyncDatabase[Any], migrations: list[Migration], target: str | None) -> tuple[int, int]:
+    """Return the number of migrations applied and the number to keep, when migrating back to `target`."""
+    applied = _position(migrations, await current_migration(database))
+    keep = _position(migrations, target)
+    if keep > applied:
+        raise MigrationError(
+            f"The config database is at {migrations[applied - 1].name if applied else 'the initial schema'}, which"
+            f" is older than {target}. Start Kraken to migrate it forward."
+        )
+    return applied, keep
 
 
 async def migrate_back(  # pylint: disable=too-many-arguments
@@ -380,6 +525,7 @@ async def migrate_back(  # pylint: disable=too-many-arguments
     owner: str,
     target: str | None,
     path: Path = MIGRATIONS_PATH,
+    dry_run: bool = False,
 ) -> None:
     """
     Migrate the database back to the migration `target`, e.g. before going back to an older version of Kraken. The
@@ -397,12 +543,15 @@ async def migrate_back(  # pylint: disable=too-many-arguments
         The name of the migration to go back to, or None for the initial schema
     path: Path
         The directory of the migration modules
+    dry_run: bool
+        Only check, whether the migrations could be undone, and log the issues, without changing the database. See
+        `_dry_run()`.
 
     Raises
     ------
     MigrationError
-        If the database or the target is at a migration unknown to this version of Kraken, if the target is newer than
-        the database, if a migration fails, or if the migration lock was lost
+        If the database or the target is at a migration unknown to this version of Kraken or not enabled in it, if the
+        target is newer than the database, if a migration fails, or if the migration lock was lost
     pymongo.errors.AutoReconnect
         If the connection to the database was lost. The migration, that was running, was not undone.
     """
@@ -410,14 +559,14 @@ async def migrate_back(  # pylint: disable=too-many-arguments
     migrations = load_migrations(path)
     if target is not None and target not in {migration.name for migration in migrations}:
         raise MigrationError(f"The migration {target} is unknown to this version of Kraken.")
+    if target is not None and target not in {migration.name for migration in migrations if migration.enabled}:
+        raise MigrationError(f"The migration {target} is not enabled in this version of Kraken.")
+    if dry_run:
+        applied, keep = await _back_range(database, migrations, target)
+        await _dry_run(client, database, [(migrations[index], True) for index in range(applied - 1, keep - 1, -1)])
+        return
     async with MigrationLock(database, owner) as lock:
-        applied = _position(migrations, await current_migration(database))
-        keep = _position(migrations, target)
-        if keep > applied:
-            raise MigrationError(
-                f"The config database is at {migrations[applied - 1].name if applied else 'the initial schema'}, which"
-                f" is older than {target}. Start Kraken to migrate it forward."
-            )
+        applied, keep = await _back_range(database, migrations, target)
         for index in range(applied - 1, keep - 1, -1):
             previous = migrations[index - 1].name if index > 0 else None
             await _run_step(client, database, lock, migrations[index], backward=True, recorded=previous)
@@ -426,7 +575,8 @@ async def migrate_back(  # pylint: disable=too-many-arguments
 
 def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     """
-    Return the name of the last migration of this version of Kraken, i.e. the schema version it reads and writes.
+    Return the name of the last enabled migration of this version of Kraken, i.e. the schema version it reads and
+    writes. The disabled migrations are not applied, so they do not change the schema.
 
     Parameters
     ----------
@@ -436,10 +586,37 @@ def latest_migration(path: Path = MIGRATIONS_PATH) -> str | None:
     Returns
     -------
     str or None
-        The name of the last migration, or None if there are no migrations
+        The name of the last enabled migration, or None if there is none
+
+    Raises
+    ------
+    MigrationError
+        If the migrations cannot be loaded
     """
-    names = migration_names(path)
+    names = [migration.name for migration in load_migrations(path) if migration.enabled]
     return names[-1] if names else None
+
+
+def disabled_migrations(path: Path = MIGRATIONS_PATH) -> list[str]:
+    """
+    Return the names of the disabled migrations of this version of Kraken, that it only checks with a dry run.
+
+    Parameters
+    ----------
+    path: Path
+        The directory of the migration modules
+
+    Returns
+    -------
+    list of str
+        The names of the disabled migrations in the order they would be applied
+
+    Raises
+    ------
+    MigrationError
+        If the migrations cannot be loaded
+    """
+    return [migration.name for migration in load_migrations(path) if not migration.enabled]
 
 
 async def watch_schema(database: AsyncDatabase[Any], *, timeout: float, path: Path = MIGRATIONS_PATH) -> None:
