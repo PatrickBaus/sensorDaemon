@@ -398,10 +398,14 @@ async def _dry_run(
                 except pymongo.errors.AutoReconnect:
                     raise
                 except Exception as exc:
-                    # A MigrationError lists the issues, e.g. one per line. Other errors are shown with their type.
-                    reason = str(exc) if isinstance(exc, MigrationError) else repr(exc)
+                    # A MigrationError lists the issues, one per line, each ending with a full stop. Other errors are
+                    # shown with their type.
+                    if isinstance(exc, MigrationError):
+                        reason = f"{exc}\nNothing was changed."
+                    else:
+                        reason = f"{exc!r}. Nothing was changed."
                     raise MigrationError(
-                        f"Dry run: Migrating {direction} {migration.name} would fail: {reason}. Nothing was changed."
+                        f"Dry run: Migrating {direction} {migration.name} would fail: {reason}"
                     ) from exc
                 if (migration.after_backward if backward else migration.after_forward) is not None:
                     logger.info(
