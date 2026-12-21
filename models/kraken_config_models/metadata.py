@@ -8,12 +8,7 @@ collections from it.
 from dataclasses import dataclass
 from typing import Any
 
-from .models import (
-    GenericSensorModel,
-    LabnodeSensorModel,
-    SensorHostModel,
-    TinkerforgeSensorModel,
-)
+from .models import SensorHostModel
 from .sensors import SENSOR_ADAPTER
 
 
@@ -99,7 +94,3 @@ SENSOR = CollectionMetadata(
 
 # The collections of the configuration database, whose unique indexes the daemon creates
 COLLECTIONS: tuple[CollectionMetadata, ...] = (SENSOR_HOST, SENSOR)
-
-TINKERFORGE_SENSOR = CollectionMetadata(name="TinkerforgeSensor", model=TinkerforgeSensorModel, unique_fields=("uid",))
-LABNODE_SENSOR = CollectionMetadata(name="LabnodeSensor", model=LabnodeSensorModel, unique_fields=("uid",))
-GENERIC_SENSOR = CollectionMetadata(name="GenericSensor", model=GenericSensorModel, unique_fields=("host",))

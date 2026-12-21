@@ -48,7 +48,7 @@ class FunctionCall(BaseModel):
         Execute the function call on a sensor object.
         Parameters
         ----------
-        sensor: TinkerforgeSensorModel
+        sensor: object
             A sensor that implements the function
         """
         assert self.args is not None
@@ -118,63 +118,3 @@ class SensorHostModel(DeviceDocument, HostBaseModel):
     """
 
     # pylint: disable=too-few-public-methods
-
-
-class TinkerforgeSensorConfigModel(BaseModel):
-    """
-    The configuration of a sensor made by Tinkerforge GmbH.
-    """
-
-    # pylint: disable=too-few-public-methods
-    # The callback period in s. The devices store it as uint32 in ms.
-    interval: FiniteFloat = Field(ge=0, le=(2**32 - 1) / 1000)
-    trigger_only_on_change: bool | None = True
-    description: str | None = ""
-    topic: str = Field(min_length=1)
-    unit: str = ""  # Empty, e.g. for a dimensionless PID output
-
-
-class TinkerforgeSensorModel(DeviceDocument):
-    """
-    The configuration of a sensor node, which is called a stack by Tinkerforge.
-    """
-
-    # pylint: disable=too-few-public-methods
-    uid: int = Field(ge=0, le=2**32 - 1)  # The devices use a uint32 as their uid, base58 encoded for humans
-    config: dict[str, TinkerforgeSensorConfigModel]  # bson does not allow int keys
-    on_connect: list[FunctionCall] | list[None] = []
-
-
-class LabnodeSensorConfigModel(BaseModel):
-    """
-    The configuration of a LabNode sensor.
-    """
-
-    # pylint: disable=too-few-public-methods
-    interval: int = Field(ge=0, le=2**32 - 1)
-    description: str | None = ""
-    topic: str = Field(min_length=1)
-    unit: str = ""  # Empty, e.g. for a dimensionless PID output
-    timeout: FiniteFloat | None = Field(ge=0)
-
-
-class LabnodeSensorModel(DeviceDocument):
-    """Labnode driver config"""
-
-    uid: int = Field(ge=0, le=2**32 - 1)  # The serial number of the LabNode, a uint32
-    config: dict[str, LabnodeSensorConfigModel]  # bson does not allow int keys
-    on_connect: list[FunctionCall] | list[None] = []
-
-
-class GenericSensorModel(DeviceDocument):
-    """Generic driver config. Used by the GPIB/SCPI devices."""
-
-    host: UUID
-    driver: str = Field(min_length=1)
-    interval: FiniteFloat = Field(ge=0)
-    on_connect: list[FunctionCall] | list[None] = []
-    on_read: FunctionCall
-    on_after_read: list[FunctionCall] | list[None]
-    on_disconnect: list[FunctionCall] | list[None] = []
-    topic: str = Field(min_length=1)
-    unit: str = ""

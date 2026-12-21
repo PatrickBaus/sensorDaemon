@@ -12,32 +12,15 @@ import kraken_config_models
 import pytest
 from kraken_config_models import (
     COLLECTIONS,
-    LABNODE_SENSOR,
     SENSOR,
     SENSOR_HOST,
-    TINKERFORGE_SENSOR,
     FunctionCall,
-    GenericSensorModel,
     HostBaseModel,
-    LabnodeSensorConfigModel,
-    LabnodeSensorModel,
     SensorHostModel,
     TimeStampedDocument,
-    TinkerforgeSensorConfigModel,
-    TinkerforgeSensorModel,
     UniqueIndex,
 )
 from pydantic import BaseModel, ValidationError
-
-GENERIC_SENSOR: dict[str, object] = {
-    "label": None,
-    "host": "00000000-0000-0000-0000-000000000001",
-    "driver": "scpi",
-    "interval": 1,
-    "on_read": {"function": "read", "timeout": None},
-    "on_after_read": [],
-    "topic": "sensors/test",
-}
 
 
 def test_importing_the_models_does_not_import_the_database_drivers():
@@ -87,15 +70,6 @@ def test_every_document_gets_its_own_uuid():
     first, second = TimeStampedDocument(), TimeStampedDocument()
     assert isinstance(first.id, UUID)
     assert first.id != second.id
-
-
-def test_tinkerforge_interval_is_given_in_s():
-    """The interval of a Tinkerforge sensor is a duration in s, so fractions of a second are allowed."""
-    config = TinkerforgeSensorConfigModel(interval=0.25, topic="sensors/test", unit="K")
-    assert config.interval == 0.25
-    # The devices store the period as uint32 in ms
-    with pytest.raises(ValidationError):
-        TinkerforgeSensorConfigModel(interval=4294967.296, topic="sensors/test", unit="K")
 
 
 def test_function_call_is_executed_on_the_sensor():
@@ -196,50 +170,7 @@ def test_a_sensor_host_is_a_device_and_a_host():
         SensorHostModel(hostname="gpib0", port=1234, pad=1, sad=1, driver="linux_gpib", reconnect_interval=1, label="")
 
 
-@pytest.mark.parametrize("model", [TinkerforgeSensorConfigModel, LabnodeSensorConfigModel])
-def test_a_channel_needs_a_topic_but_may_have_no_unit(model):
-    """An empty topic cannot be published to. The unit is optional, e.g. for a dimensionless PID output."""
-    assert model(interval=1, topic="sensors/test", unit="", timeout=None).unit == ""
-    assert model(interval=1, topic="sensors/test", timeout=None).unit == ""
-    with pytest.raises(ValidationError, match="topic"):
-        model(interval=1, topic="", unit="K", timeout=None)
-
-
-@pytest.mark.parametrize("model", [TinkerforgeSensorModel, LabnodeSensorModel])
-def test_the_sensors_are_configured_by_their_sid(model):
-    """The configs of the sensors of a device are keyed by the sid as a str, because bson does not allow int keys."""
-    device = model.model_validate(
-        {"label": None, "uid": 42, "config": {"0": {"interval": 1, "topic": "sensors/test", "timeout": None}}}
-    )
-    assert device.config["0"].topic == "sensors/test"
-    assert device.on_connect == []
-
-
-@pytest.mark.parametrize("model", [TinkerforgeSensorModel, LabnodeSensorModel])
-@pytest.mark.parametrize("uid", [0, 2**32 - 1])
-def test_the_uid_of_a_device_is_a_uint32(model, uid):
-    """The uid of a Tinkerforge device and the serial number of a LabNode are a uint32."""
-    assert model.model_validate({"label": None, "uid": uid, "config": {}}).uid == uid
-
-
-@pytest.mark.parametrize("model", [TinkerforgeSensorModel, LabnodeSensorModel])
-@pytest.mark.parametrize("uid", [-1, 2**32, 2**64])
-def test_a_uid_outside_of_a_uint32_is_rejected(model, uid):
-    """A uid that no device can have is rejected, e.g. one that the database cannot store as an integer."""
-    with pytest.raises(ValidationError):
-        model.model_validate({"label": None, "uid": uid, "config": {}})
-
-
-def test_a_generic_sensor_needs_a_driver_a_function_and_a_topic():
-    """The driver, the function to call and the topic of a generic sensor must not be empty."""
-    assert GenericSensorModel.model_validate(GENERIC_SENSOR).unit == ""
-    for field, value in (("driver", ""), ("on_read", {"function": "", "timeout": None}), ("topic", "")):
-        with pytest.raises(ValidationError, match=field):
-            GenericSensorModel.model_validate({**GENERIC_SENSOR, field: value})
-
-
 HOST: dict[str, object] = {"hostname": "192.0.2.1", "port": 4223, "pad": None, "driver": "tinkerforge2"}
-CHANNEL: dict[str, object] = {"topic": "sensors/test"}
 FUNCTION_CALL: dict[str, object] = {"function": "read"}
 NOT_FINITE = [float("inf"), float("-inf"), float("nan")]
 
@@ -259,24 +190,6 @@ NOT_FINITE = [float("inf"), float("-inf"), float("nan")]
             SensorHostModel,
             "reconnect_interval",
             lambda value: HOST | {"label": "Brick daemon", "reconnect_interval": value},
-        ),
-        (TinkerforgeSensorConfigModel, "interval", lambda value: CHANNEL | {"interval": value}),
-        (LabnodeSensorConfigModel, "timeout", lambda value: CHANNEL | {"interval": 1, "timeout": value}),
-        (GenericSensorModel, "interval", lambda value: GENERIC_SENSOR | {"interval": value}),
-        (
-            GenericSensorModel,
-            "on_read.timeout",
-            lambda value: GENERIC_SENSOR | {"on_read": FUNCTION_CALL | {"timeout": value}},
-        ),
-        (
-            TinkerforgeSensorModel,
-            "config.0.interval",
-            lambda value: {"label": None, "uid": 1, "config": {"0": CHANNEL | {"interval": value}}},
-        ),
-        (
-            LabnodeSensorModel,
-            "config.0.timeout",
-            lambda value: {"label": None, "uid": 1, "config": {"0": CHANNEL | {"interval": 1, "timeout": value}}},
         ),
     ],
 )
@@ -321,16 +234,3 @@ def test_the_collections_of_the_configuration_database():
     assert SENSOR_HOST.model is SensorHostModel
     assert SENSOR_HOST.unique_indexes == (UniqueIndex(("hostname", "port"), {"enabled": True}),)
     assert set(SENSOR_HOST.unique_fields) | set(SENSOR_HOST.unique_filter or {}) <= set(SensorHostModel.model_fields)
-
-
-def test_the_collections_before_the_shared_sensor_collection():
-    """The collections of the old schema are kept for the programs, that still read it, but not created any more."""
-    assert {
-        collection.name: (collection.model, collection.unique_fields, collection.unique_filter)
-        for collection in (TINKERFORGE_SENSOR, LABNODE_SENSOR, kraken_config_models.GENERIC_SENSOR)
-    } == {
-        "TinkerforgeSensor": (TinkerforgeSensorModel, ("uid",), None),
-        "LabnodeSensor": (LabnodeSensorModel, ("uid",), None),
-        "GenericSensor": (GenericSensorModel, ("host",), None),
-    }
-    assert not {"TinkerforgeSensor", "LabnodeSensor", "GenericSensor"} & {collection.name for collection in COLLECTIONS}

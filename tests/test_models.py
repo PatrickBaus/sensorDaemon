@@ -12,7 +12,6 @@ import kraken_config_models
 import pytest
 from pydantic import BaseModel
 
-import database.models
 from database.models import BaseDocument, FunctionCall, HostBaseModel, SensorHostModel, TimeStampedDocument
 
 # The documents of the daemon and the plain models they are made of
@@ -72,11 +71,6 @@ def test_the_documents_have_the_fields_of_the_shared_models(document, model):
 def test_the_hosts_are_stored_in_the_collection_of_the_collection_metadata():
     """The hosts are stored in the collection, that the shared collection metadata describes."""
     assert SensorHostModel.collection is kraken_config_models.SENSOR_HOST
-
-
-def test_the_sensors_have_no_document_of_the_daemon():
-    """The sensors are validated with the models of the shared collection as they are."""
-    assert not {"TinkerforgeSensorModel", "LabnodeSensorModel", "GenericSensorModel"} & set(dir(database.models))
 
 
 def test_the_id_is_stored_as_the_id_of_the_mongodb_document():
