@@ -410,6 +410,28 @@ async def test_a_dry_run_reports_a_failing_migration(client, database, tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_lists_the_issues_of_a_migration(client, database, tmp_path):
+    """The issues, that a migration lists in its MigrationError, keep their lines, followed by a line of their own."""
+    write_migration(
+        tmp_path,
+        "2026-01-01T000000Z_refused",
+        "from errors import MigrationError\n"
+        "async def forward(database, session):\n"
+        "    raise MigrationError('Fix the gadgets:\\n  - Gadget 1 has no label.\\n  - Gadget 2 has no label.')\n",
+    )
+
+    with pytest.raises(MigrationError) as error:
+        await migrate(client, database, owner=OWNER, path=tmp_path, dry_run=True)
+
+    assert str(error.value) == (
+        "Dry run: Migrating forward 2026-01-01T000000Z_refused would fail: Fix the gadgets:\n"
+        "  - Gadget 1 has no label.\n"
+        "  - Gadget 2 has no label.\n"
+        "Nothing was changed."
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_does_not_run_the_steps_after_the_transaction(client, database, tmp_path, caplog):
     """The steps after the commit cannot be undone, so a dry run only says, that they are not run."""
     await insert_gadget(database)

@@ -21,9 +21,10 @@ values, that the old schema allowed, but the new one does not, are converted, so
   covers the sensor, which the daemon runs.
 
 Before anything is written, the migration checks, what it needs to build the new documents and their unique indexes:
-the config of a Tinkerforge sensor or LabNode must be a mapping of sids (strings of the digits 0-9, e.g. "0", "16" or
-"01", which is the sid 1) to mappings, no two channels of a sensor may share a sid or a topic, an old document must not
-have the fields `type` or `channels`, and no id may be used in two collections. The unique indexes of the shared
+the config of a Tinkerforge sensor or LabNode must be a mapping of sids (integers written with the digits 0-9 and an
+optional minus sign, e.g. "0", "16", "-11" or "01", which is the sid 1) to mappings, no two channels of a sensor may
+share a sid or a topic, an old document must not have the fields `type` or `channels`, and no id may be used in two
+collections. The unique indexes of the shared
 collection refuse topics shared by enabled sensors, uids shared by two sensors of the same type and hosts shared by two
 generic sensors. If any problem is found, the migration fails with the list of all of them, and nothing is changed.
 
@@ -39,6 +40,7 @@ schema has no place for, instead of dropping them.
 # The names of the migrations start with a timestamp
 # pylint: disable=invalid-name
 import logging
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -50,6 +52,8 @@ from errors import MigrationError
 ENABLED = False
 
 SENSOR_COLLECTION = "Sensor"
+# A key of the config of a Tinkerforge sensor or LabNode: its sid, an integer, which may be negative
+SID_KEY = re.compile(r"-?[0-9]+")
 # The collections of the old schema by the type of their sensors
 OLD_COLLECTIONS = {"tinkerforge": "TinkerforgeSensor", "labnode": "LabnodeSensor", "generic": "GenericSensor"}
 # The lists of function calls, that may contain empty entries in the old schema
@@ -134,8 +138,8 @@ def _convert(sensor_type: str, document: dict[str, Any], warnings: list[str]) ->
         return sensor, [*problems, f"The config of the sensor {name} is not a mapping of sids to channels."]
     channels = []
     for key, entry in config.items():
-        if not (key.isascii() and key.isdigit()):
-            problems.append(f"The sensor {name} has the config key {key!r}, which is not a sid (a number >= 0).")
+        if SID_KEY.fullmatch(key) is None:
+            problems.append(f"The sensor {name} has the config key {key!r}, which is not a sid (an integer).")
         elif not isinstance(entry, dict):
             problems.append(f"The config entry {key!r} of the sensor {name} is not a mapping.")
         else:
