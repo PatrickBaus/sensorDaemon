@@ -36,6 +36,7 @@ from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
 from errors import SchemaChangedError, UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
+from mqtt_client import MqttClient
 from node_status import ANNOUNCE_INTERVAL, ANNOUNCE_TOPIC, NodeStatus, RequestThrottle
 from sensor_registry import HostEntry, tracked_host
 from sensors.transports.transport_factory import transport_factory
@@ -382,7 +383,7 @@ class MqttManager:
             await asyncio.sleep(timeout)
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             try:
-                async with aiomqtt.Client(
+                async with MqttClient(
                     identifier=f"Labkraken-{self.__client_id}_worker-{worker_name}",
                     hostname=host[0],
                     port=host[1],
@@ -457,7 +458,7 @@ class MqttManager:
             # The last will is sent when connecting, so the address must be known before.
             address = await node_status.address(*host)
             try:
-                async with aiomqtt.Client(
+                async with MqttClient(
                     identifier=f"Labkraken-{self.__client_id}_status",
                     hostname=host[0],
                     port=host[1],
@@ -874,7 +875,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             await asyncio.sleep(MqttManager._calculate_timeout(previous_reconnect_attempt, self.__reconnect_interval))
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             try:
-                async with aiomqtt.Client(
+                async with MqttClient(
                     identifier=f"Labkraken-{self.__client_id}_presence",
                     hostname=host[0],
                     port=host[1],

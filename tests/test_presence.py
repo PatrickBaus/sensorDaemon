@@ -108,9 +108,9 @@ def broker_params():
 
 @pytest.fixture
 def broker(monkeypatch):
-    """A fake broker that replaces aiomqtt.Client"""
+    """A fake broker that replaces MqttClient"""
     fake_broker = FakeBroker()
-    monkeypatch.setattr(managers.aiomqtt, "Client", fake_broker)
+    monkeypatch.setattr(managers, "MqttClient", fake_broker)
     return fake_broker
 
 
