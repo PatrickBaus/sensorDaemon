@@ -17,6 +17,8 @@ from aiostream import operator, pipe
 from errors import ConfigurationError
 from sensors.drivers import generic_driver
 from sensors.drivers.generic_driver import GenericDriverMixin
+from sensors.drivers.generic_scpi_driver import GenericScpiDriver
+from sensors.drivers.hp3478a_driver import Hp3478ADriver
 
 
 class DriverUnderTest(GenericDriverMixin):
@@ -111,7 +113,7 @@ class TestGenericDriverMixin:
         """Test parse config converts function calls."""
         calls = []
 
-        def create_device_function(device, func_call):
+        def create_device_function(device, func_call, _is_valid):
             """Provide a test helper."""
             calls.append((device, func_call))
             return partial(lambda *args, **kwargs: None), func_call["timeout"]
@@ -356,7 +358,7 @@ class TestConfigureAndStreamBehavior:
         """Test parse config preserves original function call arguments."""
         created = []
 
-        def factory(_device, func_call):
+        def factory(_device, func_call, _is_valid):
             """Provide a test helper."""
             created.append(func_call)
             return partial(lambda: None), 1.0
@@ -373,6 +375,86 @@ class TestConfigureAndStreamBehavior:
 
         assert created[0]["args"] == [1]
         assert created[0]["kwargs"] == {"x": 2}
+
+
+def generic_config(**calls):
+    """The function calls of a config, that is valid for the SCPI driver, updated with `calls`."""
+    return {
+        "on_connect": [],
+        "on_read": {"function": "query_number", "args": ["MEAS?"], "kwargs": {}, "timeout": 1},
+        "on_after_read": [],
+        "on_disconnect": [],
+    } | calls
+
+
+def function_call(function, *args, **kwargs):
+    """A function call as stored in the database."""
+    return {"function": function, "args": list(args), "kwargs": kwargs, "timeout": 1}
+
+
+NTC_PARAMETERS = function_call("set_ntc_parameters", 1.0, 2.0, 3.0, 4.0, 5.0)
+
+
+class TestFunctionsOfTheDrivers:
+    """The function calls of a config are checked against the functions of the real drivers."""
+
+    @pytest.mark.parametrize(
+        "driver_class, config",
+        [
+            (
+                GenericScpiDriver,
+                generic_config(
+                    on_connect=[function_call("write", "*RST"), function_call("query", "*OPC?", length=2)],
+                    on_after_read=[function_call("wait_for_opc", timeout=1)],
+                    on_disconnect=[function_call("write", cmd="*RST")],
+                ),
+            ),
+            # The database may contain null instead of empty arguments
+            (
+                GenericScpiDriver,
+                generic_config(on_read={"function": "read_number", "args": None, "kwargs": None, "timeout": 1}),
+            ),
+            # read_all() is an async generator, set_ntc_parameters() a plain method
+            (
+                Hp3478ADriver,
+                generic_config(
+                    on_connect=[NTC_PARAMETERS],
+                    on_read=function_call("read_all"),
+                    on_disconnect=[function_call("local")],
+                ),
+            ),
+        ],
+    )
+    def test_valid_functions_are_accepted(self, driver_class, config):
+        """The functions of the driver are accepted, if they are used for their purpose."""
+        assert driver_class(UUID(int=1), Mock())._parse_config(config) is config
+
+    @pytest.mark.parametrize(
+        "driver_class, calls, function",
+        [
+            (GenericScpiDriver, {"on_connect": [function_call("does_not_exist")]}, "does_not_exist"),
+            (GenericScpiDriver, {"on_connect": [function_call("_clean_up", [])]}, "_clean_up"),
+            (GenericScpiDriver, {"on_connect": [function_call("device_name")]}, "device_name"),  # a property
+            (GenericScpiDriver, {"on_connect": [function_call("driver")]}, "driver"),  # a class method
+            (GenericScpiDriver, {"on_connect": [function_call("stream_data", {})]}, "stream_data"),  # of the mixin
+            (GenericScpiDriver, {"on_connect": [function_call("write")]}, "write"),
+            (GenericScpiDriver, {"on_after_read": [function_call("write", "*RST", command="*RST")]}, "write"),
+            (GenericScpiDriver, {"on_disconnect": [function_call("write", "*RST", "\n", 1)]}, "write"),
+            (GenericScpiDriver, {"on_read": function_call("write", "MEAS?")}, "write"),  # returns nothing
+            (Hp3478ADriver, {"on_connect": [function_call("read_all")]}, "read_all"),  # a generator
+            (Hp3478ADriver, {"on_read": NTC_PARAMETERS}, "set_ntc_parameters"),
+            (Hp3478ADriver, {"on_disconnect": [NTC_PARAMETERS]}, "set_ntc_parameters"),  # cannot be awaited
+        ],
+    )
+    def test_invalid_functions_are_rejected(self, driver_class, calls, function, caplog):
+        """A config with a function call, that does not fit the driver, is rejected. The log names the function."""
+        config = generic_config(on_read=function_call("get_id")) | calls
+
+        with caplog.at_level("ERROR"):
+            assert driver_class(UUID(int=1), Mock())._parse_config(config) is None
+
+        (record,) = caplog.records
+        assert f"'{function}'" in record.getMessage().split("config=", maxsplit=1)[0]
 
 
 class TestOnAfterRead:

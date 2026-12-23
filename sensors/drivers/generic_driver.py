@@ -16,7 +16,16 @@ from async_event_bus import event_bus
 from data_types import DataEvent
 from device_presence import DevicePresence
 from errors import ConfigurationError
-from helper_functions import catch, create_device_function, finally_action, retry, timeout_with_reason
+from helper_functions import (
+    FunctionCallConfig,
+    catch,
+    create_device_function,
+    finally_action,
+    is_command,
+    is_query,
+    retry,
+    timeout_with_reason,
+)
 from sensor_registry import SensorEntry, tracked
 
 
@@ -265,6 +274,34 @@ class GenericDriverMixin:
 
         return config_stream
 
+    def _create_function(
+        self, func_call: FunctionCallConfig, is_valid: Callable[[Callable[..., Any]], bool]
+    ) -> tuple[partial, float]:
+        """
+        Create a function call of the device from the config. The functions of this mixin stream the data. They are not
+        functions of the device.
+
+        Parameters
+        ----------
+        func_call: dict
+            The function call as stored in the config
+        is_valid: Callable
+            Checks whether the function can be used for its purpose
+
+        Returns
+        -------
+        tuple of partial and float
+            The function call and the timeout
+
+        Raises
+        ------
+        ConfigurationError
+            If the function call does not fit the device
+        """
+        if hasattr(GenericDriverMixin, func_call["function"]):
+            raise ConfigurationError(f"'{func_call['function']}' is not a function of the device")
+        return create_device_function(self, func_call, is_valid)
+
     def _parse_config(self, config: dict[str, Any]) -> dict[str, Any] | None:
         """
         Takes a config and parses it to function calls. If there are errors, do not return the config.
@@ -281,16 +318,15 @@ class GenericDriverMixin:
         if config is None:
             return None
         try:
-            config["on_connect"] = tuple(create_device_function(self, func_call) for func_call in config["on_connect"])
+            config["on_connect"] = tuple(self._create_function(call, is_command) for call in config["on_connect"])
+            # The functions are awaited concurrently during the shutdown, so they must be coroutine functions
             config["on_disconnect"] = tuple(
-                create_device_function(self, func_call) for func_call in config["on_disconnect"]
+                self._create_function(call, inspect.iscoroutinefunction) for call in config["on_disconnect"]
             )
-            config["on_read"] = create_device_function(self, config["on_read"])
-            config["on_after_read"] = tuple(
-                create_device_function(self, func_call) for func_call in config["on_after_read"]
-            )
-        except ConfigurationError:
-            logging.getLogger(__name__).error("Invalid configuration for %s: config=%s", self, config)
+            config["on_read"] = self._create_function(config["on_read"], is_query)
+            config["on_after_read"] = tuple(self._create_function(call, is_command) for call in config["on_after_read"])
+        except ConfigurationError as exc:
+            logging.getLogger(__name__).error("Invalid configuration for %s: %s. config=%s", self, exc, config)
             return None
 
         return config

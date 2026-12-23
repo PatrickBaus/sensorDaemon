@@ -8,7 +8,7 @@ class UnknownDriverError(ValueError):
 
 
 class ConfigurationError(Exception):
-    """Raised when a requested function call cannot be found in the driver."""
+    """Raised when a requested function call is not provided by the driver or does not fit it."""
 
 
 class SensorNotReady(Exception):
