@@ -92,11 +92,11 @@ def test_half_a_login_of_the_broker(given, missing, environment):
         ("20", logging.INFO),
         ("warning", logging.WARNING),
         ("ERROR", logging.ERROR),
-        ("x", logging.INFO),
+        ("x", None),
     ],
 )
 def test_parse_log_level(value, level):
-    """The log level is given as a number or a name. Unknown names select INFO."""
+    """The log level is given as a number or a name. Unknown names give None."""
     assert parse_log_level(value) == level
 
 
@@ -120,6 +120,20 @@ def test_the_log_is_configured(environment):
     kraken_ethernet.configure_logging()
 
     assert basic_config.call_args.kwargs["level"] == logging.WARNING
+
+
+def test_an_unknown_log_level(environment, caplog):
+    """With an unknown LOG_LEVEL, the level is INFO, and a warning is logged without the value."""
+    environment.setenv("LOG_LEVEL", "hidden-value")
+    basic_config = Mock()
+    environment.setattr(kraken_ethernet.logging, "basicConfig", basic_config)
+
+    kraken_ethernet.configure_logging()
+
+    assert basic_config.call_args.kwargs["level"] == logging.INFO
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "LOG_LEVEL" in record.getMessage() and "hidden-value" not in record.getMessage()
 
 
 SAMPLE_DOTENV = Path(__file__).parent.parent / ".env.example"

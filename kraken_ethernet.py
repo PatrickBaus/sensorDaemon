@@ -371,7 +371,10 @@ async def main() -> int:
 
 
 def configure_logging() -> None:
-    """Configure the log with the level of the settings. If it is invalid, use INFO: `Kraken.run()` reports it."""
+    """
+    Configure the log with the level of the settings, or with INFO and a warning, if the level is unknown. If the
+    settings are invalid, use INFO: `Kraken.run()` reports it.
+    """
     try:
         (settings,) = load_settings(LogSettings)
         level = settings.log_level
@@ -379,9 +382,11 @@ def configure_logging() -> None:
         level = logging.INFO
     logging.basicConfig(
         format="%(asctime)s.%(msecs)03d %(levelname)-8s %(message)s",
-        level=level,
+        level=logging.INFO if level is None else level,
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    if level is None:
+        logging.getLogger(__name__).warning("LOG_LEVEL is neither the name nor the number of a level. Using INFO.")
 
 
 if __name__ == "__main__":
