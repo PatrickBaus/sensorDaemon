@@ -466,7 +466,7 @@ class TinkerforgeSensor:
             # repeat() does not wait for the first item. Skip it, so a device, that never keeps its configuration, is
             # not configured in a tight loop.
             | pipe.skip(1)
-            | pipe.map(async_(lambda device: device.get_callback_configuration(sid)))
+            | pipe.map(async_(lambda device: device.get_callback_configuration(sid=sid)))
             | pipe.action(partial(self._check_callback_configuration, sid, callback_config))
             | pipe.filter(lambda _: False),
         )
@@ -517,15 +517,17 @@ class TinkerforgeSensor:
             The callback configuration
         """
         if isinstance(config, SimpleCallbackConfiguration):
-            await self.device.set_callback_configuration(sid, config.period, config.value_has_to_change)
+            await self.device.set_callback_configuration(
+                sid=sid, period=config.period, value_has_to_change=config.value_has_to_change
+            )
             return
         await self.device.set_callback_configuration(
-            sid,
-            config.period,
-            config.value_has_to_change,
-            ThresholdOption.OFF if config.option is None else config.option,
-            config.minimum,
-            config.maximum,
+            sid=sid,
+            period=config.period,
+            value_has_to_change=config.value_has_to_change,
+            option=ThresholdOption.OFF if config.option is None else config.option,
+            minimum=config.minimum,
+            maximum=config.maximum,
         )
 
     async def _set_callback_configuration(self, sid: int, unit: str, topic: str, config: AdvancedCallbackConfiguration):
@@ -536,7 +538,7 @@ class TinkerforgeSensor:
             self._logger.error("Invalid configuration: %s Sensor disabled. Config: %s", exc, config)
             return stream.empty()
         remote_callback_config: CallbackConfiguration
-        remote_callback_config = await self.device.get_callback_configuration(sid)
+        remote_callback_config = await self.device.get_callback_configuration(sid=sid)
         if remote_callback_config.period == 0:
             self._logger.warning(
                 "Callback configuration for %s: sid=%i, config=%s failed. Source disabled.",

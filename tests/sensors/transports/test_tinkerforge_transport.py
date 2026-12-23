@@ -185,7 +185,14 @@ async def test_flashing_a_bricklet_does_not_restart_the_transport(tinkerforge_da
     tinkerforge_database[5555] = tinkerforge_config(
         5555,
         uuid4(),
-        on_connect=[{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}],
+        on_connect=[
+            {
+                "function": "set_moving_average_configuration",
+                "args": [],
+                "kwargs": {"moving_average_length_resistance": 1, "moving_average_length_temperature": 1},
+                "timeout": 1,
+            }
+        ],
     )
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
     connect = AsyncMock()
