@@ -43,19 +43,16 @@ SENSOR_COLLECTION = "Sensor"
 DEVICES: dict[str, Any] = {"tinkerforge": tinkerforge_devices, "labnode": labnode_devices}
 # The getters and setters, e.g. get_voltage(), is_enabled() or cardemu_set_tag_id()
 GETTER_OR_SETTER = re.compile(r"(^|_)(get|set)_|^is_")
+# The arguments, whose names depend on the version of the library, by the function: the old and the new name
+RENAMED = {"set_debounce_period": ("debounce", "debounce_period")}
 
 
-def _name_debounce_period(call: Any) -> Any:
-    """Pass the arguments of set_debounce_period() by their new names. Other calls and invalid ones are not changed."""
-    if not isinstance(call, dict) or call.get("function") != "set_debounce_period":
-        return call
-    named = dict(zip(("debounce_period", "response_expected"), call.get("args") or []))
-    kwargs = dict(call.get("kwargs") or {})
-    if "debounce" in kwargs and "debounce_period" not in kwargs:
-        kwargs["debounce_period"] = kwargs.pop("debounce")
-    if len(call.get("args") or []) > 2 or named.keys() & kwargs.keys():
-        return call
-    return {**call, "args": [], "kwargs": named | kwargs}
+def _rename(function: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Replace the old name of an argument of the function by the new one, unless the new one is used as well."""
+    old, new = RENAMED.get(function, (None, None))
+    if old is None or new is None or old not in arguments or new in arguments:
+        return arguments
+    return {new if name == old else name: value for name, value in arguments.items()}
 
 
 def _signatures(sensor_type: str) -> dict[str, list[dict[str, bool]]]:
@@ -83,6 +80,7 @@ def _signatures(sensor_type: str) -> dict[str, list[dict[str, bool]]]:
                 for argument in inspect.signature(function).parameters.values()
                 if argument.name != "self"
             }
+            arguments = _rename(name, arguments)
             known = signatures.setdefault(name, [])
             # The order matters, but two equal dicts may differ in it
             if list(arguments.items()) not in [list(other.items()) for other in known]:
@@ -145,9 +143,9 @@ def _convert(signatures: dict[str, list[dict[str, bool]]], call: Any) -> tuple[A
     """
     if not isinstance(call, dict) or call.get("function") not in signatures:
         return call, [{}]
-    args, kwargs = call.get("args") or [], call.get("kwargs") or {}
+    args, kwargs = call.get("args") or [], _rename(call["function"], call.get("kwargs") or {})
     if not args:
-        return call, [{}]
+        return (call if kwargs == (call.get("kwargs") or {}) else {**call, "kwargs": kwargs}), [{}]
 
     possible: list[dict[str, Any]] = []
     for signature in signatures[call["function"]]:
@@ -171,7 +169,7 @@ async def forward(database: Any, session: Any) -> None:
             continue
         new_calls = []
         for call in calls:
-            new_call, possible = _convert(signatures[sensor["type"]], _name_debounce_period(call))
+            new_call, possible = _convert(signatures[sensor["type"]], call)
             new_calls.append(new_call)
             if not possible:
                 logger.warning(
