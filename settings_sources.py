@@ -17,8 +17,9 @@ the settings of a program from :class:`EnvSettings`:
   ``MQTT_CLIENT_USER``, then from a ``.env`` file in the working directory, then the default is used.
 * Secrets can be given in files, following the Docker secrets convention: if ``NAME_FILE`` is set, e.g.
   ``MQTT_CLIENT_PASSWORD_FILE=/run/secrets/mqtt_password``, the value is read from that file, without the line break
-  at its end. The file is preferred over ``NAME``. A file, that cannot be read, is ignored with a warning, and
-  ``NAME`` or the default is used instead. Files are read every time the settings are loaded, not cached.
+  at its end. The file is preferred over ``NAME``. If the file cannot be read or is empty, ``NAME`` is used instead. If
+  ``NAME`` is not set either, this is an error, the default is not used. Files are read every time the settings are
+  loaded, not cached.
 * An empty value means "not set": ``MQTT_CLIENT_USER=`` gives the default, e.g. None.
 * Declare passwords as ``SecretStr``, so that they are never shown, e.g. in a log or a traceback.
 * :func:`read_settings` reads one group of settings, typed for the type checker.
@@ -33,7 +34,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import ValidationError, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -42,7 +43,15 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
-__all__ = ["EnvSettings", "FileSecretsSource", "SettingsError", "env_name", "is_set", "load_settings", "read_settings"]
+__all__ = [
+    "EnvSettings",
+    "FileSecretsSource",
+    "SettingsError",
+    "env_name",
+    "is_set",
+    "load_settings",
+    "read_settings",
+]
 
 FILE_SUFFIX = "_FILE"
 
@@ -74,6 +83,13 @@ def env_name(settings_cls: type[BaseSettings], field_name: str) -> str:
     return f"{settings_cls.model_config.get('env_prefix', '')}{field_name}".upper()
 
 
+class _UnreadFile:  # pylint: disable=too-few-public-methods
+    """Takes the place of the value of a setting, whose secret file gives none. `reason` tells why."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+
 class FileSecretsSource(PydanticBaseSettingsSource):
     """
     Read the settings, whose environment variable ``NAME`` has a companion ``NAME_FILE``, from the file it names (the
@@ -103,9 +119,8 @@ class FileSecretsSource(PydanticBaseSettingsSource):
             return os.environ
         return {key.upper(): value for key, value in os.environ.items()}
 
-    def __file_variable(self, name: str) -> str | None:
-        """Return the value of the variable NAME_FILE, from the environment or else from the .env file."""
-        variable = f"{name}{FILE_SUFFIX}"
+    def __variable(self, variable: str) -> str | None:
+        """Return the value of a variable, from the environment or else from the .env file."""
         case_sensitive = self.config.get("case_sensitive", False)
         environment = self.__current_environment()
         if variable in environment:
@@ -120,19 +135,22 @@ class FileSecretsSource(PydanticBaseSettingsSource):
         Returns
         -------
         tuple
-            The value (None if there is no readable file), the name of the field and False (the value is not complex)
+            The value (None if the file gives none), the name of the field and False (the value is not complex)
         """
         name = env_name(self.settings_cls, field_name)
-        path = self.__file_variable(name)
+        path = self.__variable(f"{name}{FILE_SUFFIX}")
         if not path:
             return None, field_name, False
+        is_only_source = not self.__variable(name)
         try:
             value = Path(path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+            if is_only_source:
+                return _UnreadFile(f"{name}{FILE_SUFFIX} is set, but cannot read {path} ({reason})"), field_name, False
             if (name, path, reason) not in self._reported:
                 logger.warning(
-                    "Ignoring %s%s: cannot read %s (%s). Using %s instead, if set.",
+                    "Ignoring %s%s: cannot read %s (%s). Using %s instead.",
                     name,
                     FILE_SUFFIX,
                     path,
@@ -141,8 +159,11 @@ class FileSecretsSource(PydanticBaseSettingsSource):
                 )
                 self._reported.add((name, path, reason))
             return None, field_name, False
-        # A file written with `echo secret > file` ends with a line break. An empty file means "not set".
-        return value.rstrip("\r\n") or None, field_name, False
+        # A file written with `echo secret > file` ends with a line break
+        value = value.rstrip("\r\n")
+        if not value and is_only_source:
+            return _UnreadFile(f"{name}{FILE_SUFFIX} is set, but {path} is empty"), field_name, False
+        return value or None, field_name, False
 
     def __call__(self) -> dict[str, Any]:
         # The environment is read once for all fields, and again, when the settings are loaded the next time
@@ -171,6 +192,19 @@ class EnvSettings(BaseSettings):
         extra="ignore",  # The environment and the .env file contain other variables as well
         case_sensitive=False,
     )
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def refuse_unread_file(cls, value: Any) -> Any:
+        """
+        Raise an error, if the secret file of a setting gives no value.
+
+        A ``field_validator`` of a derived class with the mode "before" would run earlier. Use
+        ``Annotated[..., BeforeValidator(...)]`` instead.
+        """
+        if isinstance(value, _UnreadFile):
+            raise ValueError(value.reason)
+        return value
 
     @classmethod
     def settings_customise_sources(  # pylint: disable=too-many-arguments,too-many-positional-arguments

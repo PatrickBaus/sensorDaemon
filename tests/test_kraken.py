@@ -318,6 +318,26 @@ async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, c
 
 
 @pytest.mark.asyncio
+async def test_kraken_exits_with_an_error_if_a_secret_file_cannot_be_read(environment, caplog, tmp_path):
+    """No setting falls back to its default, if its secret file cannot be read, also the level of the log does not."""
+    names = list(setting_fields())
+    for name in names:
+        environment.delenv(name, raising=False)
+        environment.setenv(f"{name}_FILE", str(tmp_path / "missing"))
+    fake_managers(environment, None)
+    basic_config = Mock()
+    environment.setattr(kraken_ethernet.logging, "basicConfig", basic_config)
+
+    kraken_ethernet.configure_logging()
+    assert basic_config.call_args.kwargs["level"] == logging.INFO
+    with caplog.at_level("WARNING"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    (error,) = [record.getMessage() for record in caplog.records if record.levelno == logging.CRITICAL]
+    assert [line.split(":")[0].strip() for line in error.splitlines()[1:]] == names
+
+
+@pytest.mark.asyncio
 async def test_kraken_exits_with_an_error_without_a_login_of_the_database(environment, caplog):
     """Without a login, the database refuses every query. Kraken does not start, the missing login is logged."""
     environment.setenv("CONFIG_DATABASE_HOST", "mongodb://db.example")

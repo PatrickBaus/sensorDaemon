@@ -4,10 +4,10 @@ The settings of the Kraken sensor daemon, read from environment variables, Docke
 """
 
 import logging
-from typing import Any, Self
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BeforeValidator, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from database.parameters import DEFAULT_DATABASE, DatabaseParams, check_database_name, database_parameters
@@ -109,20 +109,6 @@ class NodeSettings(EnvSettings):
     status_interval: float = Field(default=10.0, gt=0)
 
 
-class LogSettings(EnvSettings):
-    """
-    The log level: LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO.
-    """
-
-    log_level: int = logging.INFO
-
-    @field_validator("log_level", mode="before")
-    @classmethod
-    def parse_log_level(cls, value: Any) -> int:
-        """Parse a name or a number of a log level."""
-        return parse_log_level(value)
-
-
 def parse_log_level(log_level: int | str) -> int:
     """
     Parse the log level, which may be a number or the name of a level.
@@ -144,3 +130,11 @@ def parse_log_level(log_level: int | str) -> int:
     if isinstance(level, int):
         return level
     return logging.INFO
+
+
+class LogSettings(EnvSettings):
+    """
+    The log level: LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO.
+    """
+
+    log_level: Annotated[int, BeforeValidator(parse_log_level)] = logging.INFO
