@@ -305,6 +305,6 @@ def test_the_sensor_collection_is_created_by_the_daemon():
     assert COLLECTIONS == (SENSOR_HOST, SENSOR)
 
 
-def test_a_collection_with_one_unique_index():
+def test_the_unique_fields_of_a_collection_are_its_first_index():
     """The unique index of the unique fields is the first of the unique indexes of a collection."""
-    assert SENSOR_HOST.unique_indexes == (UniqueIndex(("hostname", "port"), {"enabled": True}),)
+    assert SENSOR_HOST.unique_indexes[0] == UniqueIndex(SENSOR_HOST.unique_fields, SENSOR_HOST.unique_filter)

@@ -358,6 +358,21 @@ async def test_only_one_enabled_host_may_use_a_hostname_and_port(daemon_database
 
 
 @pytest.mark.asyncio
+async def test_only_one_enabled_host_may_use_a_gpib_address(daemon_database):
+    """The devices on the GPIB boards have no hostname, so they are told apart by their board and GPIB address."""
+    async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
+        pass
+    host = {"driver": "linux-gpib", "board": 0, "pad": 5, "reconnect_interval": 1, "label": "Multimeter"}
+
+    await insert(daemon_database, SensorHostModel(**host))
+    await insert(daemon_database, SensorHostModel(**host, enabled=False))
+    await insert(daemon_database, SensorHostModel(**{**host, "pad": 6}))
+    await insert(daemon_database, SensorHostModel(**{**host, "board": 1}))
+    with pytest.raises(pymongo.errors.DuplicateKeyError):
+        await insert(daemon_database, SensorHostModel(**host))
+
+
+@pytest.mark.asyncio
 async def test_an_outdated_unique_index_is_replaced(daemon_database, caplog):
     """
     Older versions created a unique index on (hostname, port) of all hosts. It has the same name as the index of the
@@ -376,12 +391,15 @@ async def test_an_outdated_unique_index_is_replaced(daemon_database, caplog):
     replaced = [message for message in caplog.messages if message.startswith("Worker (MongoDB): Replacing the index")]
     assert replaced == [
         "Worker (MongoDB): Replacing the index hostname_1_port_1 of the SensorHost collection by the unique index of"
-        " the documents matching {'enabled': True}."
+        " the documents matching {'enabled': True, 'hostname': {'$type': 'string'}}."
     ]
     indexes = await hosts.index_information()
     assert "hostname_1_port_1" not in indexes
-    assert indexes["hostname_1_port_1_enabled_True"]["unique"] is True
-    assert indexes["hostname_1_port_1_enabled_True"]["partialFilterExpression"] == {"enabled": True}
+    assert indexes["hostname_1_port_1_enabled_True_hostname_type_string"]["unique"] is True
+    assert indexes["hostname_1_port_1_enabled_True_hostname_type_string"]["partialFilterExpression"] == {
+        "enabled": True,
+        "hostname": {"$type": "string"},
+    }
     assert "label_1" in indexes
     host = host_document().model_dump(exclude={"id", "enabled"})
     for enabled in (True, False, False):
@@ -431,12 +449,12 @@ async def test_existing_duplicates_are_logged_and_the_indexes_skipped(daemon_dat
             pass
 
     assert caplog.messages == [
-        "Worker (MongoDB): Cannot create the unique index hostname_1_port_1_enabled_True of the SensorHost collection."
-        " The configs 'Old', 'New' share hostname='192.0.2.1', port=1234. Running without the index until the"
-        " duplicates are fixed."
+        "Worker (MongoDB): Cannot create the unique index hostname_1_port_1_enabled_True_hostname_type_string of the"
+        " SensorHost collection. The configs 'Old', 'New' share hostname='192.0.2.1', port=1234. Running without"
+        " the index until the duplicates are fixed."
     ]
     indexes = await daemon_database.SensorHost.index_information()
-    assert not any(index.get("unique") for index in indexes.values())
+    assert not any(name.startswith("hostname_1_port_1") for name in indexes)
     assert await daemon_database.SensorHost.count_documents({}) == 3
 
 

@@ -53,7 +53,7 @@ class DeviceDocument(TimeStampedDocument, config_models.DeviceDocument):
 
 class SensorHostModel(DeviceDocument, config_models.SensorHostModel):  # pylint: disable=too-many-ancestors
     """
-    An ethernet connected sensor host (inherited from the HostBaseModel).
+    A sensor host, connected by ethernet or GPIB (inherited from the HostBaseModel).
     """
 
     collection = config_models.SENSOR_HOST

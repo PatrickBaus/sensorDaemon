@@ -13,6 +13,7 @@ from .metadata import (
     UniqueIndex,
 )
 from .models import (
+    HOST_ADDRESS_FIELDS,
     BaseDocument,
     DeviceDocument,
     FunctionCall,
@@ -41,6 +42,7 @@ __all__ = [
     "DeviceDocument",
     "FunctionCall",
     "GenericSensor",
+    "HOST_ADDRESS_FIELDS",
     "HostBaseModel",
     "LabnodeChannel",
     "LabnodeSensor",
