@@ -82,19 +82,14 @@ class TestMQTTParams:
             {"hosts": "broker.example:1234", "username": None, "password": None}
         )
 
-        assert params.hosts == [("broker.example", 1234)]
+        assert params.hosts == [("broker.example", 1234, False)]
 
-    def test_single_host_uses_default_port(self):
-        """Use MQTT's default port when no port is supplied."""
-        params = managers.MQTTParams.model_validate({"hosts": "broker.example", "username": None, "password": None})
+    @pytest.mark.parametrize("host", ["broker.example", "broker.example:0"])
+    def test_the_default_port(self, host):
+        """Use MQTT's default port when no port or port zero is supplied."""
+        params = managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None})
 
-        assert params.hosts == [("broker.example", 1883)]
-
-    def test_zero_port_uses_default_port(self):
-        """Treat port zero as a request for the default port."""
-        params = managers.MQTTParams.model_validate({"hosts": "broker.example:0", "username": None, "password": None})
-
-        assert params.hosts == [("broker.example", 1883)]
+        assert params.hosts == [("broker.example", 1883, False)]
 
     def test_multiple_hosts_are_split_and_stripped(self):
         """Parse and trim a comma-separated host list."""
@@ -102,7 +97,7 @@ class TestMQTTParams:
             {"hosts": " broker1.example:1883,broker2.example:1884 ", "username": None, "password": None}
         )
 
-        assert params.hosts == [("broker1.example", 1883), ("broker2.example", 1884)]
+        assert params.hosts == [("broker1.example", 1883, False), ("broker2.example", 1884, False)]
 
     @pytest.mark.parametrize("host", ["", "-invalid.example", "host:65536", "host:abc", "host..example"])
     def test_invalid_host_is_rejected(self, host):
@@ -113,12 +108,12 @@ class TestMQTTParams:
     @pytest.mark.parametrize(
         "host,expected",
         [
-            ("mqtt-broker", ("mqtt-broker", 1883)),  # Docker Compose service name
-            ("kraken-mqtt-1:1884", ("kraken-mqtt-1", 1884)),  # Docker Compose (v2) container name
-            ("10.0.0.5:1883", ("10.0.0.5", 1883)),
-            ("[::1]:1884", ("::1", 1884)),
-            ("[fd00::1]", ("fd00::1", 1883)),
-            ("broker.example.", ("broker.example.", 1883)),  # fully qualified name with trailing dot
+            ("mqtt-broker", ("mqtt-broker", 1883, False)),  # Docker Compose service name
+            ("kraken-mqtt-1:1884", ("kraken-mqtt-1", 1884, False)),  # Docker Compose (v2) container name
+            ("10.0.0.5:1883", ("10.0.0.5", 1883, False)),
+            ("[::1]:1884", ("::1", 1884, False)),
+            ("[fd00::1]", ("fd00::1", 1883, False)),
+            ("broker.example.", ("broker.example.", 1883, False)),  # fully qualified name with trailing dot
         ],
     )
     def test_container_names_and_ip_addresses_are_accepted(self, host, expected):
@@ -141,7 +136,7 @@ class TestMQTTParams:
             {"hosts": "broker.example:65535", "username": None, "password": None}
         )
 
-        assert params.hosts == [("broker.example", 65535)]
+        assert params.hosts == [("broker.example", 65535, False)]
 
     def test_credentials_can_be_none(self):
         """Allow unauthenticated broker configuration."""
@@ -196,6 +191,7 @@ class TestMqttManager:
         [
             (4, "currently not connected"),
             (7, "connection to MQTT broker"),
+            (104, "reset the connection"),
             (111, "Connection refused"),
             (113, "unreachable"),
             (128, "unspecified error"),
@@ -204,13 +200,14 @@ class TestMqttManager:
             (-3, "Temporary failure in name resolution"),
             (-5, "Unknown host name"),
             ("timed out", "timed out"),
+            ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed", "certificate verify failed"),
             ("Operation timed out", "did not confirm a message in time"),
         ],
     )
     def test_log_mqtt_error_code_logs_known_error(self, mqtt_manager, caplog, error_code, fragment):
         """Log each known MQTT error code as an error, without a traceback."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", ("broker", 1883), error_code, None)
+            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker", 1883), error_code, None)
 
         assert fragment in caplog.text
         assert all(record.exc_info is None for record in caplog.records)
@@ -218,14 +215,14 @@ class TestMqttManager:
     def test_log_mqtt_error_code_suppresses_repeated_error(self, mqtt_manager, caplog):
         """Do not log the same error code twice in succession."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", ("broker", 1883), 111, 111)
+            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker", 1883), 111, 111)
 
         assert not caplog.records
 
     def test_log_mqtt_error_code_logs_unknown_error_as_exception(self, mqtt_manager, caplog):
         """Log an unknown MQTT error using the exception logger."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", ("broker", 1883), 999, None)
+            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker", 1883), 999, None)
 
         assert "MQTT connection error (code: 999)" in caplog.text
 

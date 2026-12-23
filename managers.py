@@ -12,8 +12,9 @@ import ipaddress
 import itertools
 import logging
 import re
+import ssl
 from contextlib import AsyncExitStack
-from typing import Any, AsyncGenerator, Unpack
+from typing import Any, AsyncGenerator, NamedTuple, Unpack
 from uuid import UUID, uuid4
 
 import aiomqtt
@@ -56,48 +57,88 @@ HOST_PORT_REGEX = re.compile(r"^(?:\[(?P<ipv6>[^\]]+)\]|(?P<hostname>[^:\[\]]+))
 # start or the end, at most 63 characters. Internationalized names in their ASCII form (xn--...) are such labels, too.
 HOSTNAME_LABEL_REGEX = re.compile(r"^[0-9A-Za-z](?:[0-9A-Za-z-]{0,61}[0-9A-Za-z])?$")
 DEFAULT_MQTT_PORT = 1883
+DEFAULT_MQTTS_PORT = 8883
+# The schemes of the brokers and whether the connection is encrypted
+MQTT_SCHEMES = {"mqtt": False, "mqtts": True}
 
 
-def parse_host(host: str) -> tuple[str, int]:
+class Broker(NamedTuple):
+    """An MQTT broker. As a string, it is "host:port" or, if the connection is encrypted, "mqtts://host:port"."""
+
+    hostname: str
+    port: int
+    tls: bool = False
+
+    def __str__(self) -> str:
+        hostname = f"[{self.hostname}]" if ":" in self.hostname else self.hostname
+        return f"{'mqtts://' if self.tls else ''}{hostname}:{self.port}"
+
+    def tls_context(self, insecure: bool = False) -> ssl.SSLContext | None:
+        """
+        Return the TLS settings of the connection, None if it is not encrypted. The certificate of the broker must be
+        valid for the hostname and signed by an authority, that the system trusts. The environment variable
+        SSL_CERT_FILE replaces the file with the trusted authorities.
+
+        Parameters
+        ----------
+        insecure: bool, default=False
+            For testing only: accept any certificate, so anyone can pose as the broker.
+        """
+        if not self.tls:
+            return None
+        context = ssl.create_default_context()
+        if insecure:
+            context.check_hostname = False  # It must be off, before the check of the certificate can be turned off
+            context.verify_mode = ssl.CERT_NONE
+        return context
+
+
+def parse_host(host: str) -> Broker:
     """
     Parse a hostname, IPv4 or IPv6 address with an optional port. IPv6 addresses must be enclosed in brackets.
 
     Parameters
     ----------
     host: str
-        The host to parse, e.g. "example.com:1883", "mqtt-broker", "192.168.1.2:1883" or "[::1]:1883"
+        The host to parse, e.g. "example.com:1883", "mqtt-broker", "192.168.1.2:1883" or "[::1]:1883". With the
+        scheme mqtts://, e.g. "mqtts://example.com", the connection is encrypted, with mqtt:// or no scheme it is not.
 
     Returns
     -------
-    tuple of str and int
-        The hostname or address and the port. If no port or port 0 is given, the MQTT default port 1883 is returned.
+    Broker
+        The hostname or address, the port and whether to use TLS. If no port or port 0 is given, the port is 1883, with
+        TLS 8883.
 
     Raises
     ------
     ValueError
         If the host is not a valid hostname, address or port.
     """
-    match = HOST_PORT_REGEX.match(host)
+    scheme, separator, location = host.rpartition("://")
+    if separator and scheme.lower() not in MQTT_SCHEMES:
+        raise ValueError(f"'{scheme}://' is not supported. Use mqtts:// (TLS) or mqtt:// (no encryption).")
+    tls = MQTT_SCHEMES.get(scheme.lower(), False)
+    match = HOST_PORT_REGEX.match(location)
     if match is None:
         raise ValueError(f"'{host}' is not a valid hostname.")
     port = int(match.group("port")) if match.group("port") else 0
     if port > 65535:
         raise ValueError(f"'{host}' has an invalid port number.")
-    port = port or DEFAULT_MQTT_PORT
+    port = port or (DEFAULT_MQTTS_PORT if tls else DEFAULT_MQTT_PORT)
 
     if match.group("ipv6") is not None:
         address = ip_address(match.group("ipv6"))
         if address is None or ":" not in address:
             raise ValueError(f"'{host}' is not a valid IPv6 address.")
-        return address, port
+        return Broker(address, port, tls)
 
     hostname = match.group("hostname")
     address = ip_address(hostname)
     if address is not None:
-        return address, port
+        return Broker(address, port, tls)
     if not is_hostname(hostname):
         raise ValueError(f"'{host}' is not a valid hostname.")
-    return hostname, port
+    return Broker(hostname, port, tls)
 
 
 def ip_address(text: str) -> str | None:
@@ -155,22 +196,24 @@ class MQTTParams(BaseModel):
 
     Parameters
     ----------
-    hosts: List of Tuple of str and int
-        A list of host:port tuples. The list contains the servers of a cluster. If no port is provided it defaults to
-        1883. If port number 0 is provided the default value of 1883 is used.
+    hosts: List of Broker
+        The servers of a cluster. If no port or port number 0 is provided, it defaults to 1883, with TLS to 8883.
     username: str or None
         The username used for authentication. Set to None if no username is required
     password: str or None
         The password used for authentication. Set to None if no username is required
+    tls_insecure: bool, default=False
+        For testing only: do not check the certificates of the brokers
     """
 
-    hosts: list[tuple[str, int]]
+    hosts: list[Broker]
     username: str | None
     password: str | None
+    tls_insecure: bool = False
 
     @field_validator("hosts", mode="before")
     @classmethod
-    def ensure_list_of_hosts(cls, value: str) -> list[tuple[str, int]]:
+    def ensure_list_of_hosts(cls, value: str) -> list[Broker]:
         """
         Parse a list of MQTT broker hosts.
 
@@ -181,9 +224,13 @@ class MQTTParams(BaseModel):
 
         Returns
         -------
-        list of tuple of str and int
-            A list of (hostname, port) tuples.
+        list of Broker
+            The brokers.
         """
+        if "@" in value:  # It might contain a password, so it is not shown
+            raise ValueError(
+                "The hosts must not contain a login. It belongs in MQTT_CLIENT_USER and MQTT_CLIENT_PASSWORD."
+            )
         try:
             return [parse_host(host.strip()) for host in value.split(",")]
         except ValueError as exc:
@@ -209,20 +256,21 @@ def mqtt_client_id(node_id: UUID | None) -> str:
 
 
 # The messages of the known errors of the connection to an MQTT broker, by their reason code, errno or message, see
-# MqttManager._mqtt_error_code(). They are formatted with the hostname and the port of the broker.
+# MqttManager._mqtt_error_code(). They are formatted with the broker.
 MQTT_ERROR_MESSAGES: dict[str | int, str] = {
-    4: "The client is currently not connected to the MQTT broker (%s:%i). Retrying.",
-    7: "The connection to MQTT broker (%s:%i) was lost. Retrying.",
-    111: "Connection refused by MQTT broker (%s:%i). Retrying.",
-    113: "MQTT broker (%s:%i) is unreachable. Retrying.",
-    128: "MQTT broker (%s:%i) raised an unspecified error (128). Retrying.",
-    134: "Invalid username or password for MQTT broker (%s:%i). Retrying.",
-    -2: "Failure in name resolution of MQTT broker (%s:%i). Retrying.",
-    -3: "Temporary failure in name resolution of MQTT broker (%s:%i). Retrying.",
-    -5: "Unknown host name of MQTT broker (%s:%i). Retrying.",
-    "timed out": "The connection to MQTT broker (%s:%i) timed out. Retrying.",
+    4: "The client is currently not connected to the MQTT broker (%s). Retrying.",
+    7: "The connection to MQTT broker (%s) was lost. Retrying.",
+    104: "MQTT broker (%s) reset the connection. Retrying.",
+    111: "Connection refused by MQTT broker (%s). Retrying.",
+    113: "MQTT broker (%s) is unreachable. Retrying.",
+    128: "MQTT broker (%s) raised an unspecified error (128). Retrying.",
+    134: "Invalid username or password for MQTT broker (%s). Retrying.",
+    -2: "Failure in name resolution of MQTT broker (%s). Retrying.",
+    -3: "Temporary failure in name resolution of MQTT broker (%s). Retrying.",
+    -5: "Unknown host name of MQTT broker (%s). Retrying.",
+    "timed out": "The connection to MQTT broker (%s) timed out. Retrying.",
     # aiomqtt did not get the confirmation of a message in time. The message is published again after reconnecting.
-    "Operation timed out": "MQTT broker (%s:%i) did not confirm a message in time. Reconnecting.",
+    "Operation timed out": "MQTT broker (%s) did not confirm a message in time. Reconnecting.",
 }
 
 
@@ -318,7 +366,7 @@ class MqttManager:
     def _log_mqtt_error_code(
         self,
         worker_name: str,
-        host: tuple[str, int],
+        host: Broker,
         error_code: str | int | None,
         previous_error_code: str | int | None,
     ) -> None:
@@ -329,8 +377,8 @@ class MqttManager:
         ----------
         worker_name: str
             The name of the worker, prepended to the message
-        host: tuple of (str, int)
-            The hostname and port.
+        host: Broker
+            The broker
         error_code: str or int or None
             The current error code. It is None if the MQTT client raised an error without a return code.
         previous_error_code: str or int or None
@@ -339,10 +387,14 @@ class MqttManager:
         if error_code == previous_error_code:
             return  # Only log an error once
         message = MQTT_ERROR_MESSAGES.get(error_code) if error_code is not None else None
-        if message is None:
+        if isinstance(error_code, str) and error_code.startswith("[SSL"):  # E.g. the certificate is not trusted
+            self.__logger.error(
+                "Worker (%s): No encrypted connection to MQTT broker (%s): %s. Retrying.", worker_name, host, error_code
+            )
+        elif message is None:
             self.__logger.exception("Worker (%s): MQTT connection error (code: %s). Retrying.", worker_name, error_code)
         else:
-            self.__logger.error("Worker (%s): " + message, worker_name, *host)
+            self.__logger.error("Worker (%s): %s", worker_name, message % str(host))
 
     async def consumer(  # pylint: disable=too-many-branches,too-many-locals
         self,
@@ -373,25 +425,24 @@ class MqttManager:
             if round(timeout) > 0:
                 # Do not print '0 s' as this is confusing.
                 self.__logger.info(
-                    "Worker (%s): Connecting to MQTT broker (%s:%i) in %.0f s due to rate limiting.",
+                    "Worker (%s): Connecting to MQTT broker (%s) in %.0f s due to rate limiting.",
                     worker_name,
-                    *host,
+                    host,
                     timeout,
                 )
             else:
-                self.__logger.info("Worker (%s): Connecting to MQTT broker (%s:%i).", worker_name, *host)
+                self.__logger.info("Worker (%s): Connecting to MQTT broker (%s).", worker_name, host)
             await asyncio.sleep(timeout)
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             try:
                 async with MqttClient(
                     identifier=f"Labkraken-{self.__client_id}_worker-{worker_name}",
-                    hostname=host[0],
-                    port=host[1],
-                    **self.__broker.model_dump(exclude={"hosts"}),
+                    hostname=host.hostname,
+                    port=host.port,
+                    tls_context=host.tls_context(self.__broker.tls_insecure),
+                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
                 ) as mqtt_client:
-                    self.__logger.info(
-                        "Worker (%s): Successfully connected to MQTT broker (%s:%i).", worker_name, *host
-                    )
+                    self.__logger.info("Worker (%s): Successfully connected to MQTT broker (%s).", worker_name, host)
                     while "loop not cancelled":
                         if event is None:
                             # only get new data if we have pushed everything to the broker
@@ -426,9 +477,9 @@ class MqttManager:
                 mqtt_error_code = self._mqtt_error_code(exc)
                 if mqtt_error_code is None:
                     self.__logger.exception(
-                        "Worker (%s): Error while publishing data to MQTT broker (%s:%i). Reconnecting.",
+                        "Worker (%s): Error while publishing data to MQTT broker (%s). Reconnecting.",
                         worker_name,
-                        *host,
+                        host,
                     )
                 else:
                     self._log_mqtt_error_code(
@@ -456,20 +507,21 @@ class MqttManager:
             await asyncio.sleep(self._calculate_timeout(previous_reconnect_attempt, reconnect_interval))
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             # The last will is sent when connecting, so the address must be known before.
-            address = await node_status.address(*host)
+            address = await node_status.address(host.hostname, host.port)
             try:
                 async with MqttClient(
                     identifier=f"Labkraken-{self.__client_id}_status",
-                    hostname=host[0],
-                    port=host[1],
+                    hostname=host.hostname,
+                    port=host.port,
+                    tls_context=host.tls_context(self.__broker.tls_insecure),
                     will=node_status.last_will(),
-                    **self.__broker.model_dump(exclude={"hosts"}),
+                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
                 ) as mqtt_client:
                     self.__logger.info(
-                        "Worker (%s): Publishing the status of node '%s' to MQTT broker (%s:%i).",
+                        "Worker (%s): Publishing the status of node '%s' to MQTT broker (%s).",
                         worker_name,
                         node_status.info.label,
-                        *host,
+                        host,
                     )
                     error_code = 0
                     await node_status.run_session(mqtt_client, address)
@@ -477,9 +529,9 @@ class MqttManager:
                 mqtt_error_code = self._mqtt_error_code(exc)
                 if mqtt_error_code is None:
                     self.__logger.exception(
-                        "Worker (%s): Error while publishing the node status to MQTT broker (%s:%i). Reconnecting.",
+                        "Worker (%s): Error while publishing the node status to MQTT broker (%s). Reconnecting.",
                         worker_name,
-                        *host,
+                        host,
                     )
                 else:
                     self._log_mqtt_error_code(
@@ -877,14 +929,15 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             try:
                 async with MqttClient(
                     identifier=f"Labkraken-{self.__client_id}_presence",
-                    hostname=host[0],
-                    port=host[1],
-                    **self.__broker.model_dump(exclude={"hosts"}),
+                    hostname=host.hostname,
+                    port=host.port,
+                    tls_context=host.tls_context(self.__broker.tls_insecure),
+                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
                 ) as mqtt_client:
                     self.__logger.info(
-                        "Worker (%s): Publishing the hosts and devices of this node to MQTT broker (%s:%i).",
+                        "Worker (%s): Publishing the hosts and devices of this node to MQTT broker (%s).",
                         worker_name,
-                        *host,
+                        host,
                     )
                     error_code = 0
                     await self._session(mqtt_client)
@@ -892,17 +945,17 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                 mqtt_error_code = MqttManager._mqtt_error_code(exc)
                 if mqtt_error_code is None:
                     self.__logger.exception(
-                        "Worker (%s): Error while publishing the hosts and devices to MQTT broker (%s:%i). "
+                        "Worker (%s): Error while publishing the hosts and devices to MQTT broker (%s). "
                         "Reconnecting.",
                         worker_name,
-                        *host,
+                        host,
                     )
                 elif mqtt_error_code != error_code:  # Only log an error once
                     self.__logger.error(
-                        "Worker (%s): Error %s of MQTT broker (%s:%i). Retrying.",
+                        "Worker (%s): Error %s of MQTT broker (%s). Retrying.",
                         worker_name,
                         mqtt_error_code,
-                        *host,
+                        host,
                     )
                     error_code = mqtt_error_code
 

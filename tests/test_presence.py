@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+import ssl
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -634,3 +635,33 @@ async def test_a_device_without_a_config_is_announced_by_its_unconfigured_uuid()
         DeviceLostEvent(host_uuid=HOST, device_uuid=unconfigured),
         unconfigured_found(events[6]),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scheme,insecure,verify_mode",
+    [("", False, None), ("", True, None), ("mqtts://", False, ssl.CERT_REQUIRED), ("mqtts://", True, ssl.CERT_NONE)],
+)
+async def test_all_connections_to_the_broker_are_encrypted(broker, scheme, insecure, verify_mode):
+    """
+    With mqtts://, every worker checks the certificate of the broker and its hostname, unless this is turned off for
+    testing. Without it, none uses TLS.
+    """
+    params = managers.MQTTParams.model_validate(
+        {"hosts": f"{scheme}broker.example", "username": None, "password": None, "tls_insecure": insecure}
+    )
+    status = node_status()
+    manager = managers.MqttManager(NODE_ID, params, number_of_workers=1, node_status=status)
+    tasks = [asyncio.create_task(manager.run()), asyncio.create_task(managers.PresenceManager(status, params).run())]
+    await wait_until(lambda: len(broker.clients) == 3)
+    for task in tasks:
+        await stop(task)
+
+    contexts = {
+        client.kwargs["identifier"].rpartition("_")[2]: client.kwargs["tls_context"] for client in broker.clients
+    }
+    assert set(contexts) == {"worker-MQTT consumer 0", "status", "presence"}
+    for context in contexts.values():
+        assert (context.verify_mode if context is not None else None) == verify_mode
+        assert context is None or context.check_hostname != insecure
+    assert all("tls_insecure" not in client.kwargs for client in broker.clients)

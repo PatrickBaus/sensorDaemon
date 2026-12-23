@@ -59,8 +59,9 @@ class DatabaseSettings(EnvSettings):
 
 class MqttSettings(EnvSettings):
     """
-    The MQTT broker: MQTT_HOST, a comma-separated list of host[:port], and the optional login. A login, that is only
-    half set, is refused.
+    The MQTT broker: MQTT_HOST, a comma-separated list of host[:port], with TLS mqtts://host[:port], and the optional
+    login. A login, that is only half set, is refused. MQTT_TLS_INSECURE turns off the check of the certificates, for
+    testing only.
     """
 
     model_config = SettingsConfigDict(env_prefix="MQTT_", title="MQTT_*")
@@ -68,6 +69,7 @@ class MqttSettings(EnvSettings):
     host: str
     client_user: str | None = None
     client_password: SecretStr | None = None
+    tls_insecure: bool = False
 
     @field_validator("host")
     @classmethod
@@ -91,7 +93,12 @@ class MqttSettings(EnvSettings):
     def parameters(self) -> MQTTParams:
         """Return the parameters of the connection to the broker."""
         return MQTTParams.model_validate(
-            {"hosts": self.host, "username": self.client_user, "password": _secret(self.client_password)}
+            {
+                "hosts": self.host,
+                "username": self.client_user,
+                "password": _secret(self.client_password),
+                "tls_insecure": self.tls_insecure,
+            }
         )
 
 

@@ -27,6 +27,7 @@ def environment_fixture(monkeypatch):
         "NODE_ID",
         "MQTT_CLIENT_USER",
         "MQTT_CLIENT_PASSWORD",
+        "MQTT_TLS_INSECURE",
         "CONFIG_DATABASE_USER",
         "CONFIG_DATABASE_PASSWORD",
         "CONFIG_DATABASE_NAME",
@@ -61,7 +62,7 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
         "password": "secret",
     }
     mqtt = read_settings(MqttSettings).parameters()
-    assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883)], "kraken", "secret")
+    assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883, False)], "kraken", "secret")
 
     environment.delenv("MQTT_CLIENT_USER")
     environment.delenv("MQTT_CLIENT_PASSWORD_FILE")
@@ -314,6 +315,32 @@ async def test_kraken_exits_with_an_error_if_a_worker_stops(environment, caplog,
 
     assert message in caplog.text
     assert f"This is the node with id: {UUID('12345678-1234-5678-1234-567812345678')}" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hosts,value,insecure,warns",
+    [
+        ("mqtts://broker.example", None, False, False),  # The certificate is checked by default
+        ("mqtts://broker.example", "false", False, False),
+        ("broker1.example,mqtts://broker2.example", "true", True, True),
+        ("broker1.example,broker2.example", "true", True, False),  # There is no certificate to check
+    ],
+)
+async def test_kraken_warns_if_the_certificates_are_not_checked(  # pylint: disable=too-many-arguments
+    environment, caplog, *, hosts, value, insecure, warns
+):
+    """The check of the certificates of the brokers can be turned off for testing."""
+    environment.setenv("MQTT_HOST", hosts)
+    if value is not None:
+        environment.setenv("MQTT_TLS_INSECURE", value)
+    fake_managers(environment, end)
+
+    with caplog.at_level("WARNING"):
+        await asyncio.wait_for(Kraken().run(), timeout=5)
+
+    assert read_settings(MqttSettings).parameters().tls_insecure == insecure
+    assert ("MQTT_TLS_INSECURE" in caplog.text) == warns
 
 
 @pytest.mark.asyncio
