@@ -24,8 +24,6 @@ of the enabled hosts must be unique, so the port is calculated from the GPIB add
 import logging
 from typing import Any
 
-ENABLED = False
-
 HOST_COLLECTION = "SensorHost"
 GPIB_DRIVER = "linux-gpib"
 # The drivers, that use neither a primary nor a secondary GPIB address
