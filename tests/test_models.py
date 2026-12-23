@@ -10,7 +10,7 @@ from uuid import UUID
 
 import kraken_config_models
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from database.models import BaseDocument, FunctionCall, HostBaseModel, SensorHostModel, TimeStampedDocument
 
@@ -86,3 +86,32 @@ def test_the_id_is_stored_as_the_id_of_the_mongodb_document():
     assert SensorHostModel.model_validate(by_name).id == uuid  # Set by its name
     assert "id" in document.model_dump() and "_id" not in document.model_dump()
     assert document.model_dump(by_alias=True)["_id"] == uuid
+
+
+@pytest.mark.parametrize(
+    "stored, address",
+    [
+        ({"driver": "linux-gpib", "hostname": 0, "port": 1, "pad": 5}, {"board": 0, "pad": 5, "sad": 0}),
+        ({"driver": "linux-gpib", "board": 1, "pad": 5}, {"board": 1, "pad": 5, "sad": 0}),
+        (
+            {"driver": "labnode", "hostname": "192.0.2.1", "port": 1, "pad": 0, "sad": 0x60},
+            {"hostname": "192.0.2.1", "port": 1},
+        ),
+        (
+            {"driver": "prologix_gpib2", "hostname": "192.0.2.1", "port": 1, "pad": 5, "sad": 0x60},
+            {"hostname": "192.0.2.1", "port": 1, "pad": 5, "sad": 0x60},
+        ),
+    ],
+)
+def test_the_daemon_reads_the_address_of_a_host_that_was_not_migrated(stored, address):
+    """The board of a Linux-GPIB host may be stored as its hostname, and other hosts may have an unused GPIB address."""
+    host = SensorHostModel.model_validate(stored | {"label": "Host", "reconnect_interval": 1})
+
+    fields = {"hostname", "port", "board", "pad", "sad"}
+    assert host.model_dump(include=fields, exclude_none=True) == address
+
+
+def test_an_invalid_document_is_not_a_host():
+    """Only a mapping can be a stored host."""
+    with pytest.raises(ValidationError):
+        SensorHostModel.model_validate(None)

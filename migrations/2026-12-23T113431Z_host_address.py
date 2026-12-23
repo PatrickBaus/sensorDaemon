@@ -3,6 +3,7 @@ Give each host of the collection SensorHost the address its driver uses: a hostn
 
 * The board of a `linux-gpib` host moves from `hostname` to `board`. The port, which the driver never used, is removed.
   A secondary address (`sad`) of null becomes 0. Both disable it, but the unique index of the GPIB addresses needs one.
+  A host, that has a board and no hostname, keeps its board.
 * The GPIB address (`pad` and `sad`) of a host, that is not connected by GPIB, is set to null. The drivers never used
   it. Each one is logged, because the rollback cannot restore it.
 
@@ -21,6 +22,8 @@ of the enabled hosts must be unique, so the port is calculated from the GPIB add
 # pylint: disable=invalid-name
 import logging
 from typing import Any
+
+ENABLED = False
 
 HOST_COLLECTION = "SensorHost"
 GPIB_DRIVER = "linux-gpib"
@@ -41,7 +44,7 @@ async def forward(database: Any, session: Any) -> None:
     hosts = database[HOST_COLLECTION]
     await hosts.update_many(
         {"driver": GPIB_DRIVER},
-        [{"$set": {"board": "$hostname", "sad": {"$ifNull": ["$sad", 0]}}}],
+        [{"$set": {"board": {"$ifNull": ["$hostname", "$board"]}, "sad": {"$ifNull": ["$sad", 0]}}}],
         session=session,
     )
 

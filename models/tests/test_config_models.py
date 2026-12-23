@@ -272,6 +272,6 @@ def test_the_collections_of_the_configuration_database():
     assert SENSOR_HOST.model is SensorHostModel
     assert SENSOR_HOST.unique_indexes == (
         UniqueIndex(("hostname", "port"), {"enabled": True, "hostname": {"$type": "string"}}),
-        UniqueIndex(("board", "pad", "sad"), {"enabled": True, "driver": "linux-gpib"}),
+        UniqueIndex(("board", "pad", "sad"), {"enabled": True, "driver": "linux-gpib", "board": {"$exists": True}}),
     )
     assert set(SENSOR_HOST.unique_fields) | set(SENSOR_HOST.unique_filter or {}) <= set(SensorHostModel.model_fields)
