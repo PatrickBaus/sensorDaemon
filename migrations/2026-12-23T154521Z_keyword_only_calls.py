@@ -28,6 +28,10 @@ from typing import Any
 
 from errors import MigrationError
 
+# Enable it together with the update to tinkerforge-async 3.4.0 and labnode-async 1.4.0. They refuse the calls of a
+# config, that was not migrated, and the versions before do not know the new name of the argument `debounce`.
+ENABLED = False
+
 SENSOR_COLLECTION = "Sensor"
 # The functions by the type of the sensor, with the names of their arguments in the order of their positions. Those in
 # brackets are optional. A function, whose arguments depend on the device, has several entries.
