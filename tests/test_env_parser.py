@@ -103,7 +103,9 @@ def test_invalid_hosts(host):
 def test_a_login_in_the_hosts_is_rejected_and_not_shown():
     """The error ends up in the log, so it must not contain the password."""
     with pytest.raises(ValidationError) as error:
-        MQTTParams(hosts="broker1,mqtts://kraken:hidden-value@broker2", username=None, password=None)
+        MQTTParams.model_validate(
+            {"hosts": "broker1,mqtts://kraken:hidden-value@broker2", "username": None, "password": None}
+        )
 
     assert "hidden-value" not in error.value.errors()[0]["msg"]
 
