@@ -71,7 +71,7 @@ class CollectionMetadata:
 # Only one enabled host may use a hostname and port. A disabled host may keep them: a hostname may move to another
 # device, which gets a new host config. The same applies to a GPIB address of a board. The filter on the type of the
 # hostname leaves out the hosts without one: MongoDB would index a missing hostname as null, so that only one of them
-# could exist. The filter on the board does the same for the Linux-GPIB hosts, whose board is stored as their hostname.
+# could exist. The filter on the board does the same for the Linux-GPIB hosts without one, which are invalid.
 SENSOR_HOST = CollectionMetadata(
     name="SensorHost",
     model=SensorHostModel,
