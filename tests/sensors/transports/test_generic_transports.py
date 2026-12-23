@@ -259,7 +259,7 @@ async def test_linux_gpib_transport_reconnects_after_gpib_errors_and_timeouts(mo
 def test_a_host_without_a_secondary_gpib_address_disables_it(transport_class, sad, expected):
     """A secondary address of null in the host config disables it. The GPIB libraries only accept 0 for that."""
     transport = transport_class(
-        hostname="127.0.0.1", port=1234, pad=5, sad=sad, reconnect_interval=0, uuid=uuid4(), label="GPIB"
+        "127.0.0.1", port=1234, pad=5, sad=sad, reconnect_interval=0, uuid=uuid4(), label="GPIB"
     )
 
     assert transport.sad == expected
