@@ -164,7 +164,7 @@ class TestMqttManager:
             identifiers.append(kwargs["identifier"])
             raise asyncio.CancelledError  # Stop the consumer after the first connection attempt
 
-        monkeypatch.setattr(managers.aiomqtt, "Client", fake_client_factory)
+        monkeypatch.setattr(managers, "MqttClient", fake_client_factory)
         for _ in range(2):
             manager = managers.MqttManager(node_id, broker_params)
             with pytest.raises(asyncio.CancelledError):
@@ -295,7 +295,7 @@ class TestMqttManager:
             clients.append(client)
             return client
 
-        monkeypatch.setattr(managers.aiomqtt, "Client", fake_client_factory)
+        monkeypatch.setattr(managers, "MqttClient", fake_client_factory)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         queue: WorkerQueue = asyncio.Queue()
         payload: dict[str, str | float | int] = {"value": 12.5, "unit": "V"}
@@ -326,7 +326,7 @@ class TestMqttManager:
     async def test_consumer_publishes_non_finite_values(self, mqtt_manager, monkeypatch, value, encoded):
         """Publish overload readings (NaN, +-Infinity) instead of dropping them."""
         fake_client = FakeMqttClient()
-        monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: fake_client)
+        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: fake_client)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         queue: WorkerQueue = asyncio.Queue()
         queue.put_nowait(("sensors/test", {"value": value, "unit": "V"}))
@@ -345,7 +345,7 @@ class TestMqttManager:
     async def test_consumer_drops_unserializable_payload(self, mqtt_manager, monkeypatch, caplog):
         """Mark an event done when JSON serialization fails."""
         fake_client = FakeMqttClient()
-        monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: fake_client)
+        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: fake_client)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         # The payload cannot be serialized, which is not covered by the type of the queue
         real_queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -387,7 +387,7 @@ class TestMqttManager:
             async def __aexit__(self, exc_type, exc, traceback):
                 return None
 
-        monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: RefusingClient())
+        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: RefusingClient())
         queue: WorkerQueue = asyncio.Queue()
 
         with caplog.at_level("ERROR"):
@@ -606,7 +606,7 @@ class TestMqttConsumerReconnects:
                 raise attempt
             return attempt
 
-        monkeypatch.setattr(managers.aiomqtt, "Client", connect)
+        monkeypatch.setattr(managers, "MqttClient", connect)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         queue: WorkerQueue = asyncio.Queue()
         queue.put_nowait(("sensors/test", {"value": 1}))
@@ -648,7 +648,7 @@ class TestMqttConsumerReconnects:
 async def test_mqtt_manager_publishes_the_data_of_the_event_bus(broker_params, monkeypatch):
     """Data events published on the event bus are sent to the broker."""
     client = FakeMqttClient()
-    monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: client)
+    monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: client)
     manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
     sender = UUID("12345678-1234-5678-1234-567812345678")
 
@@ -933,7 +933,7 @@ class TestMqttStatusWorker:
                 raise attempt
             return attempt
 
-        monkeypatch.setattr(managers.aiomqtt, "Client", connect)
+        monkeypatch.setattr(managers, "MqttClient", connect)
         monkeypatch.setattr(node_status_module, "local_address", AsyncMock(return_value="192.168.1.23"))
         manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
 
@@ -972,7 +972,7 @@ class TestMqttStatusWorker:
         detected.
         """
         client = FakeMqttClient()
-        monkeypatch.setattr(managers.aiomqtt, "Client", lambda **kwargs: client)
+        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: client)
         detect = AsyncMock(return_value="172.17.0.2")
         monkeypatch.setattr(node_status_module, "local_address", detect)
         node_status = self.node_status(in_container=True)
