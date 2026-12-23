@@ -51,15 +51,15 @@ class FakeLabnode:
         """The serial number of the LabNode"""
         return 1234
 
-    async def get_by_function_id(self, function_id):
+    async def get_by_function_id(self, *, function_id):
         """Read a value"""
         self.calls.append(("get_by_function_id", (function_id,)))
         self.__value += 1
         return self.__value
 
-    async def set_kp(self, value):
+    async def set_kp(self, *, kp):
         """A function that can be called by the on_connect config"""
-        self.calls.append(("set_kp", (value,)))
+        self.calls.append(("set_kp", (kp,)))
 
 
 class FakeLabnodeTransport(LabnodeTransport):
@@ -113,7 +113,7 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     """The transport connects, the LabNode is configured by its on_connect functions and its values are streamed."""
     device = FakeLabnode()
     labnode_database[device.uuid] = labnode_config(
-        device.uuid, on_connect=[{"function": "set_kp", "args": [2], "kwargs": {}, "timeout": 1}]
+        device.uuid, on_connect=[{"function": "set_kp", "args": [], "kwargs": {"kp": 2}, "timeout": 1}]
     )
     transport = FakeLabnodeTransport(device)
     presence = event_bus.subscribe(PRESENCE_EVENT_TOPIC)

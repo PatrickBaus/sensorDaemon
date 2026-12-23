@@ -331,7 +331,8 @@ async def test_the_duplicates_of_each_index_of_the_sensors_are_logged(daemon_dat
     with caplog.at_level("ERROR"):
         await connect(daemon_database)
 
-    assert caplog.messages == [
+    # Without the messages about the migrations, e.g. about a disabled one
+    assert [record.getMessage() for record in caplog.records if record.name == "databases"] == [
         "Worker (MongoDB): Cannot create the unique index channels.topic_1_enabled_True_channels.topic_exists_True of"
         " the Sensor collection. The configs 'First', 'Second' share channels.topic='sensors/shared'. Running without"
         " the index until the duplicates are fixed.",

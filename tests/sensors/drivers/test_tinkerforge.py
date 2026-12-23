@@ -63,7 +63,7 @@ async def test_the_device_receives_the_interval_in_ms(device_class):
         {"sid": 0, "interval": 1, "trigger_only_on_change": True, "unit": "K", "topic": "sensors/test"}
     )
 
-    await device.set_callback_configuration(sid, *callback_config)
+    await device.set_callback_configuration(sid=sid, **callback_config._asdict())
 
     # The first request sets the period. Its payload starts with the period in ms as an uint32.
     request = device.ipcon.send_request.await_args_list[0].kwargs
@@ -146,7 +146,7 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
     tinkerforge_database[12345] = tinkerforge_config(
         12345,
         sensor_uuid,
-        on_connect=[{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}],
+        on_connect=[{"function": "set_heater_configuration", "args": [], "kwargs": {"heater_config": 1}, "timeout": 1}],
     )
 
     host_uuid = uuid4()
@@ -246,7 +246,7 @@ async def test_a_reset_bricklet_is_configured_again(tinkerforge_database, monkey
     tinkerforge_database[12345] = tinkerforge_config(
         12345,
         uuid4(),
-        on_connect=[{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}],
+        on_connect=[{"function": "set_heater_configuration", "args": [], "kwargs": {"heater_config": 1}, "timeout": 1}],
     )
 
     with caplog.at_level("INFO"):
@@ -330,7 +330,9 @@ async def test_a_bricklet_without_sensors_is_not_monitored(tinkerforge_database,
         12345,
         uuid4(),
         on_connect=(
-            [{"function": "set_heater_configuration", "args": [1], "kwargs": {}, "timeout": 1}] if on_connect else []
+            [{"function": "set_heater_configuration", "args": [], "kwargs": {"heater_config": 1}, "timeout": 1}]
+            if on_connect
+            else []
         ),
     )
     config["channels"] = []
@@ -436,9 +438,9 @@ async def test_a_config_with_an_unknown_on_connect_function_is_ignored(tinkerfor
     assert not connection.requests
 
 
-def edge_count_call(*args, **kwargs):
+def edge_count_call(**kwargs):
     """An on_connect call of set_edge_count_configuration() as stored in the database."""
-    return {"function": "set_edge_count_configuration", "args": list(args), "kwargs": kwargs, "timeout": 1}
+    return {"function": "set_edge_count_configuration", "args": [], "kwargs": kwargs, "timeout": 1}
 
 
 @pytest.mark.asyncio
@@ -446,10 +448,10 @@ def edge_count_call(*args, **kwargs):
     "call, error",
     [
         # The debounce time in ms instead of s. 100 s do not fit into the uint8 of the protocol.
-        (edge_count_call(0, 1, 100), "struct.error"),
-        (edge_count_call(7), "with ValueError"),  # There is no channel 7
-        (edge_count_call(0, 1, 0.1, True, "too many"), "with TypeError"),
-        (edge_count_call(0, 1, "not a number"), "decimal.InvalidOperation"),
+        (edge_count_call(channel=0, edge_type=1, debounce=100), "struct.error"),
+        (edge_count_call(channel=7), "with ValueError"),  # There is no channel 7
+        (edge_count_call(channel=0, unknown=1), "with TypeError"),
+        (edge_count_call(channel=0, edge_type=1, debounce="not a number"), "decimal.InvalidOperation"),
     ],
 )
 async def test_an_invalid_on_connect_call_disables_only_this_sensor(tinkerforge_database, caplog, call, error):
@@ -461,7 +463,7 @@ async def test_an_invalid_on_connect_call_disables_only_this_sensor(tinkerforge_
     connection = FakeTinkerforgeConnection()
     device = BrickletIO4V2(4444, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
-    valid_call = {"function": "set_status_led_config", "args": [0], "kwargs": {}, "timeout": 1}
+    valid_call = {"function": "set_status_led_config", "args": [], "kwargs": {"config": 0}, "timeout": 1}
     tinkerforge_database[4444] = tinkerforge_config(4444, sensor_uuid, on_connect=[call, valid_call])
 
     with caplog.at_level("INFO"):
@@ -475,7 +477,9 @@ async def test_an_invalid_on_connect_call_disables_only_this_sensor(tinkerforge_
             event_bus.publish(f"nodes/by_uuid/{sensor_uuid}/remove", None)
             event_bus.publish(
                 "nodes/tinkerforge/4444/update",
-                tinkerforge_config(4444, sensor_uuid, on_connect=[edge_count_call(0, 1, 0.1), valid_call]),
+                tinkerforge_config(
+                    4444, sensor_uuid, on_connect=[edge_count_call(channel=0, edge_type=1, debounce=0.1), valid_call]
+                ),
             )
             await wait_for(lambda: "SET_INPUT_VALUE_CALLBACK_CONFIGURATION" in connection.names_of_requests())
             reading.cancel()
@@ -602,7 +606,14 @@ async def test_a_bricklet_in_bootloader_mode_only_stops_its_sensor(tinkerforge_d
     connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
     device = BrickletPtcV2(5555, cast(IPConnectionAsync, connection))
     sensor_uuid = uuid4()
-    on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
+    on_connect = [
+        {
+            "function": "set_moving_average_configuration",
+            "args": [],
+            "kwargs": {"moving_average_length_resistance": 1, "moving_average_length_temperature": 1},
+            "timeout": 1,
+        }
+    ]
     tinkerforge_database[5555] = tinkerforge_config(5555, sensor_uuid, on_connect=on_connect)
     collector, events = await collect_presence_events()
     with caplog.at_level("WARNING"):
@@ -639,7 +650,14 @@ async def test_a_bricklet_in_bootloader_mode_is_configured_again_when_it_is_enum
     connection = FakeTinkerforgeConnection()
     connection.unsupported = {"SET_MOVING_AVERAGE_CONFIGURATION"}
     device = BrickletPtcV2(5555, cast(IPConnectionAsync, connection))
-    on_connect = [{"function": "set_moving_average_configuration", "args": [1, 1], "kwargs": {}, "timeout": 1}]
+    on_connect = [
+        {
+            "function": "set_moving_average_configuration",
+            "args": [],
+            "kwargs": {"moving_average_length_resistance": 1, "moving_average_length_temperature": 1},
+            "timeout": 1,
+        }
+    ]
     tinkerforge_database[5555] = tinkerforge_config(5555, uuid4(), on_connect=on_connect)
 
     def attempts():
