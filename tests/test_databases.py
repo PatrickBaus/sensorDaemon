@@ -362,14 +362,21 @@ async def test_only_one_enabled_host_may_use_a_gpib_address(daemon_database):
     """The devices on the GPIB boards have no hostname, so they are told apart by their board and GPIB address."""
     async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
         pass
-    host = {"driver": "linux-gpib", "board": 0, "pad": 5, "reconnect_interval": 1, "label": "Multimeter"}
+    host: dict[str, Any] = {
+        "driver": "linux-gpib",
+        "board": 0,
+        "pad": 5,
+        "reconnect_interval": 1,
+        "label": "Multimeter",
+    }
 
     await insert(daemon_database, SensorHostModel(**host))
     await insert(daemon_database, SensorHostModel(**host, enabled=False))
     await insert(daemon_database, SensorHostModel(**{**host, "pad": 6}))
     await insert(daemon_database, SensorHostModel(**{**host, "board": 1}))
-    with pytest.raises(pymongo.errors.DuplicateKeyError):
-        await insert(daemon_database, SensorHostModel(**host))
+    for sad in (None, 0):  # Both disable the secondary address
+        with pytest.raises(pymongo.errors.DuplicateKeyError):
+            await insert(daemon_database, SensorHostModel(**host, sad=sad))
 
 
 @pytest.mark.asyncio

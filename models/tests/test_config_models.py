@@ -97,7 +97,7 @@ def test_a_function_call_may_have_no_keyword_arguments():
 def test_valid_secondary_gpib_addresses(sad):
     """The secondary address is either disabled (None or 0) or in the range 0x60 to 0x7E."""
     host = HostBaseModel(board=0, pad=1, sad=sad, driver="linux-gpib", reconnect_interval=1)
-    assert host.sad == sad
+    assert host.sad == (sad or 0)
 
 
 @pytest.mark.parametrize("sad", [1, 0x5F, 0x7F])

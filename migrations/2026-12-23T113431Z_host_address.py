@@ -2,6 +2,7 @@
 Give each host of the collection SensorHost the address its driver uses: a hostname and port, a GPIB address, or both.
 
 * The board of a `linux-gpib` host moves from `hostname` to `board`. The port, which the driver never used, is removed.
+  A secondary address (`sad`) of null becomes 0. Both disable it, but the unique index of the GPIB addresses needs one.
 * The GPIB address (`pad` and `sad`) of a host, that is not connected by GPIB, is set to null. The drivers never used
   it. Each one is logged, because the rollback cannot restore it.
 
@@ -38,7 +39,11 @@ async def _drop_unique_indexes(database: Any, fields: tuple[str, ...]) -> None:
 async def forward(database: Any, session: Any) -> None:
     """Copy the board of the Linux-GPIB hosts to its own field and remove the unused GPIB addresses."""
     hosts = database[HOST_COLLECTION]
-    await hosts.update_many({"driver": GPIB_DRIVER}, [{"$set": {"board": "$hostname"}}], session=session)
+    await hosts.update_many(
+        {"driver": GPIB_DRIVER},
+        [{"$set": {"board": "$hostname", "sad": {"$ifNull": ["$sad", 0]}}}],
+        session=session,
+    )
 
     # A secondary address of 0 is a disabled one
     unused = {"driver": {"$in": NETWORK_DRIVERS}, "$or": [{"pad": {"$ne": None}}, {"sad": {"$nin": [None, 0]}}]}

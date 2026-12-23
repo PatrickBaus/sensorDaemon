@@ -119,6 +119,9 @@ class HostBaseModel(BaseModel):
             unused.append("sad")
         if unused:
             raise ValueError(f"A host with the driver {self.driver!r} must not have the fields: {', '.join(unused)}.")
+        if "pad" in required and self.sad is None:
+            # Both disable the secondary address. Store one of them, so that the unique index finds the duplicates.
+            self.sad = 0
         return self
 
 
