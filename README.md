@@ -308,7 +308,7 @@ a change takes effect at once.
 | `board`                | see below | The GPIB board of the computer: its index, e.g. `0`, or its name in the Linux-GPIB configuration             |
 | `driver`               | yes       | The driver of the host: `tinkerforge2`, `labnode`, `generic_ethernet2`, `prologix_gpib2` or `linux-gpib`     |
 | `pad`                  | see below | The primary GPIB address, `0` to `30`                                                                        |
-| `sad`                  | no        | The secondary GPIB address, `0x60` to `0x7E`. `0` or `null` (default) disables it. Only with a `pad`.        |
+| `sad`                  | no        | The secondary GPIB address, `0x60` to `0x7E`. `0` (default) disables it. Only with a `pad`.                  |
 | `node_id`              | no        | The id of the node, that serves the host                                                                     |
 | `reconnect_interval`   | yes       | The time in seconds to wait, before connecting again after an error. `null` selects the default of `1`.      |
 | `enumeration_interval` | no        | Tinkerforge hosts only, see below. The time in seconds between two enumerations, greater than `0`. `null` (default) selects the default of `5`. |

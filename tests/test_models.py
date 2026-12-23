@@ -95,7 +95,7 @@ def test_the_id_is_stored_as_the_id_of_the_mongodb_document():
         ({"driver": "linux-gpib", "board": 1, "pad": 5}, {"board": 1, "pad": 5, "sad": 0}),
         (
             {"driver": "labnode", "hostname": "192.0.2.1", "port": 1, "pad": 0, "sad": 0x60},
-            {"hostname": "192.0.2.1", "port": 1},
+            {"hostname": "192.0.2.1", "port": 1, "sad": 0},
         ),
         (
             {"driver": "prologix_gpib2", "hostname": "192.0.2.1", "port": 1, "pad": 5, "sad": 0x60},

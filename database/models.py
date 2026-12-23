@@ -72,5 +72,5 @@ class SensorHostModel(DeviceDocument, config_models.SensorHostModel):  # pylint:
         if driver == "linux-gpib" and data.get("board") is None:
             return data | {"board": data.get("hostname"), "hostname": None, "port": None}
         if "pad" not in HOST_ADDRESS_FIELDS.get(driver, ("pad",)):
-            return data | {"pad": None, "sad": None}
+            return data | {"pad": None, "sad": 0}
         return data

@@ -2,12 +2,13 @@
 Give each host of the collection SensorHost the address its driver uses: a hostname and port, a GPIB address, or both.
 
 * The board of a `linux-gpib` host moves from `hostname` to `board`. The port, which the driver never used, is removed.
-  A secondary address (`sad`) of null becomes 0. Both disable it, but the unique index of the GPIB addresses needs one.
   A host, that has a board and no hostname, keeps its board.
-* The GPIB address (`pad` and `sad`) of a host, that is not connected by GPIB, is set to null. The drivers never used
-  it. Each one is logged, because the rollback cannot restore it.
+* The GPIB address of a host, that is not connected by GPIB, is removed: `pad` is set to null and `sad` to 0. The
+  drivers never used it. Each one is logged, because the rollback cannot restore it.
+* A secondary address (`sad`) of null, or a missing one, becomes 0, for every host. Both disable it, but the unique
+  index of the GPIB addresses tells them apart.
 
-The hosts of a Prologix controller have both addresses and are not changed, neither are those with an unknown driver.
+The hosts of a Prologix controller keep both addresses, and those with an unknown driver keep theirs.
 The values are not validated: a host without an address, that its driver needs, is ignored by the daemon and logged.
 
 The unique index on (hostname, port) of the old schema does not allow two enabled hosts without a hostname, and an index
@@ -44,7 +45,7 @@ async def forward(database: Any, session: Any) -> None:
     hosts = database[HOST_COLLECTION]
     await hosts.update_many(
         {"driver": GPIB_DRIVER},
-        [{"$set": {"board": {"$ifNull": ["$hostname", "$board"]}, "sad": {"$ifNull": ["$sad", 0]}}}],
+        [{"$set": {"board": {"$ifNull": ["$hostname", "$board"]}}}],
         session=session,
     )
 
@@ -59,7 +60,8 @@ async def forward(database: Any, session: Any) -> None:
             host["_id"],
             host["driver"],
         )
-    await hosts.update_many(unused, {"$set": {"pad": None, "sad": None}}, session=session)
+    await hosts.update_many(unused, {"$set": {"pad": None, "sad": 0}}, session=session)
+    await hosts.update_many({"sad": None}, {"$set": {"sad": 0}}, session=session)
 
 
 async def after_forward(database: Any) -> None:

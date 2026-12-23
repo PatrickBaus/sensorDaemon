@@ -376,7 +376,7 @@ async def test_only_one_enabled_host_may_use_a_gpib_address(daemon_database):
     await insert(daemon_database, SensorHostModel(**{**host, "board": 1}))
     for sad in (None, 0):  # Both disable the secondary address
         with pytest.raises(pymongo.errors.DuplicateKeyError):
-            await insert(daemon_database, SensorHostModel(**host, sad=sad))
+            await insert(daemon_database, SensorHostModel.model_validate(host | {"sad": sad}))
 
 
 @pytest.mark.asyncio
