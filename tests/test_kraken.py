@@ -61,7 +61,7 @@ def test_the_parameters_of_the_database_and_the_broker(environment, tmp_path):
         "password": "secret",
     }
     mqtt = read_settings(MqttSettings).parameters()
-    assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883)], "kraken", "secret")
+    assert (mqtt.hosts, mqtt.username, mqtt.password) == ([("broker.example", 1883, False)], "kraken", "secret")
 
     environment.delenv("MQTT_CLIENT_USER")
     environment.delenv("MQTT_CLIENT_PASSWORD_FILE")

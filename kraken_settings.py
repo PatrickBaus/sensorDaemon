@@ -59,8 +59,8 @@ class DatabaseSettings(EnvSettings):
 
 class MqttSettings(EnvSettings):
     """
-    The MQTT broker: MQTT_HOST, a comma-separated list of host[:port], and the optional login. A login, that is only
-    half set, is refused.
+    The MQTT broker: MQTT_HOST, a comma-separated list of host[:port], with TLS mqtts://host[:port], and the optional
+    login. A login, that is only half set, is refused.
     """
 
     model_config = SettingsConfigDict(env_prefix="MQTT_", title="MQTT_*")

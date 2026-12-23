@@ -5,18 +5,18 @@ Tests for the input environment variable parser.
 import pytest
 from pydantic import ValidationError
 
-from managers import MQTTParams, parse_host
+from managers import Broker, MQTTParams, parse_host
 
 
 @pytest.mark.parametrize(
     ["hosts", "result"],
     [
-        ["example.com", [("example.com", 1883)]],
-        ["example.com:1234", [("example.com", 1234)]],
-        ["example1.com,example2.com", [("example1.com", 1883), ("example2.com", 1883)]],
-        ["example1.com, example2.com", [("example1.com", 1883), ("example2.com", 1883)]],
-        ["example1.com:1234,example2.com", [("example1.com", 1234), ("example2.com", 1883)]],
-        ["example1.com:1234,example2.com:0", [("example1.com", 1234), ("example2.com", 1883)]],
+        ["example.com", [("example.com", 1883, False)]],
+        ["example.com:1234", [("example.com", 1234, False)]],
+        ["example1.com,example2.com", [("example1.com", 1883, False), ("example2.com", 1883, False)]],
+        ["example1.com, example2.com", [("example1.com", 1883, False), ("example2.com", 1883, False)]],
+        ["example1.com:1234,example2.com", [("example1.com", 1234, False), ("example2.com", 1883, False)]],
+        ["example1.com:1234,example2.com:0", [("example1.com", 1234, False), ("example2.com", 1883, False)]],
     ],
 )
 def test_mqtt_hostnames_pass(hosts, result):
@@ -47,24 +47,29 @@ def test_mqtt_hostnames_fail(hosts, expectation):
 @pytest.mark.parametrize(
     ["host", "result"],
     [
-        ["example.com", ("example.com", 1883)],
-        ["my-site.org", ("my-site.org", 1883)],
-        ["sub.example.com", ("sub.example.com", 1883)],
-        ["api.dev.example.org", ("api.dev.example.org", 1883)],
-        ["api.example.org.", ("api.example.org.", 1883)],
-        ["xn--caf-dma.com", ("xn--caf-dma.com", 1883)],
-        ["localhost", ("localhost", 1883)],
-        ["a" * 63 + ".com", ("a" * 63 + ".com", 1883)],
-        ["192.168.1.2:1884", ("192.168.1.2", 1884)],
-        ["[2001:0db8:85a3:0000:0000:8a2e:0370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883)],
-        ["[2001:db8:85a3:0:0:8a2e:370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883)],
-        ["[2001:db8:85a3::8a2e:370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883)],
-        ["[da7a:ba5e:da7a:ba5e:da7a:ba5e:da7a:ba5e]:3306", ("da7a:ba5e:da7a:ba5e:da7a:ba5e:da7a:ba5e", 3306)],
-        ["[::1]", ("::1", 1883)],
+        ["example.com", ("example.com", 1883, False)],
+        ["my-site.org", ("my-site.org", 1883, False)],
+        ["sub.example.com", ("sub.example.com", 1883, False)],
+        ["api.dev.example.org", ("api.dev.example.org", 1883, False)],
+        ["api.example.org.", ("api.example.org.", 1883, False)],
+        ["xn--caf-dma.com", ("xn--caf-dma.com", 1883, False)],
+        ["localhost", ("localhost", 1883, False)],
+        ["a" * 63 + ".com", ("a" * 63 + ".com", 1883, False)],
+        ["192.168.1.2:1884", ("192.168.1.2", 1884, False)],
+        ["[2001:0db8:85a3:0000:0000:8a2e:0370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883, False)],
+        ["[2001:db8:85a3:0:0:8a2e:370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883, False)],
+        ["[2001:db8:85a3::8a2e:370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883, False)],
+        ["[da7a:ba5e:da7a:ba5e:da7a:ba5e:da7a:ba5e]:3306", ("da7a:ba5e:da7a:ba5e:da7a:ba5e:da7a:ba5e", 3306, False)],
+        ["[::1]", ("::1", 1883, False)],
+        ["mqtt://example.com", ("example.com", 1883, False)],
+        ["mqtts://example.com", ("example.com", 8883, True)],
+        ["mqtts://example.com:0", ("example.com", 8883, True)],
+        ["mqtts://192.168.1.2:1884", ("192.168.1.2", 1884, True)],
+        ["MQTTS://[::1]", ("::1", 8883, True)],
     ],
 )
 def test_valid_hosts(host, result):
-    """Hostnames (RFC 1123), IPv4 and IPv6 addresses, with an optional port."""
+    """Hostnames (RFC 1123), IPv4 and IPv6 addresses, with an optional port and scheme."""
     assert parse_host(host) == result
 
 
@@ -83,9 +88,30 @@ def test_valid_hosts(host, result):
         "[zz]:1883",
         "[::]",  # The unspecified address is no host
         "0.0.0.0",
+        "https://example.com",
+        "://example.com",
+        "mqtts://",
+        "mqtts://mqtts://example.com",
     ],
 )
 def test_invalid_hosts(host):
     """Invalid hostnames and addresses are rejected."""
     with pytest.raises(ValueError):
         parse_host(host)
+
+
+def test_a_login_in_the_hosts_is_rejected_and_not_shown():
+    """The error ends up in the log, so it must not contain the password."""
+    with pytest.raises(ValidationError) as error:
+        MQTTParams(hosts="broker1,mqtts://kraken:hidden-value@broker2", username=None, password=None)
+
+    assert "hidden-value" not in error.value.errors()[0]["msg"]
+
+
+@pytest.mark.parametrize("host", ["example.com:1883", "[::1]:1884", "mqtts://example.com:8883", "mqtts://[::1]:8883"])
+def test_a_broker_is_shown_like_its_setting(host):
+    """The text of a broker gives the same broker again."""
+    broker = parse_host(host)
+
+    assert isinstance(broker, Broker)
+    assert str(broker) == host
