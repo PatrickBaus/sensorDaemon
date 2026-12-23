@@ -301,19 +301,29 @@ The hosts are stored in the collection `SensorHost` of the database. A node serv
 `node_id` and the hosts not assigned to any node. When a host config changes, the transport of the host is replaced, so
 a change takes effect at once.
 
-| Field                  | Required | Description                                                                                                  |
-|------------------------|----------|--------------------------------------------------------------------------------------------------------------|
-| `hostname`             | yes      | The hostname or IP address of the host, or the board name of a Linux-GPIB controller                         |
-| `port`                 | yes      | The port of the host, `1` to `65535`                                                                         |
-| `driver`               | yes      | The driver of the host: `tinkerforge2`, `labnode`, `generic_ethernet2`, `prologix_gpib2` or `linux-gpib`     |
-| `pad`                  | yes      | The primary GPIB address, `0` to `30`, or `null`                                                             |
-| `sad`                  | no       | The secondary GPIB address, `0x60` to `0x7E`. `0` or `null` (default) disables it.                           |
-| `node_id`              | no       | The id of the node, that serves the host                                                                     |
-| `reconnect_interval`   | yes      | The time in seconds to wait, before connecting again after an error. `null` selects the default of `1`.      |
-| `enumeration_interval` | no       | Tinkerforge hosts only, see below. The time in seconds between two enumerations, greater than `0`. `null` (default) selects the default of `5`. |
-| `enabled`              | no       | A disabled host is not served. Default `true`.                                                               |
-| `label`                | yes      | A human-readable label of the host, or `null`                                                                |
-| `description`          | no       | A description of the host                                                                                    |
+| Field                  | Required  | Description                                                                                                  |
+|------------------------|-----------|--------------------------------------------------------------------------------------------------------------|
+| `hostname`             | see below | The hostname or IP address of the host                                                                       |
+| `port`                 | see below | The port of the host, `1` to `65535`                                                                         |
+| `board`                | see below | The GPIB board of the computer: its index, e.g. `0`, or its name in the Linux-GPIB configuration             |
+| `driver`               | yes       | The driver of the host: `tinkerforge2`, `labnode`, `generic_ethernet2`, `prologix_gpib2` or `linux-gpib`     |
+| `pad`                  | see below | The primary GPIB address, `0` to `30`                                                                        |
+| `sad`                  | no        | The secondary GPIB address, `0x60` to `0x7E`. `0` or `null` (default) disables it. Only with a `pad`.        |
+| `node_id`              | no        | The id of the node, that serves the host                                                                     |
+| `reconnect_interval`   | yes       | The time in seconds to wait, before connecting again after an error. `null` selects the default of `1`.      |
+| `enumeration_interval` | no        | Tinkerforge hosts only, see below. The time in seconds between two enumerations, greater than `0`. `null` (default) selects the default of `5`. |
+| `enabled`              | no        | A disabled host is not served. Default `true`.                                                               |
+| `label`                | yes       | A human-readable label of the host, or `null`                                                                |
+| `description`          | no        | A description of the host                                                                                    |
+
+### Address
+The driver decides, which fields make up the address of a host. The other ones must be left out or `null`.
+
+| Driver                                         | Required fields           |
+|------------------------------------------------|---------------------------|
+| `tinkerforge2`, `labnode`, `generic_ethernet2` | `hostname`, `port`        |
+| `prologix_gpib2`                               | `hostname`, `port`, `pad` |
+| `linux-gpib`                                   | `board`, `pad`            |
 
 ### `enumeration_interval`
 A Tinkerforge host is asked for its bricks and bricklets every `enumeration_interval` seconds. A bricklet, that has
