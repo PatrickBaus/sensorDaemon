@@ -48,7 +48,7 @@ from node_status import (
     running_in_container,
 )
 from sensor_registry import sensor_registry
-from settings_sources import SettingsError, load_settings, read_settings
+from settings_sources import SettingsError, load_settings
 
 # The logger of the MQTT client (aiomqtt and paho)
 MQTT_LOGGER = "mqtt"
@@ -237,8 +237,9 @@ class Kraken:
             asyncio.get_running_loop().add_signal_handler(sig, lambda: asyncio.create_task(self.__shutdown()))
 
         try:
-            database_settings, mqtt_settings, node_settings = load_settings(
-                DatabaseSettings, MqttSettings, NodeSettings
+            # The log is already configured, its settings are only checked
+            database_settings, mqtt_settings, node_settings, _ = load_settings(
+                DatabaseSettings, MqttSettings, NodeSettings, LogSettings
             )
         except SettingsError as exc:
             # Missing or invalid settings, all of them at once: there is nothing to retry
@@ -370,11 +371,15 @@ async def main() -> int:
 
 
 def configure_logging() -> None:
-    """Configure the log with the level of the settings."""
-    settings = read_settings(LogSettings)
+    """Configure the log with the level of the settings. If it is invalid, use INFO: `Kraken.run()` reports it."""
+    try:
+        (settings,) = load_settings(LogSettings)
+        level = settings.log_level
+    except SettingsError:
+        level = logging.INFO
     logging.basicConfig(
         format="%(asctime)s.%(msecs)03d %(levelname)-8s %(message)s",
-        level=settings.log_level,
+        level=level,
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 

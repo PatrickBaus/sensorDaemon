@@ -85,28 +85,6 @@ def test_half_a_login_of_the_broker(given, missing, environment):
     assert "hidden-value" not in str(error.value)
 
 
-@pytest.mark.parametrize("content", [None, "\n"], ids=["missing", "empty"])
-def test_a_login_of_the_broker_from_files_without_a_value(content, environment, tmp_path):
-    """
-    If the secret files of the login are set, but give no value, Kraken must not connect without a login. A
-    variable, that is set as well, is used instead of its file.
-    """
-    names = ["MQTT_CLIENT_USER", "MQTT_CLIENT_PASSWORD"]
-    if content is not None:
-        (tmp_path / "secret").write_text(content, encoding="utf-8")
-    for name in names:
-        environment.setenv(f"{name}_FILE", str(tmp_path / "secret"))
-
-    with pytest.raises(SettingsError) as error:
-        load_settings(MqttSettings)
-    assert [name for name, _ in error.value.errors] == names
-
-    for name in names:
-        environment.setenv(name, "kraken")
-    mqtt = read_settings(MqttSettings).parameters()
-    assert (mqtt.username, mqtt.password) == ("kraken", "kraken")
-
-
 @pytest.mark.parametrize(
     "value,level",
     [
@@ -337,6 +315,26 @@ async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, c
     errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
     assert [record.getMessage() for record in errors] == [f"Cannot start Kraken. Invalid settings:\n  {name}: not set"]
     assert errors[0].exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_kraken_exits_with_an_error_if_a_secret_file_cannot_be_read(environment, caplog, tmp_path):
+    """No setting falls back to its default, if its secret file cannot be read, also the level of the log does not."""
+    names = list(setting_fields())
+    for name in names:
+        environment.delenv(name, raising=False)
+        environment.setenv(f"{name}_FILE", str(tmp_path / "missing"))
+    fake_managers(environment, None)
+    basic_config = Mock()
+    environment.setattr(kraken_ethernet.logging, "basicConfig", basic_config)
+
+    kraken_ethernet.configure_logging()
+    assert basic_config.call_args.kwargs["level"] == logging.INFO
+    with caplog.at_level("WARNING"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    (error,) = [record.getMessage() for record in caplog.records if record.levelno == logging.CRITICAL]
+    assert [line.split(":")[0].strip() for line in error.splitlines()[1:]] == names
 
 
 @pytest.mark.asyncio

@@ -117,30 +117,47 @@ def test_a_secret_file_is_read_every_time(isolated_environment, tmp_path):
     ],
     ids=["missing", "directory", "not utf-8"],
 )
-def test_a_secret_file_that_cannot_be_read_is_ignored(isolated_environment, tmp_path, caplog, make_file, reason):
-    """A file, that cannot be read, is reported once, and NAME or the default is used instead. Kraken does not stop."""
+def test_a_secret_file_that_cannot_be_read(isolated_environment, tmp_path, caplog, make_file, reason):
+    """A file, that cannot be read, is reported once, if NAME is used instead. Without NAME, this is an error."""
     path = tmp_path / "password"
     make_file(path)
     isolated_environment.setenv("BROKER_USER_FILE", str(path))
-    isolated_environment.setenv("BROKER_PASSWORD_FILE", str(path))
     isolated_environment.setenv("BROKER_USER", "kraken")
 
     with caplog.at_level("WARNING"):
         first, second = read_settings(BrokerSettings), read_settings(BrokerSettings)
 
-    assert (first.user, first.password, second.user) == ("kraken", None, "kraken")
-    assert caplog.messages == [
-        f"Ignoring BROKER_USER_FILE: cannot read {path} ({reason}). Using BROKER_USER instead, if set.",
-        f"Ignoring BROKER_PASSWORD_FILE: cannot read {path} ({reason}). Using BROKER_PASSWORD instead, if set.",
+    assert (first.user, second.user) == ("kraken", "kraken")
+    assert caplog.messages == [f"Ignoring BROKER_USER_FILE: cannot read {path} ({reason}). Using BROKER_USER instead."]
+
+    isolated_environment.setenv("BROKER_USER", "")
+    isolated_environment.setenv("BROKER_PORT_FILE", str(path))
+    with pytest.raises(SettingsError) as error:
+        load_settings(BrokerSettings)
+    assert error.value.errors == [
+        ("BROKER_PORT", f"BROKER_PORT_FILE is set, but cannot read {path} ({reason})"),
+        ("BROKER_USER", f"BROKER_USER_FILE is set, but cannot read {path} ({reason})"),
     ]
 
 
-def test_an_empty_value_is_not_set(isolated_environment, tmp_path):
-    """An empty value, or an empty secret file, means "not set": the default is used, and is_set() is False."""
+def test_an_empty_secret_file(isolated_environment, tmp_path):
+    """If a secret file is empty, NAME is used instead. Without NAME, this is an error."""
     (tmp_path / "empty").write_text("\n", encoding="utf-8")
+    isolated_environment.setenv("BROKER_USER_FILE", str(tmp_path / "empty"))
+    isolated_environment.setenv("BROKER_USER", "kraken")
+    assert read_settings(BrokerSettings).user == "kraken"
+
+    isolated_environment.delenv("BROKER_USER")
+    with pytest.raises(SettingsError) as error:
+        load_settings(BrokerSettings)
+    assert [name for name, _ in error.value.errors] == ["BROKER_USER"]
+
+
+def test_an_empty_value_is_not_set(isolated_environment):
+    """An empty value means "not set": the default is used, and is_set() is False."""
     isolated_environment.setenv("BROKER_USER", "")
     isolated_environment.setenv("BROKER_PORT", "")
-    isolated_environment.setenv("BROKER_PASSWORD_FILE", str(tmp_path / "empty"))
+    isolated_environment.setenv("BROKER_PASSWORD", "")
 
     settings = read_settings(BrokerSettings)
 
