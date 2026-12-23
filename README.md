@@ -65,6 +65,12 @@ The configuration database needs a login: either in `CONFIG_DATABASE_HOST` as ab
 are given, the login in `CONFIG_DATABASE_HOST` is used. `CONFIG_DATABASE_NAME` selects the database (default
 `sensor_config`).
 
+`MQTT_HOST` is one or more brokers, separated by commas: `host[:port]` (default port 1883) or, for an encrypted
+connection, `mqtts://host[:port]` (default port 8883). With `mqtts://`, the certificate of the broker is checked. If your
+own certificate authority signed it, set the environment variable `SSL_CERT_FILE` to a file with the trusted
+certificates. It is not read from the `.env` file. For testing only, `MQTT_TLS_INSECURE=true` turns the check off: anyone
+on the network can then pose as the broker and read the password.
+
 `LOG_LEVEL` sets the level of the log, a name like `DEBUG` or a number (default `INFO`).
 
 Every setting is read from its environment variable, or from a `.env` file in the working directory, if the variable is
