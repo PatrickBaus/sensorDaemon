@@ -40,6 +40,14 @@ async def do_not_confirm(reader: asyncio.StreamReader, writer: asyncio.StreamWri
     writer.close()
 
 
+async def accept_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Accept the connection and keep it, until the client disconnects."""
+    await reader.read(1024)
+    writer.write(CONNACK)
+    await reader.read(1024)
+    writer.close()
+
+
 @asynccontextmanager
 async def connected_client(broker: Broker) -> AsyncGenerator[MqttClient, None]:
     """A client connected to the broker."""
@@ -93,6 +101,31 @@ async def test_the_connection_is_lost_while_the_client_connects(caplog):
     client._connected.set_result(None)
     client._on_disconnect(Mock(), None, Mock(), ReasonCode(PacketTypes.DISCONNECT, "Unspecified error"))
     client._disconnected = asyncio.Future()
+
+    assert not await asyncio_errors(caplog)
+
+
+@pytest.mark.asyncio
+async def test_the_client_is_cancelled_while_it_disconnects(caplog):
+    """A task, that is cancelled again while its client disconnects, does not make asyncio log an error."""
+    connected: asyncio.Future[MqttClient] = asyncio.Future()
+
+    async def work() -> None:
+        async with connected_client(accept_connection) as client:
+            connected.set_result(client)
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(work())
+    async with asyncio.timeout(TEST_TIMEOUT):
+        client = await connected
+        task.cancel()
+        await asyncio.sleep(0)  # The client starts to disconnect
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert client._disconnected.cancelled()
+        while client._client.socket() is not None:
+            await asyncio.sleep(0.01)
 
     assert not await asyncio_errors(caplog)
 
