@@ -34,10 +34,6 @@ from tinkerforge_async.device_factory import device_factory as tinkerforge_devic
 
 from errors import MigrationError
 
-# Enable it together with the update to tinkerforge-async 3.4.0 and labnode-async 1.4.0. They refuse the calls of a
-# config, that was not migrated, and the versions before do not know the new name of the argument `debounce`.
-ENABLED = False
-
 SENSOR_COLLECTION = "Sensor"
 # The devices of each type of sensor. The names of the arguments are read from their functions.
 DEVICES: dict[str, Any] = {"tinkerforge": tinkerforge_devices, "labnode": labnode_devices}
