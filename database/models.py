@@ -8,12 +8,12 @@ collection of each document. The order of the base classes keeps the order of th
 model_dump(), the same as before the split.
 """
 
-from typing import ClassVar
+from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 import kraken_config_models as config_models
-from kraken_config_models import CollectionMetadata, FunctionCall, HostBaseModel
-from pydantic import ConfigDict, Field
+from kraken_config_models import HOST_ADDRESS_FIELDS, CollectionMetadata, FunctionCall, HostBaseModel
+from pydantic import ConfigDict, Field, model_validator
 
 __all__ = [
     "BaseDocument",
@@ -53,7 +53,24 @@ class DeviceDocument(TimeStampedDocument, config_models.DeviceDocument):
 
 class SensorHostModel(DeviceDocument, config_models.SensorHostModel):  # pylint: disable=too-many-ancestors
     """
-    An ethernet connected sensor host (inherited from the HostBaseModel).
+    A sensor host, connected by ethernet or GPIB (inherited from the HostBaseModel). It also reads the hosts of a
+    database, whose migration of the host addresses is not applied, see `read_stored_address()`.
     """
 
     collection = config_models.SENSOR_HOST
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_stored_address(cls, data: Any) -> Any:
+        """
+        Read the address of a stored host, that was not migrated: a Linux-GPIB host, whose board is its hostname, and a
+        host, that has a GPIB address, which its driver does not use.
+        """
+        if not isinstance(data, dict):
+            return data
+        driver = str(data.get("driver"))
+        if driver == "linux-gpib" and data.get("board") is None:
+            return data | {"board": data.get("hostname"), "hostname": None, "port": None}
+        if "pad" not in HOST_ADDRESS_FIELDS.get(driver, ("pad",)):
+            return data | {"pad": None, "sad": 0}
+        return data

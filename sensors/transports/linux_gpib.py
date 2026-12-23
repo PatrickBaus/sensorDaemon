@@ -43,7 +43,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
-        hostname: int | str,
+        board: int | str,
         pad: int,
         sad: int,
         reconnect_interval: float | None,
@@ -58,7 +58,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             transport_name="Linux-GPIB controller",
             reconnect_interval=reconnect_interval,
             label=label,
-            name=hostname,
+            name=board,
             pad=pad,
             sad=sad,
         )

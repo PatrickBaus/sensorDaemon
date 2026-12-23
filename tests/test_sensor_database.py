@@ -326,6 +326,7 @@ async def test_the_duplicates_of_each_index_of_the_sensors_are_logged(daemon_dat
     await daemon_database.Sensor.update_one(
         {"label": "Twice"}, {"$push": {"channels": {"sid": 1, "topic": "sensors/twice"}}}
     )
+    caplog.clear()  # The first connection warns about disabled migrations, if there are any
 
     with caplog.at_level("ERROR"):
         await connect(daemon_database)

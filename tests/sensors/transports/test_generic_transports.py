@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 from aiostream import operator, pipe
 from async_gpib import GpibError
+from kraken_config_models import HOST_ADDRESS_FIELDS, SensorHostModel
 
 from async_event_bus import event_bus
 from data_types import (
@@ -248,7 +249,7 @@ async def test_prologix_transport_restarts_the_device_after_invalid_data(monkeyp
 async def test_linux_gpib_transport_reconnects_after_gpib_errors_and_timeouts(monkeypatch, error):
     """GPIB errors and timeouts (lost sync) restart the connection."""
     monkeypatch.setattr(LinuxGpibTransport, "_stream_data", failing_once(error))
-    transport = LinuxGpibTransport(hostname="gpib0", pad=5, sad=0, reconnect_interval=0, uuid=uuid4(), label="GPIB")
+    transport = LinuxGpibTransport(board="gpib0", pad=5, sad=0, reconnect_interval=0, uuid=uuid4(), label="GPIB")
 
     assert await asyncio.wait_for(transport.stream_data() | pipe.list(), timeout=1) == ["data"]
     assert (LinuxGpibTransport.driver(), transport.uri) == ("linux-gpib", "gpib0")
@@ -270,6 +271,20 @@ def test_transport_factory():
     assert isinstance(transport, EthernetTransport)
     with pytest.raises(UnknownDriverError):
         transport_factory.get("unknown")
+
+
+@pytest.mark.parametrize("driver", HOST_ADDRESS_FIELDS)
+def test_the_transports_are_created_with_the_address_of_their_driver(driver):
+    """Each driver, that the host model knows, is registered and gets its address from a valid host config."""
+    address = {"hostname": "127.0.0.1", "port": 1234, "board": 0, "pad": 5}
+    host = SensorHostModel.model_validate(
+        {name: address[name] for name in HOST_ADDRESS_FIELDS[driver]}
+        | {"driver": driver, "reconnect_interval": 1, "label": "Host"}
+    )
+
+    transport = transport_factory.get(uuid=host.id, **host.model_dump(exclude={"id"}))
+
+    assert transport.uri == ("0" if driver == "linux-gpib" else "127.0.0.1:1234")
 
 
 def test_the_sensor_factory_creates_hp3478a_multimeters():

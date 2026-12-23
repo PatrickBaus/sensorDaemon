@@ -12,6 +12,7 @@ import kraken_config_models
 import pytest
 from kraken_config_models import (
     COLLECTIONS,
+    HOST_ADDRESS_FIELDS,
     SENSOR,
     SENSOR_HOST,
     FunctionCall,
@@ -95,15 +96,53 @@ def test_a_function_call_may_have_no_keyword_arguments():
 @pytest.mark.parametrize("sad", [None, 0, 0x60, 0x7E])
 def test_valid_secondary_gpib_addresses(sad):
     """The secondary address is either disabled (None or 0) or in the range 0x60 to 0x7E."""
-    host = HostBaseModel(hostname="gpib0", port=1234, pad=1, sad=sad, driver="linux_gpib", reconnect_interval=1)
-    assert host.sad == sad
+    host = HostBaseModel(board=0, pad=1, sad=sad, driver="linux-gpib", reconnect_interval=1)
+    assert host.sad == (sad or 0)
 
 
 @pytest.mark.parametrize("sad", [1, 0x5F, 0x7F])
 def test_invalid_secondary_gpib_addresses(sad):
     """Secondary addresses outside of the range 0x60 to 0x7E are rejected."""
     with pytest.raises(ValidationError, match="Invalid secondary address"):
-        HostBaseModel(hostname="gpib0", port=1234, pad=1, sad=sad, driver="linux_gpib", reconnect_interval=1)
+        HostBaseModel(board=0, pad=1, sad=sad, driver="linux-gpib", reconnect_interval=1)
+
+
+# A valid value of each field of the address of a host
+ADDRESS: dict[str, object] = {"hostname": "192.0.2.1", "port": 4223, "board": 0, "pad": 5}
+
+
+@pytest.mark.parametrize("driver, fields", HOST_ADDRESS_FIELDS.items())
+def test_a_host_has_exactly_the_address_of_its_driver(driver, fields):
+    """The driver decides, whether a host has a hostname, a GPIB address or both. The other fields must not be set."""
+    host: dict[str, object] = {"driver": driver, "reconnect_interval": 1}
+    address = {name: ADDRESS[name] for name in fields}
+    assert HostBaseModel.model_validate(host | address).model_dump(include=set(ADDRESS), exclude_none=True) == address
+
+    for name in fields:
+        with pytest.raises(ValidationError, match=f"needs the fields: {name}"):
+            HostBaseModel.model_validate(host | address | {name: None})
+    for name in set(ADDRESS) - set(fields):
+        with pytest.raises(ValidationError, match=f"must not have the fields: {name}"):
+            HostBaseModel.model_validate(host | address | {name: ADDRESS[name]})
+
+
+def test_only_a_gpib_device_has_a_secondary_address():
+    """A host without a GPIB address has no secondary address either. 0 means disabled, so it is accepted."""
+    host = {"driver": "labnode", "hostname": "192.0.2.1", "port": 4223, "reconnect_interval": 1}
+    assert HostBaseModel.model_validate(host | {"sad": 0}).sad == 0
+    with pytest.raises(ValidationError, match="must not have the fields: sad"):
+        HostBaseModel.model_validate(host | {"sad": 0x60})
+
+
+@pytest.mark.parametrize("board, stored", [(0, 0), (" gpib0 ", "gpib0")])
+def test_a_board_is_an_index_or_a_name(board, stored):
+    """Linux-GPIB finds a board by its index or by its name. Surrounding whitespace of the name is stripped."""
+    assert HostBaseModel(board=board, pad=5, driver="linux-gpib", reconnect_interval=1).board == stored
+
+
+def test_the_address_of_an_unknown_driver_is_not_checked():
+    """The model does not know, which address an unknown driver needs. The daemon has no driver for the host either."""
+    assert HostBaseModel(driver="unknown", reconnect_interval=1).hostname is None
 
 
 def test_the_enumeration_interval_of_a_host_is_optional():
@@ -135,9 +174,8 @@ def test_the_enumeration_interval_of_a_host_must_be_positive(interval):
     [
         ("192.0.2.1", "192.0.2.1"),
         (" 192.0.2.1 ", "192.0.2.1"),
-        ("\tgpib0\n", "gpib0"),
+        ("\tbrickd\n", "brickd"),
         ("sensor-host.example", "sensor-host.example"),
-        (5, 5),
     ],
 )
 def test_the_hostname_is_stored_without_surrounding_whitespace(hostname, stored):
@@ -156,7 +194,7 @@ def test_a_host_needs_a_hostname(hostname):
 def test_a_host_needs_a_driver():
     """A host without a driver cannot be connected."""
     with pytest.raises(ValidationError, match="driver"):
-        HostBaseModel(hostname="gpib0", port=1234, pad=1, driver="", reconnect_interval=1)
+        HostBaseModel(board=0, pad=1, driver="", reconnect_interval=1)
 
 
 def test_a_sensor_host_is_a_device_and_a_host():
@@ -167,7 +205,7 @@ def test_a_sensor_host_is_a_device_and_a_host():
     assert host.enabled is True
     assert host.node_id == UUID(int=0)
     with pytest.raises(ValidationError, match="Invalid secondary address"):
-        SensorHostModel(hostname="gpib0", port=1234, pad=1, sad=1, driver="linux_gpib", reconnect_interval=1, label="")
+        SensorHostModel(board=0, pad=1, sad=1, driver="linux-gpib", reconnect_interval=1, label="")
 
 
 HOST: dict[str, object] = {"hostname": "192.0.2.1", "port": 4223, "pad": None, "driver": "tinkerforge2"}
@@ -232,5 +270,8 @@ def test_the_collections_of_the_configuration_database():
     """The collection names and unique indexes are those the daemon creates."""
     assert {collection.name: collection for collection in COLLECTIONS} == {"SensorHost": SENSOR_HOST, "Sensor": SENSOR}
     assert SENSOR_HOST.model is SensorHostModel
-    assert SENSOR_HOST.unique_indexes == (UniqueIndex(("hostname", "port"), {"enabled": True}),)
+    assert SENSOR_HOST.unique_indexes == (
+        UniqueIndex(("hostname", "port"), {"enabled": True, "hostname": {"$type": "string"}}),
+        UniqueIndex(("board", "pad", "sad"), {"enabled": True, "driver": "linux-gpib", "board": {"$exists": True}}),
+    )
     assert set(SENSOR_HOST.unique_fields) | set(SENSOR_HOST.unique_filter or {}) <= set(SensorHostModel.model_fields)
