@@ -207,12 +207,11 @@ async def test_a_labnode_without_config_waits_for_one(labnode_database):
     assert entry not in sensor_registry.sensors
 
 
-def test_a_config_with_an_unknown_on_connect_function_is_rejected(caplog):
-    """A config whose on_connect functions do not exist on the LabNode is logged and ignored."""
+@pytest.mark.parametrize("function, args", [("does_not_exist", []), ("device_name", []), ("set_kp", [])])
+def test_a_config_with_an_invalid_on_connect_function_is_rejected(caplog, function, args):
+    """A config whose on_connect functions do not fit the LabNode is logged and ignored."""
     sensor = LabnodeSensor(cast(Labnode, FakeLabnode()))
-    config = labnode_config(
-        uuid4(), on_connect=[{"function": "does_not_exist", "args": [], "kwargs": {}, "timeout": 1}]
-    )
+    config = labnode_config(uuid4(), on_connect=[{"function": function, "args": args, "kwargs": {}, "timeout": 1}])
     with caplog.at_level("ERROR"):
         assert sensor._create_config(config) is None
     assert "Invalid configuration" in caplog.text

@@ -421,12 +421,30 @@ async def test_an_edge_counter_that_lost_its_connection_ends_the_sensor(tinkerfo
 
 
 @pytest.mark.asyncio
-async def test_a_config_with_an_unknown_on_connect_function_is_ignored(tinkerforge_database, caplog):
-    """A config whose on_connect functions do not exist is logged and the bricklet is not configured."""
+@pytest.mark.parametrize(
+    "function, args",
+    [
+        ("does_not_exist", []),
+        ("get_api_version", []),  # Not a function of the bricklet, only of its driver
+        ("read_events", []),  # An async generator
+        ("set_callback_configuration", []),  # The arguments are missing
+        ("set_heater_configuration", [1, True, "too many"]),
+    ],
+)
+async def test_a_config_with_an_invalid_on_connect_function_is_ignored(tinkerforge_database, caplog, function, args):
+    """
+    A config whose on_connect functions do not exist or do not accept the arguments is logged and the bricklet is not
+    configured. None of its on_connect functions is called.
+    """
     connection = FakeTinkerforgeConnection()
     device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, connection))
     tinkerforge_database[12345] = tinkerforge_config(
-        12345, uuid4(), on_connect=[{"function": "does_not_exist", "args": [], "kwargs": {}, "timeout": 1}]
+        12345,
+        uuid4(),
+        on_connect=[
+            {"function": "set_status_led_config", "args": [], "kwargs": {"config": 0}, "timeout": 1},
+            {"function": function, "args": args, "kwargs": {}, "timeout": 1},
+        ],
     )
 
     with caplog.at_level("ERROR"):
@@ -450,7 +468,6 @@ def edge_count_call(**kwargs):
         # The debounce time in ms instead of s. 100 s do not fit into the uint8 of the protocol.
         (edge_count_call(channel=0, edge_type=1, debounce=100), "struct.error"),
         (edge_count_call(channel=7), "with ValueError"),  # There is no channel 7
-        (edge_count_call(channel=0, unknown=1), "with TypeError"),
         (edge_count_call(channel=0, edge_type=1, debounce="not a number"), "decimal.InvalidOperation"),
     ],
 )

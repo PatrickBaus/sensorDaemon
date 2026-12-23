@@ -412,34 +412,38 @@ class TestCatch:
 class TestCreateDeviceFunction:
     """Tests for device function creation."""
 
-    def test_create_device_function_builds_partial_and_timeout(self):
+    class Device:
+        """A device with a function, that returns its arguments."""
+
+        async def measure(self, channel=0, unit=""):
+            """Return the arguments"""
+            return channel, unit
+
+    @pytest.mark.asyncio
+    async def test_create_device_function_builds_partial_and_timeout(self):
         """Build a partial with positional and keyword arguments."""
-        device = Mock()
-        device.measure = Mock(return_value=42)
         config: helper_functions.FunctionCallConfig = {
             "function": "measure",
-            "args": [1, 2],
+            "args": [1],
             "kwargs": {"unit": "V"},
             "timeout": 3.5,
         }
 
-        function, timeout = helper_functions.create_device_function(device, config)
+        function, timeout = helper_functions.create_device_function(self.Device(), config)
 
         assert isinstance(function, partial)
         assert timeout == 3.5
-        assert function() == 42
-        device.measure.assert_called_once_with(1, 2, unit="V")
+        assert await function() == (1, "V")
 
-    def test_create_device_function_uses_empty_args_and_kwargs(self):
+    @pytest.mark.asyncio
+    async def test_create_device_function_uses_empty_args_and_kwargs(self):
         """Support function calls without optional arguments."""
-        device = Mock()
-        device.reset = Mock(return_value=True)
         # The database may omit the optional arguments
-        config = cast(helper_functions.FunctionCallConfig, {"function": "reset", "timeout": 1.0})
+        config = cast(helper_functions.FunctionCallConfig, {"function": "measure", "timeout": 1.0})
 
-        function, timeout = helper_functions.create_device_function(device, config)
+        function, timeout = helper_functions.create_device_function(self.Device(), config)
 
-        assert function() is True
+        assert await function() == (0, "")
         assert timeout == 1.0
 
     def test_create_device_function_raises_configuration_error_for_missing_function(self):

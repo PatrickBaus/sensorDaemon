@@ -62,8 +62,8 @@ class FunctionCallConfig(TypedDict):
     """This is the datatype for a function call on a device as it is stored in the database."""
 
     function: str
-    args: list | tuple
-    kwargs: dict
+    args: list | tuple | None
+    kwargs: dict | None
     timeout: float
 
 
@@ -407,24 +407,90 @@ async def catch(
                     yield item
 
 
-def create_device_function(device: Any, func_call: FunctionCallConfig) -> tuple[partial, float]:
+def is_command(function: Callable[..., Any]) -> bool:
     """
-    Creates a partial function from the function call with the parameters given and returns it
+    Check whether a function of a device can be called without using its result: a coroutine function or a plain method,
+    e.g. one that only stores a parameter in the driver. Classes, class methods and generators are not commands.
+
+    Parameters
+    ----------
+    function: Callable
+        The function, bound to the device
+
+    Returns
+    -------
+    bool
+        True if the function is a command
+    """
+    if inspect.isasyncgenfunction(function) or inspect.isgeneratorfunction(function):
+        return False
+    return inspect.iscoroutinefunction(function) or (
+        inspect.ismethod(function) and not inspect.isclass(function.__self__)
+    )
+
+
+def is_query(function: Callable[..., Any]) -> bool:
+    """
+    Check whether a function of a device can be read: a coroutine function or an async generator function. A function,
+    that is annotated to return None, has nothing to read.
+
+    Parameters
+    ----------
+    function: Callable
+        The function, bound to the device
+
+    Returns
+    -------
+    bool
+        True if the function is a query
+    """
+    if inspect.isasyncgenfunction(function):
+        return True
+    # The annotation is a string, if the module of the driver postpones the evaluation of its annotations
+    return inspect.iscoroutinefunction(function) and inspect.signature(function).return_annotation not in (None, "None")
+
+
+def create_device_function(
+    device: Any,
+    func_call: FunctionCallConfig,
+    is_valid: Callable[[Callable[..., Any]], bool] = inspect.iscoroutinefunction,
+) -> tuple[partial, float]:
+    """
+    Creates a partial function from the function call with the parameters given and returns it. The function and its
+    parameters are checked against the driver of the device, but the function is not called.
+
     Parameters
     ----------
     device: Any
+        The driver of the device, that provides the function
     func_call: dict
         a dictionary containing the function call as string and the optional args and kwargs parameters
+    is_valid: Callable
+        Checks whether the function, bound to the device, can be used for its purpose. By default, it must be a
+        coroutine function.
+
     Returns
     -------
     tuple of partial and float
         The function call and the timeout
+
+    Raises
+    ------
+    ConfigurationError
+        If the device has no such public function, it cannot be used for its purpose, or does not accept the arguments
     """
+    name = func_call["function"]
+    function = None if name.startswith("_") else getattr(device, name, None)
+    if function is None:
+        raise ConfigurationError(f"Function '{name}' not found")
+    if not is_valid(function):
+        raise ConfigurationError(f"Function '{name}' cannot be used here")
+    # The database may contain null instead of empty arguments
+    args = func_call.get("args") or []
+    kwargs = func_call.get("kwargs") or {}
     try:
-        function = getattr(device, func_call["function"])
-        # Create a partial function that freezes the parameters and can be called later
-        func = partial(function, *func_call.get("args", []), **func_call.get("kwargs", {}))
-        timeout = func_call["timeout"]
-    except AttributeError:
-        raise ConfigurationError(f"Function '{func_call['function']}' not found") from None
-    return func, timeout
+        inspect.signature(function).bind(*args, **kwargs)
+    except TypeError as exc:
+        raise ConfigurationError(f"Invalid arguments for function '{name}': {exc}") from None
+    # Create a partial function that freezes the parameters and can be called later
+    return partial(function, *args, **kwargs), func_call["timeout"]
