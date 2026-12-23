@@ -10,11 +10,11 @@ the positional arguments in `args` move to `kwargs`:
 In addition, the argument `debounce` of `set_debounce_period()` is named `debounce_period` now. The calls of other
 functions are not changed.
 
-The config of a sensor does not contain its device type, and some functions have other arguments on other devices, e.g.
-`set_configuration()`. The names are read from the functions of all devices of the installed libraries. The function,
-the number of its arguments and those already passed by name select them. If several names are possible, the migration fails
-with the list of these calls, and nothing is changed. Pass their arguments by name first, which the previous version of
-Kraken accepts as well.
+The config of a sensor does not contain its device type, and some functions have other arguments on other devices,
+e.g. `set_configuration()`. The names are read from the functions of all devices of the installed libraries. The
+function, the number of its arguments and those already passed by name select them. If several names are possible, the
+migration fails with the list of these calls, and nothing is changed. Pass their arguments by name first, which the
+previous version of Kraken accepts as well.
 
 A call, that does not fit the function on any device, is not changed and logged. It did not work before either.
 
