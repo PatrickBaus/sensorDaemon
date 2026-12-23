@@ -85,6 +85,28 @@ def test_half_a_login_of_the_broker(given, missing, environment):
     assert "hidden-value" not in str(error.value)
 
 
+@pytest.mark.parametrize("content", [None, "\n"], ids=["missing", "empty"])
+def test_a_login_of_the_broker_from_files_without_a_value(content, environment, tmp_path):
+    """
+    If the secret files of the login are set, but give no value, Kraken must not connect without a login. A
+    variable, that is set as well, is used instead of its file.
+    """
+    names = ["MQTT_CLIENT_USER", "MQTT_CLIENT_PASSWORD"]
+    if content is not None:
+        (tmp_path / "secret").write_text(content, encoding="utf-8")
+    for name in names:
+        environment.setenv(f"{name}_FILE", str(tmp_path / "secret"))
+
+    with pytest.raises(SettingsError) as error:
+        load_settings(MqttSettings)
+    assert [name for name, _ in error.value.errors] == names
+
+    for name in names:
+        environment.setenv(name, "kraken")
+    mqtt = read_settings(MqttSettings).parameters()
+    assert (mqtt.username, mqtt.password) == ("kraken", "kraken")
+
+
 @pytest.mark.parametrize(
     "value,level",
     [

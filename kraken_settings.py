@@ -4,7 +4,7 @@ The settings of the Kraken sensor daemon, read from environment variables, Docke
 """
 
 import logging
-from typing import Any, Self
+from typing import Annotated, Any, Self
 from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -12,7 +12,7 @@ from pydantic_settings import SettingsConfigDict
 
 from database.parameters import DEFAULT_DATABASE, DatabaseParams, check_database_name, database_parameters
 from managers import MQTTParams
-from settings_sources import EnvSettings
+from settings_sources import REFUSE_UNREAD_FILE, EnvSettings
 
 
 def _secret(value: SecretStr | None) -> str | None:
@@ -60,14 +60,14 @@ class DatabaseSettings(EnvSettings):
 class MqttSettings(EnvSettings):
     """
     The MQTT broker: MQTT_HOST, a comma-separated list of host[:port], and the optional login. A login, that is only
-    half set, is refused.
+    half set, is refused, and so is a secret file of the login, that gives no value.
     """
 
     model_config = SettingsConfigDict(env_prefix="MQTT_", title="MQTT_*")
 
     host: str
-    client_user: str | None = None
-    client_password: SecretStr | None = None
+    client_user: Annotated[str | None, REFUSE_UNREAD_FILE] = None
+    client_password: Annotated[SecretStr | None, REFUSE_UNREAD_FILE] = None
 
     @field_validator("host")
     @classmethod
