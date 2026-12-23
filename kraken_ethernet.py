@@ -249,6 +249,12 @@ class Kraken:
         mqtt_params = mqtt_settings.parameters()
         node_id = node_settings.id
 
+        if mqtt_params.tls_insecure and any(broker.tls for broker in mqtt_params.hosts):
+            self.__logger.warning(
+                "MQTT_TLS_INSECURE is set: the certificates of the MQTT brokers are not checked. Use it for testing"
+                " only."
+            )
+
         if node_id is None:
             self.__logger.warning(
                 "No node is set. How about setting 'NODE_ID=%s'? I won't use a node id for now.", uuid.uuid4()

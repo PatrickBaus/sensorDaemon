@@ -73,13 +73,24 @@ class Broker(NamedTuple):
         hostname = f"[{self.hostname}]" if ":" in self.hostname else self.hostname
         return f"{'mqtts://' if self.tls else ''}{hostname}:{self.port}"
 
-    def tls_context(self) -> ssl.SSLContext | None:
+    def tls_context(self, insecure: bool = False) -> ssl.SSLContext | None:
         """
         Return the TLS settings of the connection, None if it is not encrypted. The certificate of the broker must be
         valid for the hostname and signed by an authority, that the system trusts. The environment variable
         SSL_CERT_FILE replaces the file with the trusted authorities.
+
+        Parameters
+        ----------
+        insecure: bool, default=False
+            For testing only: accept any certificate, so anyone can pose as the broker.
         """
-        return ssl.create_default_context() if self.tls else None
+        if not self.tls:
+            return None
+        context = ssl.create_default_context()
+        if insecure:
+            context.check_hostname = False  # It must be off, before the check of the certificate can be turned off
+            context.verify_mode = ssl.CERT_NONE
+        return context
 
 
 def parse_host(host: str) -> Broker:
@@ -191,11 +202,14 @@ class MQTTParams(BaseModel):
         The username used for authentication. Set to None if no username is required
     password: str or None
         The password used for authentication. Set to None if no username is required
+    tls_insecure: bool, default=False
+        For testing only: do not check the certificates of the brokers
     """
 
     hosts: list[Broker]
     username: str | None
     password: str | None
+    tls_insecure: bool = False
 
     @field_validator("hosts", mode="before")
     @classmethod
@@ -425,8 +439,8 @@ class MqttManager:
                     identifier=f"Labkraken-{self.__client_id}_worker-{worker_name}",
                     hostname=host.hostname,
                     port=host.port,
-                    tls_context=host.tls_context(),
-                    **self.__broker.model_dump(exclude={"hosts"}),
+                    tls_context=host.tls_context(self.__broker.tls_insecure),
+                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
                 ) as mqtt_client:
                     self.__logger.info("Worker (%s): Successfully connected to MQTT broker (%s).", worker_name, host)
                     while "loop not cancelled":
@@ -499,9 +513,9 @@ class MqttManager:
                     identifier=f"Labkraken-{self.__client_id}_status",
                     hostname=host.hostname,
                     port=host.port,
-                    tls_context=host.tls_context(),
+                    tls_context=host.tls_context(self.__broker.tls_insecure),
                     will=node_status.last_will(),
-                    **self.__broker.model_dump(exclude={"hosts"}),
+                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
                 ) as mqtt_client:
                     self.__logger.info(
                         "Worker (%s): Publishing the status of node '%s' to MQTT broker (%s).",
@@ -917,8 +931,8 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                     identifier=f"Labkraken-{self.__client_id}_presence",
                     hostname=host.hostname,
                     port=host.port,
-                    tls_context=host.tls_context(),
-                    **self.__broker.model_dump(exclude={"hosts"}),
+                    tls_context=host.tls_context(self.__broker.tls_insecure),
+                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
                 ) as mqtt_client:
                     self.__logger.info(
                         "Worker (%s): Publishing the hosts and devices of this node to MQTT broker (%s).",

@@ -638,11 +638,17 @@ async def test_a_device_without_a_config_is_announced_by_its_unconfigured_uuid()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scheme,encrypted", [("", False), ("mqtts://", True)])
-async def test_all_connections_to_the_broker_are_encrypted(broker, scheme, encrypted):
-    """With mqtts://, every worker checks the certificate of the broker and its hostname. Without it, none uses TLS."""
+@pytest.mark.parametrize(
+    "scheme,insecure,verify_mode",
+    [("", False, None), ("", True, None), ("mqtts://", False, ssl.CERT_REQUIRED), ("mqtts://", True, ssl.CERT_NONE)],
+)
+async def test_all_connections_to_the_broker_are_encrypted(broker, scheme, insecure, verify_mode):
+    """
+    With mqtts://, every worker checks the certificate of the broker and its hostname, unless this is turned off for
+    testing. Without it, none uses TLS.
+    """
     params = managers.MQTTParams.model_validate(
-        {"hosts": f"{scheme}broker.example", "username": None, "password": None}
+        {"hosts": f"{scheme}broker.example", "username": None, "password": None, "tls_insecure": insecure}
     )
     status = node_status()
     manager = managers.MqttManager(NODE_ID, params, number_of_workers=1, node_status=status)
@@ -656,5 +662,6 @@ async def test_all_connections_to_the_broker_are_encrypted(broker, scheme, encry
     }
     assert set(contexts) == {"worker-MQTT consumer 0", "status", "presence"}
     for context in contexts.values():
-        assert (context is not None) == encrypted
-        assert context is None or (context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname)
+        assert (context.verify_mode if context is not None else None) == verify_mode
+        assert context is None or context.check_hostname != insecure
+    assert all("tls_insecure" not in client.kwargs for client in broker.clients)
