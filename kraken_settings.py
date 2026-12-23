@@ -109,7 +109,7 @@ class NodeSettings(EnvSettings):
     status_interval: float = Field(default=10.0, gt=0)
 
 
-def parse_log_level(log_level: int | str) -> int:
+def parse_log_level(log_level: int | str) -> int | None:
     """
     Parse the log level, which may be a number or the name of a level.
 
@@ -120,21 +120,19 @@ def parse_log_level(log_level: int | str) -> int:
 
     Returns
     -------
-    int
-        The log level as defined by the standard library. logging.INFO, if it cannot be parsed.
+    int or None
+        The log level as defined by the standard library. None, if it is unknown.
     """
     try:
         level = int(log_level)
     except ValueError:
         level = logging.getLevelName(str(log_level).upper())
-    if isinstance(level, int):
-        return level
-    return logging.INFO
+    return level if isinstance(level, int) else None
 
 
 class LogSettings(EnvSettings):
     """
-    The log level: LOG_LEVEL, a name like "INFO" or a number. Anything else is INFO.
+    The log level: LOG_LEVEL, a name like "INFO" or a number, INFO by default. None, if it is neither.
     """
 
-    log_level: Annotated[int, BeforeValidator(parse_log_level)] = logging.INFO
+    log_level: Annotated[int | None, BeforeValidator(parse_log_level)] = logging.INFO
