@@ -45,7 +45,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
         self,
         hostname: int | str,
         pad: int,
-        sad: int,
+        sad: int | None,
         reconnect_interval: float | None,
         uuid: UUID,
         label: str,
@@ -60,7 +60,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             label=label,
             name=hostname,
             pad=pad,
-            sad=sad,
+            sad=0 if sad is None else sad,  # 0 disables the secondary address
         )
 
     def stream_data(self):

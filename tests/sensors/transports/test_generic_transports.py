@@ -254,6 +254,17 @@ async def test_linux_gpib_transport_reconnects_after_gpib_errors_and_timeouts(mo
     assert (LinuxGpibTransport.driver(), transport.uri) == ("linux-gpib", "gpib0")
 
 
+@pytest.mark.parametrize("sad, expected", [(None, 0), (0, 0), (0x60, 0x60)])
+@pytest.mark.parametrize("transport_class", [PrologixEthernetTransport, LinuxGpibTransport])
+def test_a_host_without_a_secondary_gpib_address_disables_it(transport_class, sad, expected):
+    """A secondary address of null in the host config disables it. The GPIB libraries only accept 0 for that."""
+    transport = transport_class(
+        hostname="127.0.0.1", port=1234, pad=5, sad=sad, reconnect_interval=0, uuid=uuid4(), label="GPIB"
+    )
+
+    assert transport.sad == expected
+
+
 def test_sensor_factory():
     """The sensor factory knows the registered drivers and rejects unknown drivers."""
     assert sensor_factory.has("generic_scpi2")

@@ -42,7 +42,7 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
         hostname: str,
         port: int,
         pad: int,
-        sad: int,
+        sad: int | None,
         reconnect_interval: float | None,
         uuid: UUID,
         label: str,
@@ -58,7 +58,7 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
             hostname=hostname,
             port=port,
             pad=pad,
-            sad=sad,
+            sad=0 if sad is None else sad,  # 0 disables the secondary address
         )
 
     def _stream_data(self, transport):
