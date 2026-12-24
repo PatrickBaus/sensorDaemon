@@ -12,9 +12,9 @@ annotated-types==0.8.0 \
     --hash=sha256:13b2beaad985e05e2d6407ee4c4f35590b11f8d693a258a561055cac8f64cab7 \
     --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
     # via pydantic
-async-gpib==3.2.0 \
-    --hash=sha256:70d761741086562bf580e44862dcc110729c4862e5795e70c7f64d61c8a06534 \
-    --hash=sha256:f2592fdc90ccff67c7492c353ff2e1c0053262e91ca533ba2c9b1ca2cf986147
+async-gpib==3.2.1 \
+    --hash=sha256:646a2d0f7e8657cf604c2bbce03ec309cde1f27e799a6c3f2162d5217b875027 \
+    --hash=sha256:cc484ac0f775e24a39688be6287c211d29c50cc4156a1aa89ab68b904936429e
     # via kraken (pyproject.toml)
 cbor2==6.3.0 \
     --hash=sha256:0078f68b5a652bf391cb03f8a25a20358faf667bf0bb9ef32d3c1f220ce174f8 \
