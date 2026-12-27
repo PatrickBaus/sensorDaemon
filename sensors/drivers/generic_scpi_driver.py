@@ -13,7 +13,7 @@ from aiostream import Stream, async_, pipe, stream
 
 from data_types import DataEvent
 from device_presence import DevicePresence
-from helper_functions import finally_action
+from helper_functions import finally_action, timeout_with_reason
 from sensors.drivers.generic_driver import GenericDriverMixin
 
 if TYPE_CHECKING:
@@ -300,6 +300,9 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         presence first, i.e. the name of this driver or the model read last. Once its model was read via *IDN?, the
         model is announced as its driver.
 
+        The device must answer *IDN? within the timeout of `on_read`. Otherwise, a TimeoutError is raised, which
+        restarts the transport, because a late reply would be read as the reply to the next query.
+
         Parameters
         ----------
         initial_config: dict
@@ -312,6 +315,8 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         Stream of DataEvent
             The data from the device
         """
+        # A device, that does not answer *IDN?, must not block its sensor forever. It gets as long as for a read.
+        timeout = initial_config["on_read"]["timeout"]
         return stream.chain(
             # The type hints of filter() cannot express that dropping all items results in an empty stream
             cast(
@@ -320,7 +325,10 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
                 | pipe.action(lambda config: self._announce(presence, config))
                 | pipe.action(async_(lambda _: self.enumerate()))
                 | pipe.action(lambda _: self._announce_identification(presence))
-                | pipe.filter(lambda x: False),
+                | pipe.filter(lambda x: False)
+                | timeout_with_reason.pipe(
+                    timeout, lambda: f"{self}: *IDN? got no reply within the timeout of {timeout} s"
+                ),
             ),
             super().stream_data(initial_config, presence),
         ) | finally_action.pipe(lambda: self._lost(presence))
