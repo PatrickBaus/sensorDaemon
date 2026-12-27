@@ -951,12 +951,10 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
                         host,
                     )
                 elif mqtt_error_code != error_code:  # Only log an error once
-                    self.__logger.error(
-                        "Worker (%s): Error %s of MQTT broker (%s). Retrying.",
-                        worker_name,
-                        mqtt_error_code,
-                        host,
+                    message = MQTT_ERROR_MESSAGES.get(
+                        mqtt_error_code, f"Error {mqtt_error_code} of MQTT broker (%s). Retrying."
                     )
+                    self.__logger.error("Worker (%s): %s", worker_name, message % str(host))
                     error_code = mqtt_error_code
 
     async def run(self) -> None:

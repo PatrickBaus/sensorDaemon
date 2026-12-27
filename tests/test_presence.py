@@ -458,9 +458,10 @@ async def test_reconnect_republishes_everything(broker_params, broker, caplog):
         "4/info",
         "4/online",
     ]
-    assert caplog.text.count("Error 111 of MQTT broker") == 1  # Repeated errors are logged once
+    # The errors of the connection are logged like those of the other MQTT workers. Repeated errors are logged once.
+    assert caplog.text.count("Worker (presence): " + managers.MQTT_ERROR_MESSAGES[111] % "broker.example:1883") == 1
     assert "Error while publishing the hosts and devices" in caplog.text  # Unknown errors are logged with a traceback
-    assert "Error 7 of MQTT broker (other.example:1884)" in caplog.text
+    assert "Worker (presence): " + managers.MQTT_ERROR_MESSAGES[7] % "other.example:1884" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -488,7 +489,7 @@ async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
             (manager.device_topic(HOST, dev(1), "online"), "true", 1, True),
         ]
     ] * 3
-    assert "Error 7 of MQTT broker" in caplog.text
+    assert managers.MQTT_ERROR_MESSAGES[7] % "broker.example:1883" in caplog.text
 
 
 @pytest.mark.asyncio
