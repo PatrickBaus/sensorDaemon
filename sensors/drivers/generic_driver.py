@@ -254,13 +254,9 @@ class GenericDriverMixin:
         if config is None:
             return stream.empty()
         channels = self._channels(config)
-        # Run all config steps in order (concat) and one at a time (task_limit=1). Drop the output. There is nothing to
-        # compare them to (filter => false), then read the device.
+        # Run all config steps in order and one at a time, then read the device.
         config_stream = stream.chain(
-            stream.iterate(config["on_connect"])
-            | pipe.starmap(lambda func, timeout: stream.just(func()) | self._timeout(func, timeout))
-            | pipe.concat(task_limit=1)
-            | pipe.filter(lambda result: False),
+            self._call_functions(config["on_connect"]),
             self._read_device(config)
             | catch.pipe(ValueError, on_exc=self.on_error)
             | pipe.filter(partial(self._has_channel, channels, set()))
