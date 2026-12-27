@@ -727,6 +727,7 @@ async def test_the_host_context_publishes_the_changes(monkeypatch):
 
     assert [(topic, "config" if isinstance(event, dict) else event) for topic, event in published] == [
         (f"nodes/by_uuid/{changed.id}/update", "config"),
+        ("db_autodiscovery_sensors/add_host", changed.id),  # In case the host is not served yet
         ("db_autodiscovery_sensors/add_host", changed.id),
         (f"nodes/by_uuid/{removed_uuid}/update", None),
     ]
