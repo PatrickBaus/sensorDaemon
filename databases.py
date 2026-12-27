@@ -349,7 +349,7 @@ class MongoDb:
             )
 
 
-class Context:  # pylint: disable=too-few-public-methods
+class Context:
     """
     The database context used by all config databases.
     """

@@ -4,7 +4,6 @@ This is a wrapper for LabNode devices.
 
 from __future__ import annotations
 
-# pylint: disable=duplicate-code
 import logging
 from typing import Any
 from uuid import UUID
@@ -182,9 +181,7 @@ class LabnodeSensor:
 
         return config
 
-    def _read_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        self, sid: int, interval: float, unit: str, topic: str, timeout: float
-    ) -> Stream[DataEvent]:
+    def _read_sensor(self, sid: int, interval: float, unit: str, topic: str, timeout: float) -> Stream[DataEvent]:
         if self.__uuid is None:
             raise SensorNotReady("You must enumerate the sensor before reading.")
         # The uuid is not None after enumerate(), which never resets it. The local variable keeps it narrowed in the

@@ -74,7 +74,7 @@ class GenericTransport(ABC):
         """
         return self.__label
 
-    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
+    def __init__(
         self,
         uuid: UUID,
         database_topic: str,
