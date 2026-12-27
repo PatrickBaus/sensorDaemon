@@ -80,6 +80,20 @@ class AsyncEventBus:
         for queue in listener_queues:
             queue.put_nowait(event)
 
+    def has_subscribers(self, event_name: str) -> bool:
+        """
+        Parameters
+        ----------
+        event_name: str
+            The event address.
+
+        Returns
+        -------
+        bool
+            True if an event published for `event_name` reaches a subscriber
+        """
+        return event_name in self.__subscribers
+
     def register(self, event_name: str, function: Callable[..., Coroutine] | Callable[..., AsyncGenerator]) -> None:
         """
         Register a function to be called via `call()`.

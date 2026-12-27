@@ -374,6 +374,8 @@ class GenericDriverMixin:
                 )
             )
             | pipe.action(lambda config: self._announce(presence, config))
+            # The sensor stops, once its config was removed. A new config is given to a new sensor by the transport.
+            | pipe.until(lambda config: config is None)
             | pipe.map(self._parse_config)
             | pipe.action(entry.configure)
             | pipe.action(self._log_config_progress)
