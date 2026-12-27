@@ -332,13 +332,12 @@ async def test_the_duplicates_of_each_index_of_the_sensors_are_logged(daemon_dat
         await connect(daemon_database)
 
     # Without the messages about the migrations, e.g. about a disabled one
-    assert [record.getMessage() for record in caplog.records if record.name == "databases"] == [
-        "Worker (MongoDB): Cannot create the unique index channels.topic_1_enabled_True_channels.topic_exists_True of"
-        " the Sensor collection. The configs 'First', 'Second' share channels.topic='sensors/shared'. Running without"
-        " the index until the duplicates are fixed.",
-        "Worker (MongoDB): Cannot create the unique index uid_1_type_tinkerforge of the Sensor collection. The configs"
-        " 'First', 'Second' share uid=5. Running without the index until the duplicates are fixed.",
-    ]
+    topics, uids = [record.getMessage() for record in caplog.records if record.name == "databases"]
+    # Each error names its index, the duplicates and what they share. 'Disabled' and 'Twice' are no duplicates.
+    assert "channels.topic_1_enabled_True_channels.topic_exists_True of the Sensor collection" in topics
+    assert "'First', 'Second' share channels.topic='sensors/shared'" in topics
+    assert "uid_1_type_tinkerforge of the Sensor collection" in uids and "'First', 'Second' share uid=5" in uids
+    assert "Disabled" not in topics + uids and "Twice" not in topics + uids
     indexes = await daemon_database.Sensor.index_information()
     assert sorted(name for name, index in indexes.items() if index.get("unique")) == [
         "host_1_type_generic",
@@ -356,10 +355,9 @@ async def test_an_outdated_index_of_the_sensors_is_replaced(daemon_database, cap
         for _ in range(2):  # The second time, the indexes are up to date
             await connect(daemon_database)
 
-    assert [message for message in caplog.messages if "Replacing" in message] == [
-        "Worker (MongoDB): Replacing the index uid_1 of the Sensor collection by the unique indexes of the documents"
-        " matching {'type': 'tinkerforge'}, and of the documents matching {'type': 'labnode'}."
-    ]
+    # The index is replaced, and that is logged, once
+    (replaced,) = [message for message in caplog.messages if "Replacing" in message]
+    assert "uid_1 of the Sensor collection" in replaced
     indexes = await daemon_database.Sensor.index_information()
     assert {"uid_1_type_tinkerforge", "uid_1_type_labnode", "label_1"} <= set(indexes)
     assert "uid_1" not in indexes

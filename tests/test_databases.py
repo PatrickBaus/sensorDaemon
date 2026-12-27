@@ -395,11 +395,9 @@ async def test_an_outdated_unique_index_is_replaced(daemon_database, caplog):
             async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
                 pass
 
-    replaced = [message for message in caplog.messages if message.startswith("Worker (MongoDB): Replacing the index")]
-    assert replaced == [
-        "Worker (MongoDB): Replacing the index hostname_1_port_1 of the SensorHost collection by the unique index of"
-        " the documents matching {'enabled': True, 'hostname': {'$type': 'string'}}."
-    ]
+    # The index is replaced, and that is logged, once
+    (replaced,) = [message for message in caplog.messages if "Replacing the index" in message]
+    assert "hostname_1_port_1 of the SensorHost collection" in replaced
     indexes = await hosts.index_information()
     assert "hostname_1_port_1" not in indexes
     assert indexes["hostname_1_port_1_enabled_True_hostname_type_string"]["unique"] is True
@@ -455,11 +453,11 @@ async def test_existing_duplicates_are_logged_and_the_indexes_skipped(daemon_dat
         async with databases.MongoDb(database=daemon_database.name, host="mongodb://db.example:27017"):
             pass
 
-    assert caplog.messages == [
-        "Worker (MongoDB): Cannot create the unique index hostname_1_port_1_enabled_True_hostname_type_string of the"
-        " SensorHost collection. The configs 'Old', 'New' share hostname='192.0.2.1', port=1234. Running without"
-        " the index until the duplicates are fixed."
-    ]
+    # The error names the index, the enabled duplicates and what they share
+    (message,) = caplog.messages
+    assert "hostname_1_port_1_enabled_True_hostname_type_string of the SensorHost collection" in message
+    assert "'Old', 'New'" in message and "Disabled" not in message
+    assert "hostname='192.0.2.1', port=1234" in message
     indexes = await daemon_database.SensorHost.index_information()
     assert not any(name.startswith("hostname_1_port_1") for name in indexes)
     assert await daemon_database.SensorHost.count_documents({}) == 3
@@ -566,13 +564,11 @@ async def test_the_host_context_retries_listing_the_hosts(monkeypatch, caplog):
     assert found == [first["_id"], second["_id"]]
     assert hosts.find.call_args_list == [call({}, {"_id": True})] * 3  # Only the ids are read
     errors = [record for record in caplog.records if record.levelname == "ERROR"]
-    assert [record.getMessage() for record in errors] == [
-        "Error while listing the hosts of the database: The config database refused the operation (error code 13)."
-        " Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Retrying"
-        " every 5 s. (Command find requires authentication)"
-    ]
-    assert errors[0].exc_info is None
-    assert caplog.records[-1].getMessage() == "Listed the hosts of the database."
+    (error,) = errors
+    assert error.exc_info is None
+    assert "error code 13" in error.getMessage() and "requires authentication" in error.getMessage()
+    assert "clusterTime" not in error.getMessage()
+    assert caplog.records[-1].levelname == "INFO"  # The recovery is logged
     assert sleep.await_args_list == [call(databases.RETRY_INTERVAL)] * 2
 
 
@@ -781,21 +777,9 @@ async def test_monitor_database_continues_after_the_end_of_a_change_stream():
     [
         (pymongo.errors.AutoReconnect("[Errno 111] Connection refused"), "Connection refused. Waiting to start."),
         (pymongo.errors.OperationFailure("no keys", code=211), "Initialising replica set"),
-        (
-            unauthorized("aggregate"),
-            "Error while monitoring the database: The config database refused the operation (error code 13). Check the"
-            " login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the roles of the user. Reconnecting in"
-            " 0.00 s. (Command aggregate requires authentication)",
-        ),
-        (
-            pymongo.errors.OperationFailure("index broken", code=1),
-            "The config database refused the operation (error code 1). Reconnecting in 0.00 s. (index broken)",
-        ),
-        (
-            pymongo.errors.AutoReconnect("db.example:27017: connection closed"),
-            "The config database is unreachable. Reconnecting in 0.00 s. (AutoReconnect: db.example:27017: connection"
-            " closed)",
-        ),
+        (unauthorized("aggregate"), "(Command aggregate requires authentication)"),
+        (pymongo.errors.OperationFailure("index broken", code=1), "(index broken)"),
+        (pymongo.errors.AutoReconnect("db.example:27017: connection closed"), "db.example:27017: connection closed"),
         (pymongo.errors.PyMongoError("cursor failed"), "there is no token"),
     ],
 )

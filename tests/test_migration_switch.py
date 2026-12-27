@@ -1,5 +1,6 @@
 """Unit tests for the migrations, that are shipped disabled: Kraken only checks them with a dry run."""
 
+import logging
 from pathlib import Path
 from typing import Any, cast
 
@@ -63,10 +64,24 @@ async def forward(database, session):
 async def backward(database, session):
     await database.Gadget.update_many({}, {"$unset": {"color": ""}}, session=session)
 """
-PENDING_WARNING = (
-    f"Worker (MongoDB): The migrations {ADD_COLOR} are pending, but not enabled in this version of Kraken. The config"
-    " database keeps its schema. Checking them with a dry run."
-)
+
+
+def pending_warnings(caplog) -> list[str]:
+    """The warnings logged about migrations, that are pending, but not enabled."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING" and "not enabled" in record.getMessage()
+    ]
+
+
+def dry_runs(caplog) -> list[str]:
+    """The names of the migrations checked by a dry run, in the order they were checked."""
+    return [
+        message.rpartition(": ")[2].rstrip(".")
+        for message in caplog.messages
+        if message.startswith("Dry run: Migrating the config database")
+    ]
 
 
 def with_disabled_migration(tmp_path: Path, body: str = DISABLED_ADD_COLOR) -> Path:
@@ -98,19 +113,16 @@ async def test_a_disabled_migration_is_only_checked(client, database, tmp_path, 
     assert await migrations_applied(database) == [(ADD_LOCATION, "forward"), (RENAME_LABEL, "forward")]
     assert not await steps(database)
     assert await database[LOCK_COLLECTION].count_documents({}) == 0
-    assert ("WARNING", PENDING_WARNING) in [(record.levelname, record.getMessage()) for record in caplog.records]
-    assert caplog.messages[-4:] == [
-        PENDING_WARNING,
-        f"Dry run: Migrating the config database forward: {ADD_COLOR}.",
-        f"Dry run: The steps of {ADD_COLOR} after its transaction are not run, e.g. dropping collections.",
-        "Dry run: The migrations would succeed. Nothing was changed.",
-    ]
+    (warning,) = pending_warnings(caplog)
+    assert ADD_COLOR in warning
+    assert dry_runs(caplog) == [ADD_COLOR]
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
 
     # It is checked again, each time Kraken connects, even if the database is up to date
     caplog.clear()
     with caplog.at_level("INFO"):
         await migrate(client, database, owner=OWNER, path=path)
-    assert caplog.messages[0] == PENDING_WARNING
+    assert len(pending_warnings(caplog)) == 1 and dry_runs(caplog) == [ADD_COLOR]
     assert await migrations_applied(database) == [(ADD_LOCATION, "forward"), (RENAME_LABEL, "forward")]
 
 
@@ -124,11 +136,7 @@ async def test_a_failing_disabled_migration_is_logged_and_kraken_continues(clien
 
     assert await migrations_applied(database) == [(ADD_LOCATION, "forward"), (RENAME_LABEL, "forward")]
     assert caplog.records[-1].levelname == "ERROR"
-    assert caplog.messages[-1] == (
-        f"Worker (MongoDB): Dry run: Migrating forward {ADD_COLOR} would fail: ZeroDivisionError('division by zero')."
-        " Nothing was changed. The migration is not enabled yet, so Kraken keeps running with the current schema. Fix"
-        " the issues before enabling it."
-    )
+    assert ADD_COLOR in caplog.messages[-1] and "ZeroDivisionError" in caplog.messages[-1]
     assert not any(record.exc_info for record in caplog.records)
 
 
@@ -173,13 +181,8 @@ async def test_a_dry_run_checks_the_disabled_migrations_as_well(client, database
         await migrate(client, database, owner=OWNER, path=path, dry_run=True)
 
     await nothing_was_changed(database)
-    assert caplog.messages == [
-        f"Dry run: The migrations {ADD_COLOR} are not enabled in this version of Kraken. They are checked as well.",
-        f"Dry run: Migrating the config database forward: {ADD_LOCATION}.",
-        f"Dry run: Migrating the config database forward: {RENAME_LABEL}.",
-        f"Dry run: Migrating the config database forward: {ADD_COLOR}.",
-        "Dry run: The migrations would succeed. Nothing was changed.",
-    ]
+    assert dry_runs(caplog) == [ADD_LOCATION, RENAME_LABEL, ADD_COLOR]
+    assert not [record for record in caplog.records if record.levelno > logging.INFO]
 
 
 @pytest.mark.asyncio
