@@ -31,8 +31,8 @@ def tinkerforge_database_fixture():
 
 # ----------------------------------------------------------------------------------------------------------------------
 # A real MongoDB replica set for the tests of the configuration database, e.g. of the queries, transactions, change
-# streams and indexes. The tests, that use these fixtures, are marked with @pytest.mark.mongodb. See "Running the tests"
-# in the README.
+# streams and indexes. The tests, that use these fixtures, are marked with @pytest.mark.mongodb. See "Development" in
+# the README.
 # ----------------------------------------------------------------------------------------------------------------------
 
 # The URI of a MongoDB replica set, e.g. mongodb://127.0.0.1:27017/?directConnection=true. The tests, that need it, are
