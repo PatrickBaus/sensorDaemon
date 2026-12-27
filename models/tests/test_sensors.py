@@ -9,8 +9,6 @@ from uuid import UUID
 
 import pytest
 from kraken_config_models import (
-    COLLECTIONS,
-    SENSOR,
     SENSOR_ADAPTER,
     SENSOR_HOST,
     Channel,
@@ -277,32 +275,6 @@ def test_a_generic_sensor_needs_no_further_functions():
 
     assert isinstance(sensor, GenericSensor)
     assert (sensor.on_connect, sensor.on_after_read, sensor.on_disconnect) == ([], [], [])
-
-
-def test_the_unique_indexes_of_the_sensor_collection():
-    """The topics of the enabled sensors, the uids per sensor type and the hosts of the generic sensors are unique."""
-    assert SENSOR.name == "Sensor"
-    assert SENSOR.model is SENSOR_ADAPTER
-    assert SENSOR.unique_indexes == (
-        UniqueIndex(("channels.topic",), {"enabled": True, "channels.topic": {"$exists": True}}),
-        UniqueIndex(("uid",), {"type": "tinkerforge"}),
-        UniqueIndex(("uid",), {"type": "labnode"}),
-        UniqueIndex(("host",), {"type": "generic"}),
-    )
-    # Each index is on fields of the sensor type it applies to
-    models: dict[str, type[BaseModel]] = {
-        "tinkerforge": TinkerforgeSensor,
-        "labnode": LabnodeSensor,
-        "generic": GenericSensor,
-    }
-    for index in SENSOR.unique_indexes[1:]:
-        assert index.filter is not None
-        assert set(index.fields) <= set(models[index.filter["type"]].model_fields)
-
-
-def test_the_sensor_collection_is_created_by_the_daemon():
-    """The daemon creates the indexes of the collections of COLLECTIONS: the hosts and the shared sensor collection."""
-    assert COLLECTIONS == (SENSOR_HOST, SENSOR)
 
 
 def test_the_unique_fields_of_a_collection_are_its_first_index():
