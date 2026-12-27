@@ -218,6 +218,39 @@ def test_the_limits_of_a_channel(document, channel_change):
 
 
 @pytest.mark.parametrize(
+    "topic",
+    [
+        "lab/#",
+        "lab/+/power",
+        "ä" * 32768,  # 65536 bytes
+        "lab/a\x00b",
+        "lab/a\nb",
+        "lab/a\x85b",
+        "lab/a\ufdd0b",
+        "lab/a\U0001ffffb",
+    ],
+    ids=["multi level", "single level", "too long", "null", "control", "C1 control", "noncharacter", "plane 1"],
+)
+@pytest.mark.parametrize("document", [TINKERFORGE, LABNODE, GENERIC], ids=["tinkerforge", "labnode", "generic"])
+def test_a_topic_that_cannot_be_published_is_refused(document, topic):
+    """The MQTT client or the broker refuses such a topic."""
+    channels = [document["channels"][0] | {"topic": topic}]
+
+    with pytest.raises(ValidationError) as exc_info:
+        SENSOR_ADAPTER.validate_python(document | {"channels": channels})
+
+    assert [error["loc"][-1] for error in exc_info.value.errors()] == ["topic"]
+
+
+@pytest.mark.parametrize("topic", ["Lab 1/Tür/°C", "$SYS/lab", "/lab/", "a" * 65535, "lab/\ue000"])
+def test_a_topic_that_can_be_published_is_accepted(topic):
+    """Unusual topics, that the brokers accept, must not be refused."""
+    channels = [GENERIC["channels"][0] | {"topic": topic}]
+
+    assert SENSOR_ADAPTER.validate_python(GENERIC | {"channels": channels}).channels[0].topic == topic
+
+
+@pytest.mark.parametrize(
     "document, change",
     [
         (TINKERFORGE, {"uid": -1}),

@@ -274,20 +274,6 @@ MQTT_ERROR_MESSAGES: dict[str | int, str] = {
 }
 
 
-def _is_refused_by_brokers(code_point: int) -> bool:
-    """
-    Return whether a broker may close the connection, when a topic contains the character: the null character, which
-    MQTT forbids, the control characters (U+0001 to U+001F and U+007F to U+009F) and the Unicode noncharacters (U+FDD0
-    to U+FDEF and the last two code points of each plane), which it advises against.
-    """
-    return (
-        code_point < 0x20
-        or 0x7F <= code_point <= 0x9F
-        or 0xFDD0 <= code_point <= 0xFDEF
-        or code_point & 0xFFFE == 0xFFFE
-    )
-
-
 class MqttManager:
     """This manager will take the sensor data from the event_bus backend and publish them onto the MQTT network"""
 
@@ -410,30 +396,6 @@ class MqttManager:
         else:
             self.__logger.error("Worker (%s): %s", worker_name, message % str(host))
 
-    @staticmethod
-    async def _publish(mqtt_client: aiomqtt.Client, topic: str, payload: str) -> None:
-        """
-        Publish a sensor reading.
-
-        Parameters
-        ----------
-        mqtt_client: aiomqtt.Client
-            The client connected to the broker
-        topic: str
-            The topic from the sensor config
-        payload: str
-            The JSON encoded reading
-
-        Raises
-        ------
-        ValueError
-            If the topic is not valid. The client refuses an empty topic, wildcards and more than 65535 bytes. It sends
-            the characters, that MQTT does not allow or advises against, and brokers answer by closing the connection.
-        """
-        if any(_is_refused_by_brokers(ord(character)) for character in topic):
-            raise ValueError("The topic contains a control character or a Unicode noncharacter.")
-        await mqtt_client.publish(topic, payload=payload, qos=2)
-
     async def consumer(  # pylint: disable=too-many-branches,too-many-locals
         self,
         input_queue: asyncio.Queue[tuple[str, dict[str, str | float | int]]],
@@ -503,20 +465,8 @@ class MqttManager:
                             self.__statistics.dropped += 1
                         else:
                             # self.__logger.info("Going to publish: %s to %s", payload, topic)
-                            try:
-                                await self._publish(mqtt_client, topic, encoded_payload)
-                            except ValueError as exc:
-                                # Publishing it again would fail again and keep this worker from all other events
-                                self.__logger.error(
-                                    "Worker (%s): Cannot publish to the topic %r: %s Dropping event. Change the topic"
-                                    " in the sensor config.",
-                                    worker_name,
-                                    topic,
-                                    exc,
-                                )
-                                self.__statistics.dropped += 1
-                            else:
-                                self.__statistics.published += 1
+                            await mqtt_client.publish(topic, payload=encoded_payload, qos=2)
+                            self.__statistics.published += 1
 
                         # The event was either dropped or published
                         event = None  # Get a new event to publish
