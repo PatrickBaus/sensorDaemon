@@ -191,9 +191,12 @@ class LabnodeSensor:
         # lambda below.
         uuid = self.__uuid
         return (
-            stream.repeat(stream.call(self._device.get_by_function_id, function_id=sid), interval=interval)
+            # The timeout limits the time the LabNode takes to answer a read, not the time between two reads
+            stream.repeat(
+                stream.call(self._device.get_by_function_id, function_id=sid) | pipe.timeout(timeout),
+                interval=interval,
+            )
             | pipe.concat(task_limit=1)
-            | pipe.timeout(timeout)
             | pipe.map(lambda value: DataEvent(sender=uuid, topic=topic, value=value, sid=sid, unit=str(unit)))
         )
 
