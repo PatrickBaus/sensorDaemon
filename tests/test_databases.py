@@ -831,19 +831,49 @@ async def test_monitor_database_drops_the_resume_token_if_resuming_fails(caplog)
 
 
 @pytest.mark.asyncio
+async def test_an_update_of_a_document_deleted_since_is_skipped(mongodb_database, monkeypatch, caplog):
+    """
+    The database looks up the document of an update, when the event is read. If it was deleted meanwhile, only the
+    delete is reported. The update is not an invalid document.
+    """
+    context = databases.SensorContext(mongodb_database)
+    stream_opened = notify_when_opened(context, monkeypatch)
+    bricklet = tinkerforge_document()
+    sensors = mongodb_database[databases.SENSORS.name]
+
+    changes = context._monitor_database(databases.SENSORS, timeout=0)
+    reader = asyncio.ensure_future(anext(changes))
+    await asyncio.wait_for(stream_opened.wait(), 10)
+    await insert(mongodb_database, bricklet)
+    await asyncio.wait_for(reader, 10)
+    await sensors.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
+    await sensors.delete_one({"_id": bricklet.id})  # Before the update is read
+    change = await asyncio.wait_for(anext(changes), 10)
+    await changes.aclose()
+
+    assert change == (ChangeType.REMOVE, bricklet.id)
+    assert not caplog.records
+
+
+@pytest.mark.asyncio
 async def test_monitor_database_watches_the_collection_of_the_model(mongodb_database, monkeypatch):
     """The changes of a collection are read from its change stream and validated with the model of each type."""
     context = databases.SensorContext(mongodb_database)
     stream_opened = notify_when_opened(context, monkeypatch)
-    reader = asyncio.create_task(take(context._monitor_database(databases.SENSORS, timeout=0), 3))
-    await asyncio.wait_for(stream_opened.wait(), 10)
     bricklet = tinkerforge_document()
     sensors = mongodb_database[databases.SENSORS.name]
 
+    changes = context._monitor_database(databases.SENSORS, timeout=0)
+    reader = asyncio.ensure_future(anext(changes))
+    await asyncio.wait_for(stream_opened.wait(), 10)
     await insert(mongodb_database, bricklet)
+    added_type, added = await asyncio.wait_for(reader, 10)
     await sensors.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
+    # The document is looked up, when the event is read, so it must not be deleted before
+    updated_type, updated = await asyncio.wait_for(anext(changes), 10)
     await sensors.delete_one({"_id": bricklet.id})
-    (added_type, added), (updated_type, updated), removed = await asyncio.wait_for(reader, 10)
+    removed = await asyncio.wait_for(anext(changes), 10)
+    await changes.aclose()
 
     assert (added_type, updated_type) == (ChangeType.ADD, ChangeType.UPDATE)
     assert isinstance(added, TinkerforgeSensor) and isinstance(updated, TinkerforgeSensor)
