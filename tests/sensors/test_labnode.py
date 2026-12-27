@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiostream import pipe, streamcontext
-from labnode_async.devices import DeviceIdentifier
+from labnode_async.devices import DeviceIdentifier, PidFunctionID
 from labnode_async.labnode import Labnode
 
 from async_event_bus import event_bus
@@ -42,6 +42,11 @@ class FakeLabnode:
     def device_name(cls) -> str:
         """The human-readable type of the LabNode"""
         return "PID Controller"
+
+    @classmethod
+    def function_ids(cls) -> type[PidFunctionID]:
+        """The functions of the LabNode"""
+        return PidFunctionID
 
     async def get_uuid(self):
         """The uuid of the LabNode"""
@@ -79,8 +84,8 @@ class FakeLabnodeTransport(LabnodeTransport):
         self.connected = False
 
 
-def labnode_config(uuid, enabled=True, on_connect=None):
-    """The config of a LabNode with one sensor (sid 0), as it is served by the database."""
+def labnode_config(uuid, enabled=True, on_connect=None, sid=int(PidFunctionID.GET_INPUT)):
+    """The config of a LabNode with one channel, as it is served by the database."""
     return {
         "uuid": uuid,
         "uid": 1,
@@ -89,7 +94,7 @@ def labnode_config(uuid, enabled=True, on_connect=None):
         "description": "",
         "type": "labnode",
         "channels": [
-            {"sid": 0, "topic": "sensors/labnode", "unit": "K", "description": "", "interval": 0.01, "timeout": 1}
+            {"sid": sid, "topic": "sensors/labnode", "unit": "K", "description": "", "interval": 0.01, "timeout": 1}
         ],
         "on_connect": on_connect or [],
     }
@@ -161,8 +166,8 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     assert released == HostReleasedEvent(host_uuid=transport.host_uuid)
 
     assert [(event.sender, event.sid, event.topic, event.value, event.unit) for event in events] == [
-        (device.uuid, 0, "sensors/labnode", Decimal(1), "K"),
-        (device.uuid, 0, "sensors/labnode", Decimal(2), "K"),
+        (device.uuid, -1, "sensors/labnode", Decimal(1), "K"),
+        (device.uuid, -1, "sensors/labnode", Decimal(2), "K"),
     ]
     assert device.calls[0] == ("set_kp", (2,))
     assert not transport.connected  # disconnected when the stream is closed
@@ -216,6 +221,29 @@ def test_a_config_with_an_invalid_on_connect_function_is_rejected(caplog, functi
         assert sensor._create_config(config) is None
     assert "Invalid configuration" in caplog.text
     assert sensor._create_config(None) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sid", [PidFunctionID.RESET_SETTINGS, PidFunctionID.REQUEST_ID, -99])
+async def test_a_channel_that_is_not_a_getter_is_never_called(labnode_database, caplog, sid):
+    """
+    The sid of a channel is the id of the function, that reads it. A config with the id of a setter, e.g. a reset, or
+    with an unknown id is logged and ignored: the function is not called and the LabNode is not read.
+    """
+    device = FakeLabnode()
+    labnode_database[device.uuid] = labnode_config(device.uuid, sid=int(sid))
+    sensor = LabnodeSensor(cast(Labnode, device))
+    await sensor.enumerate()
+
+    async with streamcontext(sensor.stream_data()) as data:
+        reading = asyncio.ensure_future(anext(data))
+        await asyncio.sleep(0.05)
+        assert not reading.done() and not device.calls
+        assert f"[{int(sid)}]" in caplog.text  # The log names the sid
+
+        # The sensor starts, once the config is fixed
+        event_bus.publish(f"nodes/by_uuid/{device.uuid}/update", labnode_config(device.uuid))
+        assert (await asyncio.wait_for(reading, timeout=3)).sid == PidFunctionID.GET_INPUT
 
 
 @pytest.mark.asyncio

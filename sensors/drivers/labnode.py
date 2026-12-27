@@ -171,6 +171,19 @@ class LabnodeSensor:
     def _create_config(self, config: dict[str, Any] | None) -> dict[str, Any] | None:
         if config is None:
             return None
+        # A channel is read by calling the function, whose id is the sid. Only the getters, which have negative ids,
+        # return a value. Any other function would be called without its parameter, e.g. a reset.
+        readable = {function.value: function.name for function in self._device.function_ids() if function.value < 0}
+        not_readable = [channel["sid"] for channel in config["channels"] if channel["sid"] not in readable]
+        if not_readable:
+            self._logger.error(
+                "Invalid configuration for %s: the sids %s are not the ids of functions, that read a value. Use one"
+                " of: %s.",
+                self._device,
+                not_readable,
+                ", ".join(f"{sid} ({name})" for sid, name in sorted(readable.items(), reverse=True)),
+            )
+            return None
         try:
             on_connect = tuple(create_device_function(self._device, func_call) for func_call in config["on_connect"])
             config["on_connect"] = on_connect
