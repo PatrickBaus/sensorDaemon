@@ -265,6 +265,8 @@ MQTT_ERROR_MESSAGES: dict[str | int, str] = {
     113: "MQTT broker (%s) is unreachable. Retrying.",
     128: "MQTT broker (%s) raised an unspecified error (128). Retrying.",
     134: "Invalid username or password for MQTT broker (%s). Retrying.",
+    # E.g. Mosquitto refuses a wrong or missing login with this code instead of 134
+    135: "Not authorized by MQTT broker (%s). Check MQTT_CLIENT_USER and MQTT_CLIENT_PASSWORD. Retrying.",
     -2: "Failure in name resolution of MQTT broker (%s). Retrying.",
     -3: "Temporary failure in name resolution of MQTT broker (%s). Retrying.",
     -5: "Unknown host name of MQTT broker (%s). Retrying.",
