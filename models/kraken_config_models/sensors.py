@@ -40,6 +40,20 @@ from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
 from .models import DeviceDocument, FunctionCall
 
 
+def _is_refused_by_brokers(code_point: int) -> bool:
+    """
+    Return whether a broker may close the connection, when a topic contains the character: the null character, which
+    MQTT forbids, the control characters (U+0001 to U+001F and U+007F to U+009F) and the Unicode noncharacters (U+FDD0
+    to U+FDEF and the last two code points of each plane), which it advises against.
+    """
+    return (
+        code_point < 0x20
+        or 0x7F <= code_point <= 0x9F
+        or 0xFDD0 <= code_point <= 0xFDEF
+        or code_point & 0xFFFE == 0xFFFE
+    )
+
+
 class Channel(BaseModel):
     """
     A channel of a sensor: one of the readings of the sensor, published on its own topic. `sid` is the number of the
@@ -51,6 +65,18 @@ class Channel(BaseModel):
     topic: str = Field(min_length=1)
     unit: str = ""  # Empty, e.g. for a dimensionless value
     description: str = ""
+
+    @field_validator("topic")
+    @classmethod
+    def validate_topic(cls, topic: str) -> str:
+        """Make sure, that the readings can be published to the topic."""
+        if "#" in topic or "+" in topic:
+            raise ValueError("The topic must not contain the wildcards '#' and '+'.")
+        if len(topic.encode("utf-8")) > 65535:
+            raise ValueError("The topic must not be longer than 65535 bytes.")
+        if any(_is_refused_by_brokers(ord(character)) for character in topic):
+            raise ValueError("The topic must not contain control characters or Unicode noncharacters.")
+        return topic
 
 
 class TinkerforgeChannel(Channel):
