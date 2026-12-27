@@ -43,6 +43,7 @@ class FakeScpiInstrument:
         self.commands: list[str] = []
         self.server: asyncio.Server | None = None
         self.writers: list[asyncio.StreamWriter] = []
+        self.replies = {"*IDN?": "ACME Instruments,Model 1,1234,1.0\n", "MEAS?": "1.5\n"}
 
     @property
     def port(self) -> int:
@@ -66,12 +67,11 @@ class FakeScpiInstrument:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.writers.append(writer)
-        replies = {"*IDN?": "ACME Instruments,Model 1,1234,1.0\n", "MEAS?": "1.5\n"}
         while line := await reader.readline():
             command = line.decode().strip()
             self.commands.append(command)
-            if command in replies:
-                writer.write(replies[command].encode())
+            if command in self.replies:
+                writer.write(self.replies[command].encode())
                 await writer.drain()
         writer.close()
 
@@ -341,6 +341,29 @@ async def test_the_devices_of_a_host_stay_offline_after_a_connection_error(gener
         DeviceLostEvent(host_uuid=host_uuid, device_uuid=sensor_uuid),
         DeviceLostEvent(host_uuid=host_uuid),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_scpi_device_that_does_not_answer_idn_restarts_the_transport(generic_sensor_database):
+    """
+    A device, that does not answer *IDN?, does not block its sensor forever. After the timeout of `on_read`, the
+    connection fails with a TimeoutError, like after a read without a reply. The transport then connects again.
+    """
+    host_uuid, sensor_uuid = uuid4(), uuid4()
+    config = scpi_sensor_config(host_uuid, sensor_uuid)
+    config["on_read"]["timeout"] = 0.05
+    generic_sensor_database[host_uuid] = config
+    async with FakeScpiInstrument() as instrument:
+        del instrument.replies["*IDN?"]
+        transport = EthernetTransport(
+            uuid=host_uuid, hostname="127.0.0.1", port=instrument.port, reconnect_interval=0, label="Test host"
+        )
+        async with asyncio.timeout(5) as deadline:
+            with pytest.raises(TimeoutError):
+                await (transport._stream_data(transport) | pipe.list())
+        assert not deadline.expired()
+
+    assert instrument.commands == ["*IDN?"]  # Nothing was read from the device, that lost its synchronization
 
 
 @pytest.mark.asyncio
