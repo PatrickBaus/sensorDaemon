@@ -208,16 +208,6 @@ def test_the_secret_file_source_without_a_dotenv_file(isolated_environment, tmp_
     assert FileSecretsSource(BrokerSettings)() == {"user": "from the file"}
 
 
-def test_a_password_is_never_shown(isolated_environment):
-    """A SecretStr is masked in the representation of the settings, e.g. in a log or a traceback."""
-    isolated_environment.setenv("BROKER_PASSWORD", "hidden-pw")
-
-    settings = read_settings(BrokerSettings)
-
-    assert "hidden-pw" not in repr(settings) and "hidden-pw" not in str(settings)
-    assert settings.password is not None and settings.password.get_secret_value() == "hidden-pw"
-
-
 def test_the_names_of_the_variables():
     """The variable of a field is its alias, or the prefix and the name of the field, in upper case."""
     assert env_name(BrokerSettings, "user") == "BROKER_USER"

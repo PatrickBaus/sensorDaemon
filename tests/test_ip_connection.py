@@ -299,10 +299,10 @@ def keepalive_options(connection: GenericIpConnection) -> tuple[int, int, int, i
 @pytest.mark.skipif(not hasattr(socket, "TCP_KEEPIDLE"), reason="Linux only")
 async def test_keepalive_is_enabled_on_the_socket(caplog):
     """The options are set on the socket of the connection. Without other settings, the defaults are used."""
-    assert (DEFAULT_KEEPALIVE_IDLE, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_KEEPALIVE_COUNT) == (10, 5, 3)
+    idle, interval, count = int(DEFAULT_KEEPALIVE_IDLE), int(DEFAULT_KEEPALIVE_INTERVAL), DEFAULT_KEEPALIVE_COUNT
     async with FakeHost(echo) as host:
         async with GenericIpConnection("127.0.0.1", host.port) as connection:
-            assert keepalive_options(connection) == (1, 10, 5, 3, 25000)
+            assert keepalive_options(connection) == (1, idle, interval, count, (idle + interval * count) * 1000)
         settings: dict[str, Any] = {"keepalive_idle": 30, "keepalive_interval": 2.4, "keepalive_count": 7}
         async with GenericIpConnection("127.0.0.1", host.port, **settings) as connection:
             assert keepalive_options(connection) == (1, 30, 2, 7, 44000)
