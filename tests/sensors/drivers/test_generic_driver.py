@@ -22,14 +22,12 @@ from sensors.drivers.hp3478a_driver import Hp3478ADriver
 
 
 class DriverUnderTest(GenericDriverMixin):
-    """Test DriverUnderTest behavior."""
+    """The mixin without a device driver."""
 
     def __init__(self, uuid="test-uuid"):
-        """Provide a test helper."""
         super().__init__(uuid)
 
     def __str__(self):
-        """Provide a test helper."""
         return "Test driver"
 
 
@@ -94,19 +92,19 @@ class FakePipe:
 
 @pytest.fixture
 def driver():
-    """Provide a fixture for the tests."""
+    """The driver under test."""
     return DriverUnderTest()
 
 
 class TestGenericDriverMixin:
-    """Test TestGenericDriverMixin behavior."""
+    """Tests for the generic driver mixin."""
 
     def test_init_stores_uuid_and_calls_super(self, driver):
         """Test init stores uuid and calls super."""
         assert driver._GenericDriverMixin__uuid == "test-uuid"
 
     def test_parse_config_none_returns_none(self, driver):
-        """Test parse config none returns none."""
+        """Without a config, there is nothing to parse."""
         assert driver._parse_config(None) is None
 
     def test_parse_config_converts_function_calls(self, driver, monkeypatch):
@@ -158,7 +156,7 @@ class TestGenericDriverMixin:
 
     @pytest.mark.asyncio
     async def test_clean_up_calls_all_functions_with_individual_timeouts(self, driver):
-        """Test clean up calls all functions with individual timeouts."""
+        """All on_disconnect functions are awaited."""
         first = AsyncMock()
         second = AsyncMock()
 
@@ -169,7 +167,7 @@ class TestGenericDriverMixin:
 
     @pytest.mark.asyncio
     async def test_clean_up_logs_exceptions_and_continues(self, driver, caplog):
-        """Test clean up logs exceptions and continues."""
+        """The error of a function is logged. The other functions are still awaited."""
         failing = AsyncMock(side_effect=RuntimeError("shutdown failed"))
         succeeding = AsyncMock()
 
@@ -181,16 +179,14 @@ class TestGenericDriverMixin:
 
     @pytest.mark.asyncio
     async def test_clean_up_applies_timeout(self, driver):
-        """Test clean up applies timeout."""
+        """Each function is awaited with the timeout of its config."""
 
         async def never_finishes():
-            """Provide a test helper."""
             await asyncio.sleep(10)
 
         wait_for = Mock()
 
         async def fake_wait_for(awaitable, timeout):
-            """Provide a test helper."""
             wait_for(awaitable, timeout)
             awaitable.close()
             raise asyncio.TimeoutError
@@ -224,14 +220,14 @@ class TestGenericDriverMixin:
         empty.assert_called_once_with()
 
     def test_log_config_progress_none(self, driver, caplog):
-        """Test log config progress none."""
+        """A device without a valid config is logged."""
         with caplog.at_level("INFO"):
             driver._log_config_progress(None)
         assert "Invalid configuration" in caplog.text
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_log_config_progress_enabled_state(self, driver, caplog, enabled):
-        """Test log config progress enabled state."""
+        """A new config is logged as enabling or disabling the device."""
         config = {"enabled": enabled}
         with caplog.at_level("INFO"):
             driver._log_config_progress(config)
@@ -466,12 +462,10 @@ class TestOnAfterRead:
         calls = []
 
         async def read():
-            """Provide a test helper."""
             calls.append("read")
             return [1, 2]
 
         async def after_read():
-            """Provide a test helper."""
             calls.append("after_read")
 
         config = {
@@ -493,13 +487,11 @@ class TestOnAfterRead:
         calls = []
 
         async def read():
-            """Provide a test helper."""
             for value in (1, 2):
                 calls.append(f"read {value}")
                 yield value
 
         async def after_read():
-            """Provide a test helper."""
             calls.append("after_read")
 
         config = {
@@ -520,7 +512,6 @@ async def test_call_after_each_runs_the_calls_after_every_item_and_drops_their_r
     calls_made = []
 
     async def calls():
-        """Provide a test helper."""
         calls_made.append("call")
         yield "result of the call"
 
@@ -587,7 +578,6 @@ class TestReadingsArePublishedByTheirSid:
         """The configs of the sensors, that return a single reading, have the channel 0 and work as before."""
 
         async def read():
-            """Provide a test helper."""
             return ["632.991"]
 
         config = self._config(read, [{"sid": 0, "topic": "sensors/fictitious/wavelength", "unit": "nm"}])
@@ -605,7 +595,6 @@ class TestReadingsArePublishedByTheirSid:
         """The readings without a channel are not published. That is logged once per sid, not with every read."""
 
         async def read():
-            """Provide a test helper."""
             return ["632.991", "0.001", "1.5", "2.5"]
 
         config = self._config(
