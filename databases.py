@@ -127,12 +127,13 @@ class MongoDb:
 
     @property
     def hostname(self) -> str:
-        """Return the hostname including the port. Strips usernames and passwords."""
-        # strip usernames and passwords
-        last_occurance = self.__params["host"].rfind("/?")
-        return self.__params["host"][
-            self.__params["host"].find("@") + 1 : last_occurance if last_occurance >= 0 else len(self.__params["host"])
-        ]
+        """
+        Return the hosts of the connection string with their ports, for the log: without the login, the database and
+        the options, which may contain secrets as well, e.g. the password of a TLS key.
+        """
+        location = self.__params["host"].partition("://")[2]
+        # The login ends at the last @ before the options. The hosts end at the database or the options.
+        return location.partition("?")[0].rpartition("@")[2].partition("/")[0]
 
     @property
     def database(self) -> AsyncDatabase[dict[str, Any]]:
