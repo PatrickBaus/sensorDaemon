@@ -4,6 +4,7 @@
 # pylint: disable=protected-access
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, call
@@ -850,3 +851,45 @@ async def test_monitor_database_watches_the_collection_of_the_model(mongodb_data
     assert (added.id, added.label, updated.id, updated.label) == (bricklet.id, "Bricklet", bricklet.id, "Renamed")
     assert added.channels == bricklet.channels
     assert removed == (ChangeType.REMOVE, bricklet.id)
+
+
+@pytest.mark.asyncio
+async def test_monitor_database_resumes_a_change_stream_without_changes(mongodb_database, monkeypatch):
+    """
+    If the connection is lost, before the first change was read, the change stream continues, where it was opened, so
+    the changes made while the connection was down are not missed.
+    """
+    sensors = mongodb_database[databases.SENSORS.name]
+    bricklet = tinkerforge_document()
+    watch = sensors.watch
+
+    class LostChangeStream:  # pylint: disable=too-few-public-methods
+        """A change stream, that loses its connection. A sensor is added, before it is opened again."""
+
+        def __init__(self, change_stream):
+            self.resume_token = change_stream.resume_token
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await insert(mongodb_database, bricklet)
+            raise pymongo.errors.AutoReconnect("connection lost")
+
+    @asynccontextmanager
+    async def lost(change_stream):
+        async with change_stream:
+            yield LostChangeStream(change_stream)
+
+    async def watch_once(*args, **kwargs):
+        monkeypatch.setattr(sensors, "watch", watch)
+        return lost(await watch(*args, **kwargs))
+
+    monkeypatch.setattr(sensors, "watch", watch_once)
+    context = databases.Context(topic="test", database=cast(Any, {databases.SENSORS.name: sensors}))
+
+    ((change_type, added),) = await asyncio.wait_for(
+        take(context._monitor_database(databases.SENSORS, timeout=0), 1), 10
+    )
+
+    assert (change_type, added.id) == (ChangeType.ADD, bricklet.id)
