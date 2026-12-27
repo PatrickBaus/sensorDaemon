@@ -116,8 +116,10 @@ def broker(monkeypatch):
 
 
 def node_status(node_id=NODE_ID):
-    """The status of a node"""
-    return NodeStatus(NodeInfo(node_id=node_id, label="Lab 1", hostname="lab1-pi", address=None, version="5.1.0"))
+    """The status of a node. With an address, the hostname of the broker is not looked up, which may take a while."""
+    return NodeStatus(
+        NodeInfo(node_id=node_id, label="Lab 1", hostname="lab1-pi", address="192.0.2.5", version="5.1.0")
+    )
 
 
 def dev(number):
