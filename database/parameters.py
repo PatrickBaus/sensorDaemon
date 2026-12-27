@@ -94,11 +94,13 @@ def database_parameters(host: str, username: str | None = None, password: str | 
         raise ValueError("CONFIG_DATABASE_HOST is not a MongoDB connection string. It must start with mongodb://.")
     try:
         if host.startswith("mongodb+srv://"):
-            # Parsing a mongodb+srv:// URI looks up its DNS records. Only check its options.
-            pymongo.uri_parser.split_options(host.partition("?")[2] or "")
+            # Parsing a mongodb+srv:// URI looks up its DNS records. Only check its options, if it has any.
+            options = host.partition("?")[2]
+            if options:
+                pymongo.uri_parser.split_options(options)
         else:
             pymongo.uri_parser.parse_uri(host)
-    except (pymongo.errors.PyMongoError, ValueError) as exc:
+    except (pymongo.errors.PyMongoError, ValueError, OSError) as exc:  # OSError: a file of a TLS option is unreadable
         # Only the first sentence: the rest of some messages is a hint for programmers
         reason = str(exc).split(". ", 1)[0].rstrip(".")
         raise ValueError(f"CONFIG_DATABASE_HOST is not a valid MongoDB connection string: {reason}.") from None

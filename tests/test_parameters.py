@@ -14,8 +14,15 @@ from database.parameters import database_parameters
         ("mongodb://kraken:secret@db.example:27017/?replicaSet=rs0", None, None, {}),
         ("mongodb://kraken:s%40cret@db.example", None, None, {}),
         ("mongodb+srv://kraken:secret@cluster.example/?tls=true", None, None, {}),
+        ("mongodb+srv://kraken:secret@cluster.example", None, None, {}),
+        (
+            "mongodb+srv://cluster.example/sensor_config",
+            "kraken",
+            "secret",
+            {"username": "kraken", "password": "secret"},
+        ),
     ],
-    ids=["settings", "uri", "encoded password", "srv"],
+    ids=["settings", "uri", "encoded password", "srv", "srv without options", "srv with a database"],
 )
 def test_the_login_of_the_database_is_in_the_uri_or_the_settings(host, username, password, expected):
     """The login is taken from the URI of the database, or from the username and the password."""
@@ -60,8 +67,23 @@ def test_a_login_in_the_uri_takes_precedence(caplog, username, password, ignored
         ),
         ("mongodb://kraken:hidden-pw@db.example:port", None, None, "is not a valid MongoDB connection string: Port"),
         ("mongodb+srv://cluster.example/?tls=maybe", "kraken", "hidden-pw", "is not a valid MongoDB connection string"),
+        (
+            "mongodb://db.example/?tls=true&tlsCAFile=/nonexistent/ca.pem",
+            "kraken",
+            "hidden-pw",
+            "is not a valid MongoDB connection string",
+        ),
     ],
-    ids=["none", "no password", "no username", "@ in the options", "no scheme", "invalid port", "invalid srv option"],
+    ids=[
+        "none",
+        "no password",
+        "no username",
+        "@ in the options",
+        "no scheme",
+        "invalid port",
+        "invalid srv option",
+        "unreadable file",
+    ],
 )
 def test_the_settings_of_the_database_are_checked(host, username, password, message):
     """A database without a login, or with an invalid URI, is refused. The message does not contain the URI."""
