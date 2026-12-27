@@ -138,8 +138,7 @@ class BaseDocument(BaseModel):
 
 class TimeStampedDocument(BaseDocument):
     """
-    A base class that implements a minimal audit trail by recording the
-    creation date and the date of the last change.
+    A base class that implements a minimal audit trail by recording the creation date and the date of the last change.
     """
 
     # pylint: disable=too-few-public-methods

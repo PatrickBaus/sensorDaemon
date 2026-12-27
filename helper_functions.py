@@ -88,25 +88,24 @@ async def cancel_all_tasks(tasks: set[asyncio.Task]) -> None:
 
 async def iterate_safely(topic: str, status_topic: str, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
     """
-    Iterate over a topic on the eventbus. If the topic is not yet registered, register at the status topic and wait for
-    the data source to become available.
+    Iterate the async generator registered on the event bus as `topic`. If nothing is registered yet, wait for the
+    data source to announce itself on the status topic, then try again.
 
     Parameters
     ----------
     topic: str
-        The data source topic
-    status_topic:
-        The data source status update topic that will be listened to if the source is not available
+        The name the data source registered its async generator function under
+    status_topic: str
+        The event bus topic, on which the data source publishes True, when it is available
     *args: Any
-        The arguments passed to the eventbus topic
+        The arguments passed to the function
     **kwargs: Any
-        The keyword arguments passed to the eventbus topic
+        The keyword arguments passed to the function
 
     Yields
     -------
     Any
-        The data returned from the subscription
-
+        The items of the async generator
     """
     while "database not ready":
         try:
@@ -126,23 +125,24 @@ async def iterate_safely(topic: str, status_topic: str, *args: Any, **kwargs: An
 
 async def call_safely(topic: str, status_topic: str, *args: Any, **kwargs: Any) -> Any:
     """
-    Call a topic on the eventbus. If the topic is not yet registered, register at the status topic and wait for
-    the data source to become available.
+    Call the function registered on the event bus as `topic`. If nothing is registered yet, wait for the data source to
+    announce itself on the status topic, then try again.
+
     Parameters
     ----------
     topic: str
-        The data source topic
-    status_topic:
-        The data source status update topic that will be listened to if the source is not available
+        The name the data source registered its function under
+    status_topic: str
+        The event bus topic, on which the data source publishes True, when it is available
     *args: Any
-        The arguments passed to the eventbus topic
+        The arguments passed to the function
     **kwargs: Any
-        The keyword arguments passed to the eventbus topic
+        The keyword arguments passed to the function
 
     Returns
     -------
     Any
-        The result of the event_bus function call.
+        The result of the function
     """
     while "database not ready":
         try:
@@ -227,22 +227,23 @@ async def retry(
     action: Callable[[BaseException], None] | None = None,
 ) -> AsyncGenerator[Any, None]:
     """
-    Retry a datastream if the exception `exc_class` is thrown.
+    Iterate the source again, when it raises `exc_class`.
 
     Parameters
     ----------
     source: AsyncIterable
+        The source stream
     exc_class: BaseException type or tuple of BaseException types
         The exception class or classes to catch
     interval: float
-        The time in seconds to wait between retries
+        The minimum time in seconds between two retries. The first retry is not delayed.
     action: Callable, optional
-        A function that takes an exception
+        Called with the exception before each retry, e.g. to log it
 
-    Yield
-    -------
+    Yields
+    ------
     Any
-        The results from the stream
+        The items of the source stream
     """
     timeout: float = 0
     loop = asyncio.get_event_loop()
@@ -274,9 +275,11 @@ async def context(
     Iterate a stream within a context. The on_enter and on_exit callbacks can be used to log the status of the stream.
     If the context cannot be entered, e.g. because a connection cannot be established, neither on_enter nor on_exit
     are called, but on_error is called with the exception, which is then re-raised.
+
     Parameters
     ----------
     source: AsyncIterable
+        The source stream. It is started, once the context is entered.
     context_manager: AsyncContextManager
         The asynchronous context manager that needs to be entered
     on_enter: Callable
@@ -289,9 +292,9 @@ async def context(
         A function to be called if entering the context fails. The parameter is the exception raised.
 
     Yields
-    -------
+    ------
     Any
-        The results from the data stream
+        The items of the source stream
     """
     async with AsyncExitStack() as stack:
         try:
@@ -322,18 +325,19 @@ async def with_context(
     context_manager: AsyncContextManager, on_exit: Callable[[], Any] | None = None
 ) -> AsyncGenerator[Any, None]:
     """
-    Enters the context and yields the context.
+    Enter the context, yield it once and stay in it, until the stream is closed.
+
     Parameters
     ----------
     context_manager: AsyncContextManager
         The context manager to enter
     on_exit: Callable
-        A callback function to call when exiting the context
+        Called after the context is left, also if it could not be entered
 
     Yields
-    -------
+    ------
     Any
-        The context
+        The value returned by entering the context
     """
     try:
         async with context_manager as ctx:
@@ -353,18 +357,19 @@ async def finally_action(
     source: AsyncIterable[Any], func: Awaitable[Any] | Callable[[], Any]
 ) -> AsyncGenerator[Any, None]:
     """
-    Wrap a try/finally around a stream context.
+    Run `func`, when the source stream ends, for whatever reason.
 
     Parameters
     ----------
     source: AsyncIterable
+        The source stream
     func: Awaitable or Callable
-        The function to be called when entering the finally block.
+        An awaitable, that is awaited, or a function, that is called without arguments
 
     Yields
-    -------
+    ------
     Any
-        The results from the source stream
+        The items of the source stream
     """
     try:
         async with streamcontext(source) as streamer:
@@ -382,19 +387,21 @@ async def catch(
     source: AsyncIterable[Any], exc_class: Type[BaseException], on_exc: Callable[[BaseException], Stream] | None = None
 ) -> AsyncGenerator[Any, None]:
     """
-    Catch an exception and then switch to the next stream `on_exc` or gracefully terminate when no stream is given.
+    End the source stream, when it raises `exc_class`, and continue with the stream returned by `on_exc`, if given.
+
     Parameters
     ----------
     source: AsyncIterable
+        The source stream
     exc_class: BaseException type
         The exception to catch
     on_exc: Callable
-        A function that takes an exception and returns a Stream.
+        A function that takes the exception and returns a Stream.
 
     Yields
-    -------
+    ------
     Any
-        The results from the source stream or the `on_exc` stream.
+        The items of the source stream, then those of the `on_exc` stream
     """
     try:
         async with streamcontext(source) as streamer:
@@ -456,15 +463,16 @@ def create_device_function(
     is_valid: Callable[[Callable[..., Any]], bool] = inspect.iscoroutinefunction,
 ) -> tuple[partial, float]:
     """
-    Creates a partial function from the function call with the parameters given and returns it. The function and its
-    parameters are checked against the driver of the device, but the function is not called.
+    Create a function of a device with the arguments of a function call of the config. The function and its arguments
+    are checked against the driver of the device, but the function is not called.
 
     Parameters
     ----------
     device: Any
         The driver of the device, that provides the function
     func_call: dict
-        a dictionary containing the function call as string and the optional args and kwargs parameters
+        The function call as stored in the config: the name of the function, its optional args and kwargs and the
+        timeout
     is_valid: Callable
         Checks whether the function, bound to the device, can be used for its purpose. By default, it must be a
         coroutine function.
@@ -492,5 +500,4 @@ def create_device_function(
         inspect.signature(function).bind(*args, **kwargs)
     except TypeError as exc:
         raise ConfigurationError(f"Invalid arguments for function '{name}': {exc}") from None
-    # Create a partial function that freezes the parameters and can be called later
     return partial(function, *args, **kwargs), func_call["timeout"]
