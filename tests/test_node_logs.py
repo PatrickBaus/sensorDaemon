@@ -188,6 +188,31 @@ def test_lists_from_before_a_restart_are_merged(handler, caplog):
     assert caplog.text.count("Ignoring the invalid list of warning") == 3
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [b"[" * 100_000, b'[{"timestamp": 1e999}]', b'[{"timestamp": 1, "message": [1e999]}]'],
+    ids=["nested too deeply", "infinite timestamp", "infinite number"],
+)
+@pytest.mark.asyncio
+async def test_a_list_that_cannot_be_published_again_is_not_restored(handler, monkeypatch, payload):
+    """
+    Any client of the broker can write the lists. One, that cannot be read or encoded again, must neither stop the
+    receiver of the messages nor the publisher of the lists.
+    """
+    monkeypatch.setattr(node_logs, "RESTORE_TIMEOUT", 0.01)
+    logging.getLogger("test_node_logs").error("new error")
+
+    handler.restore(ERROR, payload)
+
+    client = FakeClient(handler)
+    publisher = asyncio.create_task(handler.publish(client))
+    await client.wait_for_messages(len(KINDS))
+    publisher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+    assert [entry["message"] for entry in handler.entries(ERROR)] == ["new error"]
+
+
 @pytest.mark.asyncio
 async def test_the_lists_are_restored_and_published(handler, monkeypatch):
     """
