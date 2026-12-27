@@ -35,7 +35,7 @@ from data_types import (
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
-from errors import SchemaChangedError, UnknownDriverError
+from errors import MigrationError, SchemaChangedError, UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
 from mqtt_client import MqttClient
 from node_status import ANNOUNCE_INTERVAL, ANNOUNCE_TOPIC, NodeStatus, RequestThrottle
@@ -997,12 +997,14 @@ class DatabaseManager:
         """
         The main task that spawns all workers.
         """
+        migration_error: str | None = None
         while "loop not cancelled":
             # TODO: Notify all hosts/sensors, when the database is connected
             try:
                 async with AsyncExitStack() as stack:
                     tasks: set[asyncio.Task] = set()
                     mongodb = await stack.enter_async_context(self.__database_driver)
+                    migration_error = None
                     # Stop the workers before the connection to the database is closed
                     stack.push_async_callback(self.cancel_tasks, tasks)
 
@@ -1021,6 +1023,15 @@ class DatabaseManager:
                 # This version cannot read the configs of the new schema. Stop Kraken, including the sensors, that are
                 # running with the old configs.
                 raise
+            except MigrationError as exc:
+                # The error says, which configs to fix. The migration is tried again, so that the configs are served,
+                # once they are fixed. The same error is logged once.
+                if str(exc) != migration_error:
+                    migration_error = str(exc)
+                    self.__logger.error(
+                        "Worker (MongoDB): The configs are not served. Trying again every 5 s. %s", migration_error
+                    )
+                await asyncio.sleep(5)
             except Exception:  # pylint: disable=broad-except
                 # Catch all exceptions, log them, then try to restart the worker.
                 self.__logger.exception("Error while processing database.")
