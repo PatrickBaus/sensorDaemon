@@ -18,8 +18,8 @@
 #
 # ##### END GPL LICENSE BLOCK #####
 """
-Kraken is a sensor data aggregation tool for distributed sensor arrays. It uses
-AsyncIO instead of threads to scale and outputs data to an MQTT broker.
+Kraken is a sensor data aggregation tool for distributed sensor arrays. It uses asyncio instead of threads to scale and
+publishes the data to an MQTT broker.
 """
 
 import asyncio
@@ -27,8 +27,6 @@ import logging
 import signal
 import socket
 import sys
-
-# noinspection PyPackageRequirements
 import uuid
 from typing import Any, Iterable, Mapping
 
@@ -56,15 +54,10 @@ MQTT_LOGGER = "mqtt"
 
 class Kraken:
     """
-    Main daemon that runs in the background and monitors all sensors. It will
-    configure them according to options set in the database and then place the
-    returned data in the database as well.
+    The daemon. It configures the sensors according to the configs in the database and publishes their data via MQTT.
     """
 
     def __init__(self):
-        """
-        Creates a sensorDaemon object.
-        """
         self.__logger = logging.getLogger(__name__)
         self.__shutdown_event = asyncio.Event()
 
@@ -77,7 +70,7 @@ class Kraken:
         announce_handlers: Iterable[AnnounceHandler] = (),
     ) -> NodeStatus | None:
         """
-        Loads the details of this node, that are published as its status, from env variables.
+        Create the status of this node from its settings.
 
         Parameters
         ----------
@@ -86,12 +79,11 @@ class Kraken:
         publishers: Iterable of Publisher
             Publishers that run while the node is connected, e.g. to publish the logs of the node
         message_handlers: Iterable of MessageHandler
-            Functions that are called with every message received by the status connection
+            Functions called with every message received by the status connection
         details: Mapping of str and DetailProvider
             Additional details published periodically to ``nodes/<node_id>/<name>``, e.g. the datagram statistics
         announce_handlers: Iterable of AnnounceHandler
-            Functions that are called, when a client asks the node to publish its status again, e.g. to publish the logs
-            of the node again
+            Functions called when a client asks the node to publish its status again
 
         Returns
         -------
@@ -131,7 +123,7 @@ class Kraken:
         self, settings: NodeSettings, statistics: DatagramStatistics
     ) -> tuple[NodeStatus | None, NodeLogHandler | None]:
         """
-        Create the status of this node and the log handler, that publishes its last warnings and errors along with it.
+        Create the status of this node and the log handler that publishes its last warnings and errors along with it.
 
         Parameters
         ----------
@@ -217,8 +209,7 @@ class Kraken:
 
     async def run(self) -> int:  # pylint: disable=too-many-locals
         """
-        Start the daemon and keep it running through the while (True)
-        loop. Execute shutdown() to kill it.
+        Run the daemon until it is asked to shut down or a worker stops.
 
         Returns
         -------
@@ -231,7 +222,6 @@ class Kraken:
         self.__logger.warning("Starting Kraken v%s...", __version__, extra=NOT_PUBLISHED)
         self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
 
-        # Catch signals and shut down
         signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
         for sig in signals:
             asyncio.get_running_loop().add_signal_handler(sig, lambda: asyncio.create_task(self.__shutdown()))
@@ -242,7 +232,7 @@ class Kraken:
                 DatabaseSettings, MqttSettings, NodeSettings, LogSettings
             )
         except SettingsError as exc:
-            # Missing or invalid settings, all of them at once: there is nothing to retry
+            # The error lists all missing and invalid settings. There is nothing to retry.
             self.__logger.critical("Cannot start Kraken. %s", exc, extra=NOT_PUBLISHED)
             return 1
         database_params = database_settings.parameters()
@@ -307,13 +297,6 @@ class Kraken:
 
         return exit_code
 
-        # @component.register("com.kraken.database.tinkerforge.get", options=RegisterOptions(details_arg='details'))
-        # async def get_sensor(uid, *args, **kwargs):
-        #     sensor_config = dict(await TinkerforgeSensor.find_one(TinkerforgeSensor.uid ==   ))
-        #     print(sensor_config)
-        #     sensor_config['id'] = str(sensor_config['id'])
-        #     return sensor_config
-
     def _log_worker_failure(self, task: asyncio.Task) -> None:
         """
         Log why a worker task stopped. Workers must never stop on their own, so this is always an error.
@@ -335,33 +318,27 @@ class Kraken:
 
     async def shutdown(self):
         """
-        Stops the daemon and gracefully disconnects from all clients.
+        Cancel all remaining tasks and wait for them.
         """
         self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
         self.__logger.warning("Stopping Kraken...", extra=NOT_PUBLISHED)
         self.__logger.warning("#################################################", extra=NOT_PUBLISHED)
 
-        # We should never have to do anything here, because if the __shutdown_event is set, the main loop shuts down and
-        # cleans up.
-        # In case the shutdown hangs, we will kill it now.
-        # Get all running tasks
+        # After a shutdown request `run()` has already stopped the workers. If a worker stopped on its own, the
+        # remaining ones are stopped here.
         tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
-        # and stop them
         [task.cancel() for task in tasks]  # pylint: disable=expression-not-assigned
-        # finally, wait for them to terminate
         try:
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
             pass
         except Exception:  # pylint: disable=broad-except
-            # We want to catch all exceptions on shutdown, except the asyncio.CancelledError
-            # The exception will then be printed using the logger
             self.__logger.exception("Error while reaping tasks during shutdown")
 
 
 async def main() -> int:
     """
-    The main (infinite) loop that runs until Kraken has shut down.
+    Run Kraken until it has shut down.
 
     Returns
     -------
@@ -372,7 +349,7 @@ async def main() -> int:
     try:
         return await daemon.run()
     except asyncio.CancelledError:
-        # Silently swallow the error to suppress the noise, then terminate.
+        # Terminate without a traceback
         return 0
 
 
@@ -396,9 +373,6 @@ def configure_logging() -> None:
 
 
 if __name__ == "__main__":
-    # Report all mistakes managing asynchronous resources.
-    # import warnings
-    # warnings.simplefilter('always', ResourceWarning)
     configure_logging()
 
     sys.exit(asyncio.run(main()))
