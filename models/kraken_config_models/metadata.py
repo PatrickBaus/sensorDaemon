@@ -87,8 +87,8 @@ SENSOR_HOST = CollectionMetadata(
 #   a broken sensor, that was replaced by a new one, which publishes on the same topics. The filter on the topics
 #   leaves out the sensors without channels: MongoDB would index an empty array as one (missing) key, so that only one
 #   sensor without channels could exist.
-# * The uid of a Tinkerforge sensor and of a LabNode, and the host of a generic sensor, is unique, enabled or not, as in
-#   the collections before. The daemon looks the configs up by them.
+# * The uid of a Tinkerforge sensor and of a LabNode, and the host of a generic sensor, is unique, enabled or not. The
+#   daemon looks the configs up by them.
 SENSOR = CollectionMetadata(
     name="Sensor",
     model=SENSOR_ADAPTER,

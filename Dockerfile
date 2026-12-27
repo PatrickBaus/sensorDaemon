@@ -43,7 +43,6 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     pip --python $VIRTUAL_ENV/bin/python install --require-hashes -r requirements.txt \
     && pip --python $VIRTUAL_ENV/bin/python check
 
-# Application code
 COPY . ${WORK_DIR}
 
 # The version of Kraken, e.g. 4.7.0 or 4.7.1.dev3. The CI/CD pipeline derives it from the git tags with
@@ -90,16 +89,15 @@ RUN addgroup -g ${APP_USER_ID} ${APP_USER} \
 
 # Only build the production image if the tests passed
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
-# Copy virtual environment from builder
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
-# Copy application code (without tests and repository metadata). The models package is already installed in the venv.
-# The code includes the migrations of the configuration database in migrations/ and migrate.py, that runs them by hand.
+# The application code without the tests and the repository metadata. The models package is already installed in the
+# venv. The code includes the migrations of the configuration database in migrations/ and migrate.py, that runs them by
+# hand.
 COPY --chown=${APP_USER}:${APP_USER} --from=builder \
      --exclude=tests --exclude=.git --exclude=.github --exclude=models \
      ${WORK_DIR} ${WORK_DIR}
 WORKDIR ${WORK_DIR}
 
-# Switch to non-root user
 USER ${APP_USER}
 
 CMD ["python3", "-OO", "kraken_ethernet.py"]
@@ -122,13 +120,10 @@ RUN apk add --no-cache git \
     && addgroup -g ${APP_USER_ID} ${APP_USER} \
     && adduser -D -u ${APP_USER_ID} -G ${APP_USER} ${APP_USER}
 
-# Copy virtual environment from builder
 COPY --from=builder_dev $VIRTUAL_ENV $VIRTUAL_ENV
-# Copy application code
 COPY --chown=${APP_USER}:${APP_USER} --from=builder_dev ${WORK_DIR} ${WORK_DIR}
 WORKDIR ${WORK_DIR}
 
-# Switch to non-root user
 USER ${APP_USER}
 
 CMD ["python3", "kraken_ethernet.py"]

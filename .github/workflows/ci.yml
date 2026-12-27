@@ -155,13 +155,11 @@ jobs:
         pytest --exitfirst --verbose --failed-first
 
     - name: Run isort
-      # --check-only bails out on error but does not fix it
       run: |
         isort --check-only .
 
     - name: Run Pylint
       run: |
-        # stop the build if there are Python syntax errors or undefined names
         git ls-files -z '*.py' | xargs -0 pylint --reports n --generated-members='pipe.*'
 
     - name: Run MyPy
@@ -174,7 +172,7 @@ jobs:
         black --check .
 
     - name: Run blacken-docs (Documentation)
-      # This checks all Markdown and reST files in your repo
+      # Checks the Python code blocks of all Markdown and reST files
       run: |
         git ls-files -z '*.md' '*.rst' | xargs -0 --no-run-if-empty blacken-docs --line-length=120 --check --
 
@@ -262,7 +260,7 @@ jobs:
         python3 -m pip install --group docs
 
     - name: Run blacken-docs (Documentation)
-      # This checks all Markdown and reST files in your repo
+      # Checks the Python code blocks of all Markdown and reST files
       run: |
         git ls-files -z '*.md' '*.rst' | xargs -0 --no-run-if-empty blacken-docs --line-length=120 --check --
 
