@@ -1,5 +1,5 @@
 """
-This is a wrapper for LabNode devices.
+The sensor driver for APQ LabNodes.
 """
 
 from __future__ import annotations
@@ -104,8 +104,8 @@ class LabnodeSensor:
 
     def stream_data(self, presence: DevicePresence | None = None) -> Stream[DataEvent]:
         """
-        Generate the initial configuration of the sensor, configure it, and finally stream the data from the sensor.
-        If there is a configuration update, reconfigure the sensor and start streaming again.
+        Configure the LabNode with its config in the database, if it has one, and stream its data. It is configured
+        again with every new config.
 
         Parameters
         ----------
@@ -118,9 +118,6 @@ class LabnodeSensor:
         Stream of DataEvent
             The data from the device
         """
-        # Generates the first configuration
-        # Query the database and if it does not have a config for the sensor, wait until there is one
-
         data_stream = (
             stream.chain(
                 stream.call(

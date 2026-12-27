@@ -1,6 +1,6 @@
 """
-This is a wrapper for the Prologix Ethernet controller used by other generic devices like the SCPI driver. It wraps
-the Prologix library and adds the stream interface via GenericTransport.
+The transport of a generic device, e.g. a SCPI device, connected via a Prologix GPIB Ethernet controller. It adds the
+stream interface of the GenericTransport to the controller of the Prologix library.
 """
 
 from typing import Any

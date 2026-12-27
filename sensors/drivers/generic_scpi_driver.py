@@ -52,8 +52,7 @@ class GenericScpiMixin:
         self.__device_name = None
 
         self.__logger = logging.getLogger(__name__)
-        # Call the base class constructor, because this is just a mixin that comes before the base class in the MRO,
-        # so there *might* be a base class.
+        # A mixin comes before the base class in the method resolution order, so the base class gets the other arguments
         super().__init__(*args, **kwargs)
 
     def __str__(self) -> str:
@@ -77,8 +76,17 @@ class GenericScpiMixin:
 
     async def get_id(self) -> tuple[str, str, str, str]:
         """
-        Returns a tuple with 4 elements that contain the manufacturer name, model number, serial number and revision
-        :return:
+        Query the identification of the device with *IDN?.
+
+        Returns
+        -------
+        tuple of str
+            The manufacturer, the model, the serial number and the revision
+
+        Raises
+        ------
+        ValueError
+            If the reply does not have these four fields
         """
         idn = await self.query("*IDN?")
         try:
@@ -89,14 +97,13 @@ class GenericScpiMixin:
 
     async def read(self, *args: Any, scpi_terminator: str | None = None, **kwargs: Any) -> Iterable[str]:
         """
-        Read a single value from the device. If `length` is given, read `length` bytes, else
-        read until a line break.
+        Read a reply from the device. The connection decides, how much is read: by default up to a line feed.
 
         Parameters
         ----------
         scpi_terminator: str, optional
-            One or more characters that terminate SCPI replies. If not set, the default terminator '\n' will be used.
-            The terminator will be stripped from the end of the data.
+            The characters, that are stripped from the end of the reply, by default a line feed. It is not passed to
+            the connection.
         *args: Any
             The arguments passed on to the connection object.
         **kwargs: Any
@@ -107,7 +114,6 @@ class GenericScpiMixin:
         iterable of str
             The data from the device. The data is split at commas.
         """
-        # use the default terminator if none is given
         try:
             terminator = self.TERMINATOR.encode() if not scpi_terminator else scpi_terminator.encode()
         except UnicodeEncodeError:
@@ -115,13 +121,11 @@ class GenericScpiMixin:
             terminator = self.TERMINATOR.encode()
 
         data = await self._conn.read(*args, **kwargs)
-        # Strip the terminator if we are using one and the last bytes match the terminator
         if data.endswith(terminator):
             data = data[: -len(terminator)]
         try:
             return data.decode("utf-8").split(",")
         except UnicodeDecodeError:
-            # drop it. It is not SCPI compliant
             self.__logger.error("Invalid data read '%r'. This driver requires ASCII or UTF-8 data", data)
             raise ScpiIoError(f"Received invalid data from device {self}") from None
 
@@ -134,7 +138,7 @@ class GenericScpiMixin:
         cmd: str
             The command to be written.
         scpi_terminator: str, optional
-            The line terminator of the SCPI device. Omit to use the default "\n".
+            The line terminator of the SCPI device. Omit to use the default, a line feed.
         """
         if scpi_terminator is None:
             cmd += self.TERMINATOR
@@ -157,7 +161,7 @@ class GenericScpiMixin:
         cmd: str
             The command to be sent.
         scpi_terminator: str, optional
-            The line terminator used for sending and receiving. Omit to use the default "\n".
+            The line terminator used for sending and receiving. Omit to use the default, a line feed.
         *args: Any
             The arguments passed on to the connection object.
         **kwargs: Any
@@ -179,14 +183,11 @@ class GenericScpiMixin:
             raise ValueError(
                 f"Device returned invalid data: {value!r} is not a number",
             ) from None
-        # Treat special SCPI values
-        # Not A Number
+        # SCPI has no NaN or infinity. It sends 9.91e37 for NaN and +-9.9e37 for +-infinity.
         if result == Decimal("9.91e37"):
             return Decimal("NaN")
-        # Positive infinity
         if result == Decimal("9.9e37"):
             return Decimal("Infinity")
-        # Negative infinity
         if result == Decimal("-9.9e37"):
             return Decimal("-Infinity")
         return result
@@ -198,7 +199,7 @@ class GenericScpiMixin:
         Parameters
         ----------
         scpi_terminator: str, optional
-            The line terminator. Omit to use the default "\n".
+            The line terminator. Omit to use the default, a line feed.
         *args: Any
             The arguments passed on to the connection object.
         **kwargs: Any
@@ -220,7 +221,7 @@ class GenericScpiMixin:
         cmd: str
             The command to be sent
         scpi_terminator: str, optional
-            The line terminator. Omit to use the default "\n".
+            The line terminator. Omit to use the default, a line feed.
 
         Returns
         -------
@@ -267,7 +268,7 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
         return self.__identification
 
     async def enumerate(self) -> None:
-        """Query the device for its ID using the *IDN? command"""
+        """Query the identification of the device with *IDN?. An invalid reply is queried once more."""
         maximum_tries = 2
         manufacturer = None
         while maximum_tries:
@@ -284,13 +285,12 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
                 self.__identification = ",".join(fields) if any(fields) else None
             except ValueError as e:
                 logging.getLogger(__name__).warning("Error while enumerating device %s: '%s'. Retrying.", self, e)
-                continue  # Retry it once more
+                continue
             else:
-                break  # Stop the loop if everything went well
+                break
             finally:
                 maximum_tries -= 1
 
-        # Send a warning, if we did not get a valid id
         if manufacturer is None:
             logging.getLogger(__name__).warning("Could not query '*IDN?' of device: %s", self)
 

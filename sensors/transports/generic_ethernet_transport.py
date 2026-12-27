@@ -39,10 +39,9 @@ class GenericEthernetTransport(
             | pipe.switchmap(self._stream_data)
             | retry.pipe((OSError, asyncio.TimeoutError), self.reconnect_interval)
         )
-        # We need to catch OSError, which is the parent of ConnectionError, because a connection to localhost
-        # might resolve to 2 IPs and then return multiple exceptions at once if all IPs fail, which is an
-        # OSError.
-        # We also need to catch the TimeoutError here, because most protocols like SCPI have no means of synchronizing
-        # messages. This means that we will lose sync after a timeout. We therefore need to reconnect in these cases.
+        # OSError, the parent of ConnectionError, is caught, because a hostname may resolve to several addresses, e.g.
+        # localhost to 127.0.0.1 and ::1. If all of them fail, asyncio raises a plain OSError for all errors at once.
+        # A TimeoutError restarts the transport as well: most protocols, like SCPI, cannot tell, which request a reply
+        # belongs to, so a late reply would be taken for the reply to the next request.
 
         return data_stream

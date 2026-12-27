@@ -12,8 +12,7 @@ from sensors.drivers.hp3478a_driver import Hp3478ADriver
 
 class SensorFactory:
     """
-    A sensor factory to select the correct driver for a given database
-    config.
+    Creates the driver of a generic sensor by the name of the driver in its config.
     """
 
     def __init__(self):
@@ -31,33 +30,41 @@ class SensorFactory:
         self.__available_drivers[cls.driver()] = cls
 
     def has(self, driver: str):
-        """Returns true if the driver has been registered
-
+        """
         Parameters
+        ----------
+        driver: str
+            The name of the driver
+
+        Returns
+        -------
+        bool
+            True if the driver is registered
         """
         return driver in self.__available_drivers
 
     def get(self, driver: str, connection: Any, **kwargs: Any) -> Any:
         """
-        Look up the driver for a given database entry. Raises an `UnknownDriverError` if
-        the driver is not registered.
+        Create the driver of a sensor config.
 
         Parameters
         ----------
         driver: str
-            A string identifying the driver.
+            The name of the driver
         connection: Any
-            The host connection
+            The transport of the host of the sensor
+        **kwargs: Any
+            The other fields of the sensor config. They are passed to the constructor of the driver.
 
         Returns
         -------
         Any
-            A sensor device driver object
+            The driver of the sensor
 
         Raises
         ------
         UnknownDriverError
-            Raised if the device driver is not registered
+            If the driver is not registered
         """
         try:
             device = self.__available_drivers[driver]

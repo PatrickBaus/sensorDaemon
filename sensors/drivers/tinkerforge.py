@@ -1,5 +1,5 @@
 """
-This is a wrapper for Tinkerforge devices.
+The sensor driver for Tinkerforge bricks and bricklets.
 """
 
 from __future__ import annotations
@@ -284,19 +284,21 @@ class TinkerforgeSensor:
 
     async def __get_sensor_status(self) -> DeviceStatus:
         """
-        Gather the device status and return it as a dataclass.
+        Return the status of the device.
+
         Returns
         -------
         DeviceStatus
-            A dataclass containing the device status
+            The status. It has no fields yet.
         """
         return DeviceStatus()
 
     @staticmethod
     def _stream_config_updates(sensor: TinkerforgeSensor) -> Stream[dict[str, Any]]:
         """
-        Tries to fetch a config from the database. It also listens to 'nodes/tinkerforge/$UID/update' for new configs
-        from the database.
+        Get the config of a device from the database, then the new configs published by the database to
+        'nodes/tinkerforge/<uid>/update'.
+
         Parameters
         ----------
         sensor: TinkerforgeSensor
@@ -320,16 +322,14 @@ class TinkerforgeSensor:
 
     def stream_data(self) -> Stream[DataEvent]:
         """
-        Generate the initial configuration of the sensor, configure it, and finally stream the data from the sensor.
-        If there is a configuration update, reconfigure the sensor and start streaming again.
+        Configure the device with its config in the database, if it has one, and stream its data. It is configured
+        again with every new config. The stream ends, when the host reports the device as disconnected.
+
         Returns
         -------
         Stream of DataEvent
             The data from the device
         """
-        # Generates the first configuration
-        # Query the database and if it does not have a config for the sensor, wait until there is one
-
         data_stream = stream.chain(
             stream.just(self),
             # The host reported the device as disconnected. A sensor, that waits for its uid, stops waiting.
@@ -385,19 +385,18 @@ class TinkerforgeSensor:
 
     def _create_config(self, config: dict[str, Any] | None) -> dict[str, tuple[partial, float] | Any] | None:
         """
-        Maps the 'on_connect' key of the config to functions provided by the Tinkerforge device.
+        Replace the function calls of the 'on_connect' key of a config by the functions of the Tinkerforge device.
+
         Parameters
         ----------
         config: dict or None
-            A dict that contains the key 'on_connect' which defines function calls to be made on the self.device object.
-            If None is given, None will be returned.
+            The config of the device
 
         Returns
         -------
         dict or None
-            A dict containing a key called 'on_connect' that holds a tuple[partial, float], with partials that run on
-            the self.device object with a timeout in seconds (float).
-            Returns None if the config input parameter is None as well.
+            The config. Its 'on_connect' holds the function and the timeout in seconds of each call. None, if there is
+            no config or a function call does not fit the device.
         """
         if config is None:
             return None
@@ -481,20 +480,17 @@ class TinkerforgeSensor:
     @staticmethod
     def _parse_callback_configuration(channel: dict[str, Any]) -> tuple[int, str, str, AdvancedCallbackConfiguration]:
         """
+        Create the callback configuration of a channel.
 
         Parameters
         ----------
         channel: dict
-            A channel of the config: a dictionary containing the keys 'sid', 'interval' (in s),
-            'trigger_only_on_change', 'unit', and 'topic'
+            A channel of the config with the keys 'sid', 'interval' (in s), 'trigger_only_on_change', 'unit' and 'topic'
 
         Returns
         -------
-        tuple of int, str, str, AdvancedCallbackConfiguration:
-            The sid is an int specifying the secondary id of the sensor in the tree below the node
-            The unit is a str naming the unit of measurement of this sensor
-            The topic is a str defining where to publish the data
-            The callback_config is an AdvancedCallbackConfiguration that specifies the configuration of this sensor
+        tuple of int, str, str, AdvancedCallbackConfiguration
+            The sid, the unit, the topic and the callback configuration of the channel
         """
         callback_config = AdvancedCallbackConfiguration(
             period=channel["interval"],  # in s, like the database
@@ -558,8 +554,8 @@ class TinkerforgeSensor:
 
         Parameters
         ----------
-        config: dict[str, tuple[partial, float]]
-            A config dict that contains the key 'on_connect', which holds the function and a timeout when calling it.
+        config: dict
+            The config of the device. Its key 'on_connect' holds the function and the timeout of each call.
 
         Returns
         -------
