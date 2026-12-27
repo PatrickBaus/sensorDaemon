@@ -161,6 +161,7 @@ class TinkerforgeTransport(IPConnectionAsync):
     @staticmethod
     def route_enumeration(
         device_queues: dict[int, asyncio.Queue[Device]],
+        disconnected: set[int],
         enumeration: tuple[EnumerationType, Device],
         host: UUID | None = None,
         host_label: str = "",
@@ -169,12 +170,16 @@ class TinkerforgeTransport(IPConnectionAsync):
         Route an enumeration to the sensor of the device. There is only one sensor per uid. The first enumeration of a
         device creates a sensor stream for that uid. Subsequent CONNECTED enumerations, e.g. sent after a bricklet was
         reset or reconnected, replace the sensor of that uid. The old sensor is shut down (and its event bus topics are
-        unregistered) before the new one is started, so that it is configured again.
+        unregistered) before the new one is started, so that it is configured again. The sensor of a device, that was
+        reported as DISCONNECTED, has stopped, so the next enumeration of its uid, even an AVAILABLE one, starts a new
+        sensor: a device, that is plugged in again, does not announce itself reliably, see _enumerate_regularly().
 
         Parameters
         ----------
         device_queues: dict of int and asyncio.Queue
             The queues of the devices already known on this connection, indexed by their uid
+        disconnected: set of int
+            The uids of the known devices, that were reported as disconnected and not enumerated since
         enumeration: tuple of EnumerationType and Device
             The enumeration received from the host
         host: UUID or None
@@ -188,16 +193,19 @@ class TinkerforgeTransport(IPConnectionAsync):
             The data stream of a new device, or None if the device is already known or was disconnected
         """
         enumeration_type, device = enumeration
+        queue = device_queues.get(device.uid)
         if enumeration_type is EnumerationType.DISCONNECTED:
             # The sensor is notified via the event bus by notify_device() and shuts down.
+            if queue is not None:
+                disconnected.add(device.uid)
             return None
         # The queues are unbounded and never shut down, so put_nowait() cannot raise asyncio.QueueFull (or
         # asyncio.QueueShutDown on Python 3.13+). A queue lives as long as the connection, because the dict of queues
         # is created anew for each connection by _stream_transport().
-        queue = device_queues.get(device.uid)
         if queue is not None:
-            if enumeration_type is EnumerationType.CONNECTED:
-                # The device was reset or reconnected, so it needs to be configured again
+            if enumeration_type is EnumerationType.CONNECTED or device.uid in disconnected:
+                # The device was reset, reconnected or plugged in again, so it needs to be configured again
+                disconnected.discard(device.uid)
                 queue.put_nowait(device)
             return None
         queue = asyncio.Queue()
@@ -303,10 +311,13 @@ class TinkerforgeTransport(IPConnectionAsync):
                 TinkerforgeTransport._enumerate_regularly(transport),
             )
             | pipe.action(transport.notify_device)  # Notify the sensors of the devices
-            # partial() binds a new, empty dict of device queues to route_enumeration(). This creates a closure
-            # that keeps the device queues of this connection between the enumerations. They are discarded when
-            # the connection is closed, and a new dict is created when _stream_transport() is called on reconnect.
-            | pipe.map(partial(transport.route_enumeration, {}, host=transport.uuid, host_label=transport.label or ""))
+            # partial() binds a new, empty dict of device queues and a new set of disconnected devices to
+            # route_enumeration(). This creates a closure that keeps them between the enumerations of this connection.
+            # They are discarded when the connection is closed, and new ones are created when _stream_transport() is
+            # called on reconnect.
+            | pipe.map(
+                partial(transport.route_enumeration, {}, set(), host=transport.uuid, host_label=transport.label or "")
+            )
             | pipe.filter(lambda sensor_stream: sensor_stream is not None),
         )
         sensor_stream = (
