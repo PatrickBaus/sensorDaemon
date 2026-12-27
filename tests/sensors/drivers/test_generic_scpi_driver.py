@@ -16,46 +16,44 @@ from sensors.drivers.generic_scpi_driver import GenericScpiDriver, GenericScpiMi
 
 
 class FakeConnection:
-    """Test FakeConnection behavior."""
+    """A connection, that returns `read_data` on every read and records the data written."""
 
     def __init__(self, read_data=b""):
-        """Provide a test helper."""
         self.read_data = read_data
         self.writes = []
 
     async def read(self, *args, **kwargs):
-        """Provide a test helper."""
+        """Return the data of the device."""
         return self.read_data
 
     async def write(self, data):
-        """Provide a test helper."""
+        """Record the data written."""
         self.writes.append(data)
 
     def __str__(self):
-        """Provide a test helper."""
         return "fake-connection"
 
 
 @pytest.fixture
 def connection():
-    """Provide a fixture for the tests."""
+    """A fake connection to a device."""
     return FakeConnection()
 
 
 @pytest.fixture
 def mixin(connection):
-    """Provide a fixture for the tests."""
+    """The SCPI mixin on the fake connection."""
     return GenericScpiMixin(connection)
 
 
 @pytest.fixture
 def driver(connection):
-    """Provide a fixture for the tests."""
+    """The SCPI driver on the fake connection."""
     return GenericScpiDriver("test-uuid", connection)
 
 
 class TestGenericScpiMixin:
-    """Test TestGenericScpiMixin behavior."""
+    """Tests for the SCPI commands of the mixin."""
 
     def test_default_device_name(self, mixin):
         """Test default device name."""
@@ -67,7 +65,7 @@ class TestGenericScpiMixin:
         assert mixin.device_name == "Test Instrument"
 
     def test_str(self, mixin):
-        """Test str."""
+        """The device is named with its connection."""
         mixin.device_name = "Test Instrument"
         assert str(mixin) == "Test Instrument at fake-connection"
 
@@ -91,7 +89,7 @@ class TestGenericScpiMixin:
 
     @pytest.mark.asyncio
     async def test_write_invalid_unicode_raises_scpi_io_error(self, mixin):
-        """Test write invalid unicode raises scpi io error."""
+        """A command, that cannot be encoded, is not written."""
         with pytest.raises(ScpiIoError, match="Cannot write illegal command"):
             await mixin.write("TEST\ud800")
 
@@ -121,14 +119,14 @@ class TestGenericScpiMixin:
 
     @pytest.mark.asyncio
     async def test_read_rejects_invalid_utf8(self, mixin, connection):
-        """Test read rejects invalid utf8."""
+        """A reply, that is not UTF-8, is an error."""
         connection.read_data = b"\xff\xfe\n"
         with pytest.raises(ScpiIoError, match="Received invalid data"):
             await mixin.read()
 
     @pytest.mark.asyncio
     async def test_read_invalid_terminator_falls_back_to_default(self, mixin, connection, caplog):
-        """Test read invalid terminator falls back to default."""
+        """A terminator, that cannot be encoded, is replaced by the default with a warning."""
         connection.read_data = b"123\n"
         with caplog.at_level("WARNING"):
             result = await mixin.read(scpi_terminator="\ud800")
@@ -137,14 +135,14 @@ class TestGenericScpiMixin:
 
     @pytest.mark.asyncio
     async def test_query_writes_then_reads(self, mixin, connection):
-        """Test query writes then reads."""
+        """A query writes the command with the terminator and returns the reply."""
         connection.read_data = b"42\n"
         assert await mixin.query("MEAS?") == ["42"]
         assert connection.writes == [b"MEAS?\n"]
 
     @pytest.mark.asyncio
     async def test_query_passes_custom_terminator_to_read_and_write(self, mixin, connection):
-        """Test query passes custom terminator to read and write."""
+        """The terminator of a query is appended to the command and stripped from the reply."""
         connection.read_data = b"42\r\n"
         assert await mixin.query("MEAS?", scpi_terminator="\r\n") == ["42"]
         assert connection.writes == [b"MEAS?\r\n"]
@@ -162,7 +160,7 @@ class TestGenericScpiMixin:
         ],
     )
     def test_map_scpi_number_to_decimal(self, value, expected):
-        """Test map scpi number to decimal."""
+        """9.91e37 is NaN and +-9.9e37 is +-infinity in SCPI. Other numbers are kept."""
         result = GenericScpiMixin._map_scpi_number_to_decimal(value)
         if expected.is_nan():
             assert result.is_nan()
@@ -170,39 +168,39 @@ class TestGenericScpiMixin:
             assert result == expected
 
     def test_map_scpi_number_to_decimal_invalid(self):
-        """Test map scpi number to decimal invalid."""
+        """A reply, that is not a number, is an error."""
         with pytest.raises(ValueError, match="is not a number"):
             GenericScpiMixin._map_scpi_number_to_decimal("not-a-number")
 
     @pytest.mark.asyncio
     async def test_read_number(self, mixin, connection):
-        """Test read number."""
+        """Each field of the reply is converted to a number."""
         connection.read_data = b"1.5,2.5,-3\n"
         assert list(await mixin.read_number()) == [Decimal("1.5"), Decimal("2.5"), Decimal("-3")]
 
     @pytest.mark.asyncio
     async def test_read_number_passes_custom_terminator(self, mixin, connection):
-        """Test read number passes custom terminator."""
+        """The terminator is stripped before the numbers are converted."""
         connection.read_data = b"1.5,2.5\r\n"
         assert list(await mixin.read_number(scpi_terminator="\r\n")) == [Decimal("1.5"), Decimal("2.5")]
 
     @pytest.mark.asyncio
     async def test_query_number(self, mixin, connection):
-        """Test query number."""
+        """A query for numbers writes the command and converts each field of the reply."""
         connection.read_data = b"1.25,2.5\n"
         assert list(await mixin.query_number("MEAS?")) == [Decimal("1.25"), Decimal("2.5")]
         assert connection.writes == [b"MEAS?\n"]
 
     @pytest.mark.asyncio
     async def test_query_number_passes_custom_terminator(self, mixin, connection):
-        """Test query number passes custom terminator."""
+        """The terminator of a query for numbers is appended to the command and stripped from the reply."""
         connection.read_data = b"1.25,2.5\r\n"
         assert list(await mixin.query_number("MEAS?", "\r\n")) == [Decimal("1.25"), Decimal("2.5")]
         assert connection.writes == [b"MEAS?\r\n"]
 
     @pytest.mark.asyncio
     async def test_get_id(self, mixin):
-        """Test get id."""
+        """The four fields of the *IDN? reply are returned."""
         mixin.query = AsyncMock(return_value=["Manufacturer", "Model", "12345", "1.2.3"])
         assert await mixin.get_id() == ("Manufacturer", "Model", "12345", "1.2.3")
         mixin.query.assert_awaited_once_with("*IDN?")
@@ -219,14 +217,14 @@ class TestGenericScpiMixin:
         ],
     )
     async def test_get_id_rejects_invalid_id(self, mixin, response):
-        """Test get id rejects invalid id."""
+        """An *IDN? reply without exactly four fields is an error."""
         mixin.query = AsyncMock(return_value=response)
         with pytest.raises(ValueError, match=r"is not a valid SCPI \*IDN reply"):
             await mixin.get_id()
 
     @pytest.mark.asyncio
     async def test_wait_for_opc_returns_when_ready(self, mixin):
-        """Test wait for opc returns when ready."""
+        """*OPC? is sent and the reply 1 ends the wait."""
         mixin.write = AsyncMock()
         mixin.read = AsyncMock(return_value=["1"])
         await mixin.wait_for_opc()
@@ -235,7 +233,7 @@ class TestGenericScpiMixin:
 
     @pytest.mark.asyncio
     async def test_wait_for_opc_polls_until_ready(self, mixin, monkeypatch):
-        """Test wait for opc polls until ready."""
+        """The reply is read again every 0.1 s, until it is 1."""
         mixin.write = AsyncMock()
         mixin.read = AsyncMock(side_effect=[["0"], ["0"], ["1"]])
         sleep = AsyncMock()
@@ -247,11 +245,10 @@ class TestGenericScpiMixin:
 
     @pytest.mark.asyncio
     async def test_wait_for_opc_honors_timeout(self, mixin):
-        """Test wait for opc honors timeout."""
+        """A read, that takes longer than the timeout, raises a TimeoutError."""
         mixin.write = AsyncMock()
 
         async def never_finishes():
-            """Provide a test helper."""
             await asyncio.sleep(10)
 
         mixin.read = never_finishes
@@ -272,7 +269,7 @@ class TestGenericScpiDriver:
 
     @pytest.mark.asyncio
     async def test_enumerate_sets_device_name(self, driver):
-        """Test enumerate sets device name."""
+        """The device is named after the manufacturer, the model and the serial number of its *IDN? reply."""
         driver.get_id = AsyncMock(return_value=("Acme", "SCPI-123", "SN42", "1.0"))
         await driver.enumerate()
         assert driver.device_name == "Acme SCPI-123 (SN42)"
@@ -312,7 +309,7 @@ class TestGenericScpiDriver:
 
     @pytest.mark.asyncio
     async def test_enumerate_retries_after_invalid_id(self, driver):
-        """Test enumerate retries after invalid id."""
+        """An invalid *IDN? reply is queried once more."""
         driver.get_id = AsyncMock(side_effect=[ValueError("invalid ID"), ("Acme", "SCPI-123", "SN42", "1.0")])
         await driver.enumerate()
         assert driver.get_id.await_count == 2
@@ -320,7 +317,7 @@ class TestGenericScpiDriver:
 
     @pytest.mark.asyncio
     async def test_enumerate_stops_after_two_failures(self, driver, caplog):
-        """Test enumerate stops after two failures."""
+        """After two invalid *IDN? replies the device keeps its default name."""
         driver.get_id = AsyncMock(side_effect=ValueError("invalid ID"))
         with caplog.at_level("WARNING"):
             await driver.enumerate()
@@ -331,7 +328,7 @@ class TestGenericScpiDriver:
 
     @pytest.mark.asyncio
     async def test_enumerate_does_not_retry_non_value_error(self, driver):
-        """Test enumerate does not retry non value error."""
+        """Other errors of the query are passed on at once."""
         driver.get_id = AsyncMock(side_effect=RuntimeError("connection failed"))
         with pytest.raises(RuntimeError, match="connection failed"):
             await driver.enumerate()

@@ -99,7 +99,7 @@ def test_a_topic_can_only_be_registered_once():
     event_bus = AsyncEventBus()
 
     async def function():
-        """Provide a test helper."""
+        """Does nothing."""
 
     event_bus.register("test/function", function)
     with pytest.raises(EventRegisteredError):
