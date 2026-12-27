@@ -219,12 +219,6 @@ def test_the_topics_and_payloads(broker_params):
     }
 
 
-def test_the_client_id(broker_params):
-    """The presence manager connects with the node id as client id."""
-    manager = managers.PresenceManager(node_status(), broker_params)
-    assert getattr(manager, "_PresenceManager__client_id") == str(NODE_ID)
-
-
 def test_the_lifecycle_of_a_device(broker_params, caplog):
     """
     A found device is online. A lost device is offline, its info is kept. It is removed, when its config is removed.

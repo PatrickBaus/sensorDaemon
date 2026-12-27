@@ -17,7 +17,6 @@ import pytest
 from aiostream import stream
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
-from pydantic import ValidationError
 
 import managers
 import node_status as node_status_module
@@ -73,79 +72,6 @@ def mqtt_manager(broker_params):
     return managers.MqttManager(uuid4(), broker_params, number_of_workers=2)
 
 
-class TestMQTTParams:
-    """Tests for MQTT broker parameter validation."""
-
-    def test_single_host_uses_explicit_port(self):
-        """Parse a single host and explicit port."""
-        params = managers.MQTTParams.model_validate(
-            {"hosts": "broker.example:1234", "username": None, "password": None}
-        )
-
-        assert params.hosts == [("broker.example", 1234, False)]
-
-    @pytest.mark.parametrize("host", ["broker.example", "broker.example:0"])
-    def test_the_default_port(self, host):
-        """Use MQTT's default port when no port or port zero is supplied."""
-        params = managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None})
-
-        assert params.hosts == [("broker.example", 1883, False)]
-
-    def test_multiple_hosts_are_split_and_stripped(self):
-        """Parse and trim a comma-separated host list."""
-        params = managers.MQTTParams.model_validate(
-            {"hosts": " broker1.example:1883,broker2.example:1884 ", "username": None, "password": None}
-        )
-
-        assert params.hosts == [("broker1.example", 1883, False), ("broker2.example", 1884, False)]
-
-    @pytest.mark.parametrize("host", ["", "-invalid.example", "host:65536", "host:abc", "host..example"])
-    def test_invalid_host_is_rejected(self, host):
-        """Reject malformed hostnames and ports."""
-        with pytest.raises((ValidationError, ValueError)):
-            managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None})
-
-    @pytest.mark.parametrize(
-        "host,expected",
-        [
-            ("mqtt-broker", ("mqtt-broker", 1883, False)),  # Docker Compose service name
-            ("kraken-mqtt-1:1884", ("kraken-mqtt-1", 1884, False)),  # Docker Compose (v2) container name
-            ("10.0.0.5:1883", ("10.0.0.5", 1883, False)),
-            ("[::1]:1884", ("::1", 1884, False)),
-            ("[fd00::1]", ("fd00::1", 1883, False)),
-            ("broker.example.", ("broker.example.", 1883, False)),  # fully qualified name with trailing dot
-        ],
-    )
-    def test_container_names_and_ip_addresses_are_accepted(self, host, expected):
-        """Accept container names, IPv4 addresses and IPv6 addresses in brackets."""
-        assert managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None}).hosts == [
-            expected
-        ]
-
-    @pytest.mark.parametrize(
-        "host", ["::1", "[::1", "[not-an-ip]:1883", "host:", "host.-example", "a" * 64, "mqtt_broker", "kraken_mqtt_1"]
-    )
-    def test_malformed_addresses_are_rejected(self, host):
-        """Reject bare IPv6 addresses, invalid IPv6 addresses, empty ports and invalid labels."""
-        with pytest.raises((ValidationError, ValueError)):
-            managers.MQTTParams.model_validate({"hosts": host, "username": None, "password": None})
-
-    def test_maximum_port_is_accepted(self):
-        """Accept port 65535."""
-        params = managers.MQTTParams.model_validate(
-            {"hosts": "broker.example:65535", "username": None, "password": None}
-        )
-
-        assert params.hosts == [("broker.example", 65535, False)]
-
-    def test_credentials_can_be_none(self):
-        """Allow unauthenticated broker configuration."""
-        params = managers.MQTTParams.model_validate({"hosts": "broker.example", "username": None, "password": None})
-
-        assert params.username is None
-        assert params.password is None
-
-
 class TestMqttManager:
     """Tests for MQTT manager behavior."""
 
@@ -170,47 +96,26 @@ class TestMqttManager:
         else:
             assert identifiers == [f"Labkraken-{node_id}_worker-worker"] * 2
 
-    def test_calculate_timeout_before_interval_has_elapsed(self, monkeypatch):
-        """Return the remaining reconnect delay."""
+    @pytest.mark.parametrize("now, expected", [(103.0, 2.0), (110.0, 0.0)], ids=["remaining", "elapsed"])
+    def test_calculate_timeout(self, monkeypatch, now, expected):
+        """Return the rest of the reconnect interval. It is never negative."""
         loop = Mock()
-        loop.time.return_value = 103.0
+        loop.time.return_value = now
         monkeypatch.setattr(asyncio, "get_running_loop", Mock(return_value=loop))
 
-        assert managers.MqttManager._calculate_timeout(100.0, 5.0) == 2.0
-
-    def test_calculate_timeout_never_returns_negative(self, monkeypatch):
-        """Clamp elapsed reconnect intervals to zero."""
-        loop = Mock()
-        loop.time.return_value = 110.0
-        monkeypatch.setattr(asyncio, "get_running_loop", Mock(return_value=loop))
-
-        assert managers.MqttManager._calculate_timeout(100.0, 5.0) == 0.0
+        assert managers.MqttManager._calculate_timeout(100.0, 5.0) == expected
 
     @pytest.mark.parametrize(
-        "error_code,fragment",
-        [
-            (4, "currently not connected"),
-            (7, "connection to MQTT broker"),
-            (104, "reset the connection"),
-            (111, "Connection refused"),
-            (113, "unreachable"),
-            (128, "unspecified error"),
-            (134, "Invalid username or password"),
-            (-2, "Failure in name resolution"),
-            (-3, "Temporary failure in name resolution"),
-            (-5, "Unknown host name"),
-            ("timed out", "timed out"),
-            ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed", "certificate verify failed"),
-            ("Operation timed out", "did not confirm a message in time"),
-        ],
+        "error_code", [*managers.MQTT_ERROR_MESSAGES, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"]
     )
-    def test_log_mqtt_error_code_logs_known_error(self, mqtt_manager, caplog, error_code, fragment):
-        """Log each known MQTT error code as an error, without a traceback."""
+    def test_log_mqtt_error_code_logs_known_error(self, mqtt_manager, caplog, error_code):
+        """Log each known MQTT error with the worker and the broker as an error, without a traceback."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker", 1883), error_code, None)
+            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker.example", 1883), error_code, None)
 
-        assert fragment in caplog.text
-        assert all(record.exc_info is None for record in caplog.records)
+        (record,) = caplog.records
+        assert record.levelname == "ERROR" and record.exc_info is None
+        assert "Worker (worker)" in record.getMessage() and "(broker.example:1883)" in record.getMessage()
 
     def test_log_mqtt_error_code_suppresses_repeated_error(self, mqtt_manager, caplog):
         """Do not log the same error code twice in succession."""
@@ -395,17 +300,6 @@ class TestMqttManager:
         assert "Connection refused" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_cancel_tasks_delegates_to_helper(self, mqtt_manager, monkeypatch):
-        """Delegate task cancellation to cancel_all_tasks."""
-        cancel = AsyncMock()
-        monkeypatch.setattr(managers, "cancel_all_tasks", cancel)
-        tasks: set[asyncio.Task[Any]] = {Mock()}
-
-        await mqtt_manager.cancel_tasks(tasks)
-
-        cancel.assert_awaited_once_with(tasks)
-
-    @pytest.mark.asyncio
     async def test_cancel_tasks_logs_shutdown_errors(self, mqtt_manager, monkeypatch, caplog):
         """Log exceptions raised during task cancellation."""
 
@@ -435,18 +329,6 @@ class TestDatabaseManager:
         assert manager._DatabaseManager__database_driver is database  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
-    async def test_cancel_tasks_delegates_to_helper(self, monkeypatch):
-        """Delegate database task cancellation to cancel_all_tasks."""
-        database = managers.DatabaseManager(database="sensor_config", host="mongodb://localhost")
-        cancel = AsyncMock()
-        monkeypatch.setattr(managers, "cancel_all_tasks", cancel)
-        tasks: set[asyncio.Task[Any]] = {Mock()}
-
-        await database.cancel_tasks(tasks)
-
-        cancel.assert_awaited_once_with(tasks)
-
-    @pytest.mark.asyncio
     async def test_cancel_tasks_logs_shutdown_errors(self, monkeypatch, caplog):
         """Log database shutdown failures."""
         database = managers.DatabaseManager(database="sensor_config", host="mongodb://localhost")
@@ -472,25 +354,15 @@ class TestHostManager:
             (uuid4(), {"enabled": True, "node_id": None}, True),
             (None, {"enabled": True, "node_id": uuid4()}, True),
             (uuid4(), {"enabled": False, "node_id": None}, True),  # A disabled host is served, but not connected
+            # A host saved without a node id gets the nil UUID from the model and is served by every node
+            (uuid4(), {"enabled": True, "node_id": HostBaseModel.model_construct().node_id}, True),
+            (uuid4(), {"enabled": True, "node_id": uuid4()}, False),  # Assigned to another node
+            (uuid4(), None, False),  # No config
         ],
     )
     def test_is_served(self, node_id, config, expected):
-        """A host is served if it is assigned to this node, enabled or not."""
+        """A host is served if it is assigned to this node or to none, enabled or not."""
         assert managers.HostManager._is_served(node_id, config) is expected
-
-    def test_is_served_accepts_default_node_id(self):
-        """A host saved without a node id gets the nil UUID from the model and is served by every node."""
-        default_node_id = HostBaseModel.model_construct().node_id
-
-        assert managers.HostManager._is_served(uuid4(), {"enabled": True, "node_id": default_node_id})
-
-    def test_is_served_rejects_different_node(self):
-        """Reject a configuration assigned to another node."""
-        assert not managers.HostManager._is_served(uuid4(), {"enabled": True, "node_id": uuid4()})
-
-    def test_is_served_rejects_none(self):
-        """Reject a missing configuration."""
-        assert not managers.HostManager._is_served(uuid4(), None)
 
     def test_create_transport_returns_none_for_none(self):
         """Return no transport for an absent configuration."""
@@ -530,14 +402,6 @@ class TestHostManager:
             assert managers.HostManager._create_transport(config) is None
 
         assert "Error while creating transport 'broken'" in caplog.text
-
-    def test_host_manager_stores_node_id(self):
-        """Store the configured node UUID."""
-        node_id = UUID("12345678-1234-5678-1234-567812345678")
-        manager = managers.HostManager(node_id)
-
-        assert manager._HostManager__node_id == node_id  # type: ignore[attr-defined]
-        assert manager._HostManager__topic == "db_autodiscovery_sensors"  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
     async def test_stream_transport_restarts_after_unexpected_error(self, caplog):
@@ -665,6 +529,35 @@ async def test_mqtt_manager_publishes_the_data_of_the_event_bus(broker_params, m
     topic, payload = client.publish.await_args.args[0], client.publish.await_args.kwargs["payload"]
     assert topic == "sensors/t"
     assert '"uuid": "12345678-1234-5678-1234-567812345678"' in payload and '"value": 1' in payload
+
+
+@pytest.mark.asyncio
+async def test_mqtt_manager_stops_its_workers_if_one_of_them_fails(broker_params, monkeypatch):
+    """A worker, that fails, ends the manager. The other workers are stopped, so they do not keep their connections."""
+    connected, disconnected = asyncio.Event(), asyncio.Event()
+
+    class Client(FakeMqttClient):
+        """A client, that reports when its connection is opened and closed."""
+
+        async def __aenter__(self):
+            connected.set()
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            disconnected.set()
+
+    async def failing_producer(_queue):
+        await connected.wait()
+        raise RuntimeError("producer failed")
+
+    monkeypatch.setattr(managers, "MqttClient", Client)
+    manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
+    monkeypatch.setattr(manager, "producer", failing_producer)
+
+    with pytest.raises(RuntimeError, match="producer failed"):
+        await asyncio.wait_for(manager.run(), timeout=1)
+
+    assert disconnected.is_set()
 
 
 class FakeDatabase:

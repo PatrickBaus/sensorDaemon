@@ -17,6 +17,7 @@ from managers import Broker, MQTTParams, parse_host
         ["example1.com, example2.com", [("example1.com", 1883, False), ("example2.com", 1883, False)]],
         ["example1.com:1234,example2.com", [("example1.com", 1234, False), ("example2.com", 1883, False)]],
         ["example1.com:1234,example2.com:0", [("example1.com", 1234, False), ("example2.com", 1883, False)]],
+        [" example1.com:1883,example2.com:1884 ", [("example1.com", 1883, False), ("example2.com", 1884, False)]],
     ],
 )
 def test_mqtt_hostnames_pass(hosts, result):
@@ -54,6 +55,8 @@ def test_mqtt_hostnames_fail(hosts, expectation):
         ["api.example.org.", ("api.example.org.", 1883, False)],
         ["xn--caf-dma.com", ("xn--caf-dma.com", 1883, False)],
         ["localhost", ("localhost", 1883, False)],
+        ["mqtt-broker", ("mqtt-broker", 1883, False)],  # The name of a Docker Compose service
+        ["kraken-mqtt-1:65535", ("kraken-mqtt-1", 65535, False)],  # The name of a container and the highest port
         ["a" * 63 + ".com", ("a" * 63 + ".com", 1883, False)],
         ["192.168.1.2:1884", ("192.168.1.2", 1884, False)],
         ["[2001:0db8:85a3:0000:0000:8a2e:0370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883, False)],
@@ -61,6 +64,7 @@ def test_mqtt_hostnames_fail(hosts, expectation):
         ["[2001:db8:85a3::8a2e:370:7334]", ("2001:db8:85a3::8a2e:370:7334", 1883, False)],
         ["[da7a:ba5e:da7a:ba5e:da7a:ba5e:da7a:ba5e]:3306", ("da7a:ba5e:da7a:ba5e:da7a:ba5e:da7a:ba5e", 3306, False)],
         ["[::1]", ("::1", 1883, False)],
+        ["[fd00::1]:1884", ("fd00::1", 1884, False)],
         ["mqtt://example.com", ("example.com", 1883, False)],
         ["mqtts://example.com", ("example.com", 8883, True)],
         ["mqtts://example.com:0", ("example.com", 8883, True)],
@@ -76,7 +80,15 @@ def test_valid_hosts(host, result):
 @pytest.mark.parametrize(
     "host",
     [
+        "",
         "bad_domain",
+        "host.-example",
+        "a" * 64,
+        "host:",
+        "host:abc",
+        "host:65536",
+        "::1",  # An IPv6 address without brackets
+        "[::1",
         "-bad.com",
         "bad-.com",
         "a" * 64 + ".com",  # A label of more than 63 characters
