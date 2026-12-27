@@ -65,17 +65,36 @@ class TestCancelAllTasks:
         assert task.cancelled()
 
     @pytest.mark.asyncio
-    async def test_cancel_all_tasks_raises_task_exception(self):
-        """Propagate exceptions returned by completed tasks."""
+    async def test_cancel_all_tasks_raises_the_error_of_a_cancelled_task(self):
+        """An error, that a task raises while it is cancelled, is raised."""
+
+        async def fail_when_cancelled():
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise RuntimeError("clean-up failed") from None
+
+        task = asyncio.create_task(fail_when_cancelled())
+        await asyncio.sleep(0)
+
+        with pytest.raises(RuntimeError, match="clean-up failed"):
+            await helper_functions.cancel_all_tasks({task})
+
+    @pytest.mark.asyncio
+    async def test_cancel_all_tasks_does_not_raise_the_error_of_a_finished_task_again(self):
+        """The error of a task, that failed before, was raised where the task was awaited. It is not raised again."""
 
         async def fail():
             raise RuntimeError("worker failed")
 
-        task = asyncio.create_task(fail())
-        await asyncio.sleep(0)
-
+        failed = asyncio.create_task(fail())
+        running = asyncio.create_task(asyncio.Event().wait())
         with pytest.raises(RuntimeError, match="worker failed"):
-            await helper_functions.cancel_all_tasks({task})
+            await asyncio.gather(failed, running)
+
+        await helper_functions.cancel_all_tasks({failed, running})
+
+        assert running.cancelled()
 
     @pytest.mark.asyncio
     async def test_cancel_all_tasks_ignores_cancelled_tasks(self):

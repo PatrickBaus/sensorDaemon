@@ -13,7 +13,9 @@ from uuid import UUID
 import pytest
 
 import kraken_ethernet
+import managers
 from datagram_statistics import DatagramStatistics
+from errors import SchemaChangedError
 from kraken_ethernet import Kraken
 from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings, parse_log_level
 from node_logs import NodeLogHandler, not_published_below_info
@@ -313,6 +315,41 @@ async def test_kraken_exits_with_an_error_if_a_worker_stops(environment, caplog,
 
     assert message in caplog.text
     assert f"This is the node with id: {UUID('12345678-1234-5678-1234-567812345678')}" in caplog.text
+
+
+class MigratedDatabase:
+    """Replaces the connection to a config database, that is migrated to another schema right away."""
+
+    database = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc_info):
+        return None
+
+    async def watch_schema(self, timeout):
+        """The schema changes."""
+        raise SchemaChangedError("The config database was migrated.")
+
+
+@pytest.mark.asyncio
+async def test_kraken_exits_without_a_traceback_if_the_schema_changed(environment, caplog):
+    """
+    A database, that was migrated to another schema, stops the database manager and Kraken exits with 1. This is
+    expected, so it is logged once and without a traceback.
+    """
+    fake_managers(environment, None)
+    environment.setattr(kraken_ethernet, "DatabaseManager", managers.DatabaseManager)
+    environment.setattr(managers, "MongoDb", lambda **kwargs: MigratedDatabase())
+    environment.setattr(managers, "DATABASE_CONTEXTS", set())
+
+    with caplog.at_level("ERROR"):
+        assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
+
+    assert [(record.getMessage(), record.exc_info) for record in caplog.records] == [
+        ("The config database was migrated.", None)
+    ]
 
 
 @pytest.mark.asyncio
