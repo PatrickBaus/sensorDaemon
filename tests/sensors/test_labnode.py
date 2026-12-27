@@ -230,3 +230,28 @@ async def test_a_sensor_must_be_enumerated_before_reading():
         _ = sensor.serial
     assert await (sensor._configure_and_stream(None) | pipe.list()) == []
     assert LabnodeSensor.driver() == "labnode"
+
+
+@pytest.mark.asyncio
+async def test_the_timeout_of_a_channel_is_the_time_to_answer_a_read():
+    """
+    The timeout limits the time the LabNode takes to answer, not the time between two readings. A channel, that is read
+    less often than its timeout, is not stopped, but a LabNode, that does not answer in time, is.
+    """
+    device = FakeLabnode()
+    sensor = LabnodeSensor(cast(Labnode, device))
+    await sensor.enumerate()
+
+    events = await asyncio.wait_for(
+        sensor._read_sensor(0, interval=0.2, unit="K", topic="t", timeout=0.05)[:2] | pipe.list(), timeout=3
+    )
+    assert [event.value for event in events] == [Decimal(1), Decimal(2)]
+
+    async def no_answer(function_id):  # pylint: disable=unused-argument
+        await asyncio.Event().wait()
+
+    device.get_by_function_id = no_answer  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            sensor._read_sensor(0, interval=0.2, unit="K", topic="t", timeout=0.05) | pipe.list(), timeout=3
+        )
