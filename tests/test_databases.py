@@ -292,11 +292,18 @@ CONTEXTS = [
     [
         ("mongodb://user:secret@db.example:27017/?replicaSet=rs0", "db.example:27017"),
         ("mongodb://user:secret@db.example:27017", "db.example:27017"),
-        ("mongodb://db.example:27017", "mongodb://db.example:27017"),
+        ("mongodb://db.example:27017", "db.example:27017"),
+        ("mongodb://user:secret@db1.example,db2.example:27018/admin?replicaSet=rs0", "db1.example,db2.example:27018"),
+        ("mongodb://user:secret@db.example/admin?tls=true&tlsCertificateKeyFilePassword=hidden", "db.example"),
+        ("mongodb://db.example?authMechanismProperties=AWS_SESSION_TOKEN:hidden", "db.example"),
+        ("mongodb+srv://user:secret@cluster.example/?appName=me@lab", "cluster.example"),
     ],
 )
 def test_the_hostname_does_not_contain_the_credentials(host, expected):
-    """The hostname is used in log messages, so the username, password and options are removed."""
+    """
+    The hostname is used in log messages, which are published to the MQTT broker, so the username, the password, the
+    database and the options are removed. The options may contain secrets as well.
+    """
     assert databases.MongoDb(database="sensor_config", host=host).hostname == expected
 
 
@@ -498,7 +505,7 @@ async def test_connecting_retries_while_the_login_is_refused(monkeypatch, caplog
     assert database.create_indexes.await_count == 3
     errors = [record for record in caplog.records if record.levelname == "ERROR"]
     assert [record.getMessage() for record in errors] == [
-        "Worker (MongoDB): Cannot use the config database at mongodb://db.example:27017: The config database refused"
+        "Worker (MongoDB): Cannot use the config database at db.example:27017: The config database refused"
         " the operation (error code 13). Check the login (CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD) and the"
         " roles of the user. Retrying every 5 s. (Command find requires authentication)"
     ]
