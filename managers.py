@@ -42,10 +42,8 @@ from node_status import ANNOUNCE_INTERVAL, ANNOUNCE_TOPIC, NodeStatus, RequestTh
 from sensor_registry import HostEntry, tracked_host
 from sensors.transports.transport_factory import transport_factory
 
-EVENT_BUS_DATA = "sensor_data/all"
 # A host config without a node id is served by all nodes. The database model uses the nil UUID as the default node id.
 UNASSIGNED_NODE_IDS = (None, UUID(int=0))
-MQTT_DATA_TOPIC = "sensors/{driver}/{uid}/{sid}"
 # The info and the online state ("kind") of the hosts and of the devices they found
 MQTT_HOST_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/{kind}"
 MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}/{kind}"
