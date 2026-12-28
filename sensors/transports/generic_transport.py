@@ -85,23 +85,22 @@ class GenericTransport(ABC):
         **kwargs: Any,
     ) -> None:
         """
-
         Parameters
         ----------
         uuid: UUID
-            The globally unique id of the transport as used by the database
+            The id of the host config of the transport
         database_topic: str
-            The database topic as used by the database driver to serve database queries
+            The event bus topic, that serves the sensor configs of the transport, e.g. "db_generic_sensors"
         transport_name: str
-            The name or type of transport
+            The name or type of the transport for the log
         reconnect_interval: float or None
-            The time in seconds between reconnection attempts. Use None if you want to use the default of 1 second.
+            The time in seconds between two attempts to connect. None is 1 second.
         label: str
-            A user defined label to distinguish the transport
+            The label of the host config
         *args: Any
-            Will be ignored
+            Passed to the next class in the method resolution order, i.e. the connection
         **kwargs: Any
-            Will be ignored
+            Passed to the next class in the method resolution order, i.e. the connection
         """
         super().__init__(*args, **kwargs)
         self.__uuid = uuid
@@ -122,9 +121,7 @@ class GenericTransport(ABC):
         except UnknownDriverError:
             logging.getLogger(__name__).warning("No driver available for device '%s'", config["driver"])
         except Exception:  # pylint: disable=broad-except
-            # This is the catch-all in case there is a problem with the driver. We catch it here, because we do not want
-            # the whole driver instance to blow up, because it may just be a wrong setting, so we keep listening to
-            # database updates.
+            # A faulty driver or a wrong setting must not stop the transport. It keeps listening for new configs.
             logging.getLogger(__name__).exception("Error while creating device '%s'", config["driver"])
         return None, None
 
@@ -159,8 +156,9 @@ class GenericTransport(ABC):
             The sensor config of the device
         device: Any
             The sensor driver of the device. A generic device is announced with the name of its sensor driver, e.g.
-            "generic_scpi2" or "hp3478a2", until a generic SCPI device has read its model, e.g. "34401A". The model
-            read last is kept, so a device, that reconnects, is announced with its model right away.
+            "generic_scpi2" or "hp3478a2", until a generic SCPI device has read its *IDN? reply, e.g.
+            "HEWLETT-PACKARD,34401A,0,11-5-2". The reply read last is kept, so a device, that reconnects, is announced
+            with it right away.
 
         Returns
         -------

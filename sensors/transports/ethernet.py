@@ -1,6 +1,6 @@
 """
-This is a wrapper for a generic Ethernet transport used by other generic devices like the SCPI driver. It wraps
-the IP connection and adds the stream interface via GenericTransport.
+The transport of a generic device, e.g. a SCPI device, connected via Ethernet. It adds the stream interface of the
+GenericTransport to the IP connection.
 """
 
 from typing import Any

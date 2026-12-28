@@ -141,16 +141,18 @@ class TinkerforgeTransport(IPConnectionAsync):
         """
         Tell the sensor of a device on this host about its enumeration via the event bus. The event is the uuid of this
         host, so another host of this node with a device of the same uid is not affected, see `enumeration_topic()`.
-        The topic "nodes/tinkerforge/{device.uid}/remove" is published if the enumeration type is DISCONNECTED, the
-        sensor shuts down and the device is removed, because it was disconnected gracefully. The topic
-        "nodes/tinkerforge/{device.uid}/available" is published if the enumeration type is AVAILABLE: The device
-        answered an enumeration, so a sensor, that was stopped because the device rejected a function, tries again.
-        The devices are enumerated regularly, see _enumerate_regularly(). A CONNECTED enumeration replaces the sensor,
-        see route_enumeration().
+
+        - DISCONNECTED is published to "nodes/tinkerforge/<uid>/remove": the sensor shuts down and the device is
+          removed, because it was disconnected gracefully.
+        - AVAILABLE is published to "nodes/tinkerforge/<uid>/available": the device answered an enumeration, so a
+          sensor, that was stopped because the device rejected a function, tries again. The devices are enumerated
+          regularly, see _enumerate_regularly().
+        - CONNECTED is not published. It replaces the sensor, see route_enumeration().
 
         Parameters
         ----------
-        enumeration tuple of EnumerationType and Device
+        enumeration: tuple of EnumerationType and Device
+            The enumeration received from the host
         """
         enumeration_type, device = enumeration
         if enumeration_type is EnumerationType.DISCONNECTED:
@@ -226,8 +228,8 @@ class TinkerforgeTransport(IPConnectionAsync):
         announces itself later. Either way its enumeration arrives after the reader started to listen. This is done for
         each connection, because the enumerations received with the previous connection are gone with its sensors.
 
-        The reader fails with a ConnectionError, when the transport loses the connection (tinkerforge_async > 3.1.0).
-        This restarts the transport, even if no sensor is sending requests, that would fail as well. The devices are
+        The reader fails with a ConnectionError, when the transport loses the connection. This restarts the transport,
+        even if no sensor is sending requests, that would fail as well. The devices are
         then enumerated again.
 
         Parameters
@@ -242,10 +244,7 @@ class TinkerforgeTransport(IPConnectionAsync):
         tuple of EnumerationType and Device
             The enumerations of the devices
         """
-        # The reader listens since it was created, before the connection was established (tinkerforge_async > 3.1.0).
-        # Up to tinkerforge_async 3.1.0, it only starts to listen when it is iterated for the first time below. This is
-        # still before the answers are processed, because there is no await between sending the request and the first
-        # iteration, so the event loop does not run in between. There must not be anything else between these two steps.
+        # The reader listens since it was created by _stream_transport(), before the connection was established
         async with aclosing(enumerations):
             await transport.enumerate()
             async for enumeration in enumerations:

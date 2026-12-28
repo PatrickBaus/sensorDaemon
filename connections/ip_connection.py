@@ -1,5 +1,5 @@
 """
-This file contains an IP connection class that simplifies the asyncio streamreader and streamwriter
+A TCP connection, that wraps the stream reader and the stream writer of asyncio.
 """
 
 import asyncio
@@ -109,8 +109,8 @@ def enable_tcp_keepalive(sock: Any, idle: float, interval: float, count: int) ->
 
 class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
     """
-    A generic IP connection that wraps the asyncio stream reader/writer and creates a context manager for connecting
-    and disconnecting the ip connection.
+    A TCP connection, that wraps the stream reader and the stream writer of asyncio. As a context manager, it connects
+    and disconnects.
     """
 
     @property
@@ -148,8 +148,8 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         """
         Returns
         -------
-        float
-            The timeout in seconds
+        float or None
+            The timeout of `connect()` in seconds. None, if it waits indefinitely.
         """
         return self.__timeout
 
@@ -159,8 +159,8 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
 
         Returns
         -------
-        float
-            The timeout in seconds
+        float or None
+            The timeout of `connect()` in seconds
         """
         return self.timeout
 
@@ -185,17 +185,14 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         keepalive_count: int = DEFAULT_KEEPALIVE_COUNT,
     ) -> None:
         """
-        Create a new IpConnection. `hostname` and `port` parameters can be None if they are provided when calling
-        `connect()`
-
         Parameters
         ----------
         hostname: str
-            IP or hostname of the machine hosting the sensor daemon
+            The hostname or the IP address of the host
         port: int
-            port on the host
-        timeout: int or None
-            The timeout used during initial connection. The read timeout can be given separately to the `read()` call.
+            The port of the host
+        timeout: float or None
+            The timeout of `connect()` in seconds. The timeout of a read is given to `read()`.
         keepalive_idle: float
             The time in seconds without data, before the operating system probes the host with TCP keepalive. A host
             that vanished without closing the connection, e.g. after a power loss, is detected after `keepalive_idle`
@@ -236,12 +233,12 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
 
         Parameters
         ----------
-        hostname: str
-            The hostname of the remote host
-        port: int
-            The port of the remote host
+        hostname: str, optional
+            The hostname of the host. If not passed, the one given to the constructor is used.
+        port: int, optional
+            The port of the host. If not passed, the one given to the constructor is used.
         timeout: float, optional
-            The timeout in seconds. If the value is not passed, use the value given to the constructor.
+            The timeout in seconds. If not passed, the one given to the constructor is used.
         """
         if self.is_connected:
             return
@@ -276,20 +273,18 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
 
     async def disconnect(self):
         """
-        Disconnect the ip connection and flush the caches.
+        Send the data, that is not written yet, then close the connection.
         """
         if not self.is_connected:
             return
         assert self.__writer is not None
-        # Flush data
         try:
             self.__writer.write_eof()
             await self.__writer.drain()
             self.__writer.close()
             await self.__writer.wait_closed()
         except ConnectionError:
-            # Ignore connection related errors, because we are dropping the connection anyway
-            pass
+            pass  # The connection is dropped anyway
         except OSError as exc:
             if exc.errno == errno.ENOTCONN:
                 pass  # Socket is no longer connected, so we can't send the EOF.
@@ -339,8 +334,7 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         try:
             await self.disconnect()
         except Exception:  # pylint: disable=broad-except
-            # We could get back *anything*. So we catch everything and throw it away.
-            # We are shutting down anyway.
+            # Whatever it is, the lost connection is reported below
             self.__logger.exception("Exception during read error.")
         raise ConnectionLostError(
             f"IP connection error. The host '{self.__hostname}:{self.__port}' did not reply"
@@ -350,43 +344,49 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         self, length: int | None = None, character: bytes | None = None, timeout: float | None = None
     ) -> bytes:
         """
-        Read from the ip connection.
+        Read from the connection.
+
         Parameters
         ----------
         length: int, optional
-            If given, read only `length` number of bytes.
+            If given, read exactly `length` bytes, or until the host closes the connection, if `length` is negative.
         character: bytes, optional
-            Read until the separator. The separator will be returned.
+            Without `length`, read until this separator, by default a line feed. The separator is returned as well.
         timeout: float, optional
-            The timeout in seconds. If the value is not passed, use the value given to the constructor.
+            The timeout in seconds. If not passed, the read waits indefinitely.
 
         Returns
         -------
-        bytes:
-            The string read from the ip connection
+        bytes
+            The data read. It is incomplete, if the host closed the connection after sending a part of it.
 
         Raises
         ------
         NotConnectedError
-            If the ip connection is not connected.
+            If the connection is not connected.
+        ConnectionLostError
+            If the host closed the connection without sending data or the connection is lost.
+        TimeoutError
+            If there is no reply within the timeout.
         """
         async with self.__read_lock:
             return await self.__read(length=length, separator=character, timeout=timeout)
 
     async def write(self, cmd: bytes, timeout: float | None = None) -> None:
         """
-        Write to the ip connection
+        Write to the connection.
+
         Parameters
         ----------
         cmd: bytes
-            The string to be written
+            The data to be written
         timeout: float or None
-            The number of seconds to wait when draining the write-cache. Use None to wait indefinitely
+            The time in seconds to wait, until the data is sent. Use None to wait indefinitely.
 
         Raises
         ------
         NotConnectedError
-            If the ip connection is not connected.
+            If the connection is not connected.
         """
         if not self.is_connected:
             raise NotConnectedError("Not connected")
@@ -400,23 +400,23 @@ class GenericIpConnection:  # pylint: disable=too-many-instance-attributes
         self, cmd: bytes, length: int | None = None, separator: bytes | None = None, timeout: float | None = None
     ) -> bytes:
         """
-        Write to the connection and read back the result.
+        Write to the connection and read back the result. No other read gets in between.
+
         Parameters
         ----------
         cmd: bytes
             The command to write
         length: int, optional
-            If given, read only `length` number of bytes.
+            See `read()`
         separator: bytes, optional
-            Read until the separator. The separator will be returned.
+            See the `character` of `read()`
         timeout: float, optional
-            The timeout in seconds. If the value is not passed, use the value given to the constructor for reading and
-            an indefinite timeout for writing.
+            The timeout in seconds, both of the write and of the read. If not passed, they wait indefinitely.
 
         Returns
         -------
         bytes
-            The string read from the ip connection
+            The data read, see `read()`
         """
         if not self.is_connected:
             raise NotConnectedError("Not connected")

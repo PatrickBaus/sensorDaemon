@@ -1,6 +1,5 @@
 """
-This file contains a factory to select the correct driver for all supported
-sensor hosts.
+The factory, that creates the transport of a sensor host from its config.
 """
 
 from typing import Any
@@ -16,7 +15,7 @@ from .tinkerforge import TinkerforgeTransport
 
 class TransportFactory:
     """
-    A transport factory to select the correct driver for a given database config.
+    Creates the transport of a host config by the name of its driver.
     """
 
     def __init__(self):
@@ -35,25 +34,24 @@ class TransportFactory:
 
     def get(self, driver: str, **kwargs: Any):
         """
-        Look up the driver for a given database entry. Raises an `UnknownDriverError` if
-        the driver is not registered.
+        Create the transport of a host config.
 
         Parameters
         ----------
         driver: str
-            A string identifying the driver.
+            The name of the driver of the transport
         **kwargs: Any
-            Additional keyword arguments that will be passed to the constructor of the class produced
+            The other fields of the host config. They are passed to the constructor of the transport.
 
         Returns
         -------
         Any
-            A registered sensor host
+            The transport
 
         Raises
         ------
         UnknownDriverError
-            Raised if the transport driver is not registered
+            If the driver is not registered
         """
         host = self.__available_drivers.get(driver)
         if host is None:

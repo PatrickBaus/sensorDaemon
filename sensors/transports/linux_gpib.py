@@ -1,6 +1,6 @@
 """
-This is a wrapper for a GPIB controller supported by Linux-GPIB, used by generic devices like the SCPI driver. It wraps
-the async-gpib library and adds the stream interface via GenericTransport.
+The transport of a generic device, e.g. a SCPI device, connected via a GPIB controller supported by Linux-GPIB. It adds
+the stream interface of the GenericTransport to the device of the async-gpib library.
 """
 
 # pylint: disable=duplicate-code
@@ -82,8 +82,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             | pipe.switchmap(self._stream_data)
             | retry.pipe((GpibError, asyncio.TimeoutError), self.reconnect_interval)
         )
-        # We need to catch the TimeoutError here, because most protocols like SCPI have no means of synchronizing
-        # messages. This means that we will lose sync after a timeout. In these cases, we reconnect the transport.
-        # A GpibError also restarts the transport.
+        # A TimeoutError restarts the transport as well: most protocols, like SCPI, cannot tell, which request a reply
+        # belongs to, so a late reply would be taken for the reply to the next request.
 
         return data_stream

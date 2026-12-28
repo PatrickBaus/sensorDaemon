@@ -60,8 +60,7 @@ class GenericDriverMixin:
 
     def __init__(self, uuid, *args: Any, **kwargs: Any) -> None:
         self.__uuid = uuid
-        # Call the base class constructor, because this is just a mixin that comes before the base class in the MRO,
-        # so there *might* be a base class.
+        # A mixin comes before the base class in the method resolution order, so the base class gets the other arguments
         super().__init__(*args, **kwargs)
 
     async def _clean_up(self, funcs):
@@ -170,7 +169,7 @@ class GenericDriverMixin:
 
     def on_error(self, exc: BaseException) -> Stream[Never]:
         """
-        The function to call in case of an exception during streaming.
+        Log an error raised while streaming and stop the device.
 
         Parameters
         ----------
@@ -304,16 +303,17 @@ class GenericDriverMixin:
 
     def _parse_config(self, config: dict[str, Any]) -> dict[str, Any] | None:
         """
-        Takes a config and parses it to function calls. If there are errors, do not return the config.
+        Replace the function calls of a config by the functions of the device.
+
         Parameters
         ----------
-        config: dict
-            The config to be parsed
+        config: dict or None
+            The config of the device
 
         Returns
         -------
         dict or None
-            Either returns the parsed config or None if there were errors.
+            The config with the functions. None, if there is no config or a function call does not fit the device.
         """
         if config is None:
             return None
@@ -342,18 +342,19 @@ class GenericDriverMixin:
 
     def stream_data(self, initial_config: dict[str, Any], presence: DevicePresence | None = None) -> Stream[DataEvent]:
         """
-        Stream the data from the sensor.
+        Stream the data of the sensor. It is configured again with every new config.
+
         Parameters
         ----------
         initial_config: dict
-            A dictionary containing the initial sensor configuration.
+            The config of the sensor to start with
         presence: DevicePresence or None
             Announces the sensor as found by its host, while its data is streamed and it has a config
 
         Returns
         -------
         Stream of DataEvent
-            The asynchronous stream.
+            The data of the sensor
         """
         # The sensor is registered as connected while its data is streamed
         entry = SensorEntry(
