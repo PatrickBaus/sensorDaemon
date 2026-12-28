@@ -4,8 +4,8 @@ hosts/nodes.
 
 The fields, defaults and validators are defined by the plain pydantic models of the package `kraken_config_models`
 (see models/ in this repository). The documents here add the id stored as the `_id` of a MongoDB document and the
-collection of each document. The order of the base classes keeps the order of the fields, and therefore of the keys of
-model_dump(), the same as before the split.
+collection of each document. The order of the base classes sets the order of the fields, and therefore of the keys of
+model_dump().
 """
 
 from typing import ClassVar
@@ -42,8 +42,7 @@ class BaseDocument(config_models.BaseDocument):
 
 class TimeStampedDocument(BaseDocument, config_models.TimeStampedDocument):
     """
-    A base class that implements a minimal audit trail by recording the
-    creation date and the date of the last change.
+    A base class that implements a minimal audit trail by recording the creation date and the date of the last change.
     """
 
 

@@ -1,6 +1,6 @@
 """
-The database abstraction layer that handles all application-specific tasks of
-the databases.
+The connection to the config database and the contexts, that serve the configs of the hosts and of the sensors on the
+event bus.
 """
 
 import asyncio
@@ -114,7 +114,8 @@ def _is_index(existing: dict[str, Any], index: config_models.UniqueIndex) -> boo
 
 class MongoDb:
     """
-    The Mongo DB abstraction for the settings database.
+    The connection to the config database. Entering the context connects to the database, migrates it to the schema of
+    this version and creates its unique indexes.
     """
 
     def __init__(self, *, database: str, **kwargs: Unpack[DatabaseParams]) -> None:
@@ -167,7 +168,7 @@ class MongoDb:
 
     async def __connect(self):
         """
-        Connect to the database. Retries if not successful.
+        Connect to the database and initialize it. Retry, while the database is unreachable or refuses the login.
         """
         connection_attempt = 1
         login_error_logged = False
@@ -191,7 +192,6 @@ class MongoDb:
                 )
             except pymongo.errors.AutoReconnect as exc:
                 if connection_attempt == 1:
-                    # Only log the error once
                     self.__logger.error(
                         "Worker (MongoDB): Cannot connect to the config database at %s: %s",
                         self.hostname,
@@ -352,7 +352,7 @@ class MongoDb:
 
 class Context:  # pylint: disable=too-few-public-methods
     """
-    The database context used by all config databases.
+    The base class of the contexts. A context serves the configs of a collection on the event bus while it is entered.
     """
 
     # MongoDB error codes raised when a change stream cannot be resumed from a resume token:
@@ -365,7 +365,7 @@ class Context:  # pylint: disable=too-few-public-methods
         Returns
         -------
         str
-            The event_bus topic the context is registered to.
+            The event bus topic of the context
         """
         return self.__topic
 
@@ -432,7 +432,12 @@ class Context:  # pylint: disable=too-few-public-methods
 
     async def monitor_changes(self, timeout: float) -> None:
         """
-        Will be called by the DatabaseManager context manager to produce a stream of database changes
+        Publish the changes of the collection on the event bus. Called by the DatabaseManager.
+
+        Parameters
+        ----------
+        timeout: float
+            The time in seconds to wait after a connection error.
         """
         raise NotImplementedError
 
@@ -530,8 +535,8 @@ class Context:  # pylint: disable=too-few-public-methods
             The config
         """
         config = document.model_dump()
-        # Rename the id key, because the id is called uuid throughout the program, because `id` is already used in
-        # Python. Note: This moves the uuid field to the back of the dict
+        # The id is called uuid throughout the program, because `id` is a builtin of Python. This moves it to the end
+        # of the dict.
         config["uuid"] = config.pop("id")
         return config
 
@@ -582,14 +587,12 @@ class Context:  # pylint: disable=too-few-public-methods
         Yields
         -------
         tuple of ChangeType and UUID or BaseModel
-            An iterator that yields the type of change and either the new document or the UUID of the deleted document
+            The type of change and either the new document or the UUID of the deleted document
         """
         resume_token = None
         previous_error_code: str | int | None = None
-        # To watch only for certain events, use:
-        # pipeline = [{'$match': {'operationType': {'$in': ["insert", "update", "delete"]}}}]
-        # In a Mongo DB the __id cannot be updated. It can only be removed and recreated. It is therefore safe to link
-        # all configs to this uuid.
+        # MongoDB does not allow changing the _id of a document. It can only be removed and created again, so a config
+        # is safely identified by it.
         pipeline: list[dict[str, dict[str, str]]] = []
         collection = self.__database[documents.name]
         while "loop not cancelled":
@@ -638,11 +641,9 @@ class Context:  # pylint: disable=too-few-public-methods
                 previous_error_code = error_code
                 await asyncio.sleep(timeout)
             except pymongo.errors.PyMongoError:
-                # The ChangeStream encountered an unrecoverable error or the
-                # resume attempt failed to recreate the cursor.
+                # The change stream failed with an error, that it cannot recover from, or it could not be resumed
                 if resume_token is None:
-                    # There is no usable resume token because there was a
-                    # failure during ChangeStream initialization.
+                    # The change stream failed before it had a resume token
                     error_code = "resume_token"
                 else:
                     # The resume attempt failed. Do not retry with the same token forever.
@@ -656,9 +657,8 @@ class Context:  # pylint: disable=too-few-public-methods
 
 class HostContext(Context):
     """
-    The ethernet configuration database context manager. It monitors changes
-    to the database and publishes them onto the event bus. It also provides an
-    endpoint to query for sensor configs via the event bus.
+    The context of the host configs. It lists the hosts and serves their configs over the event bus, monitors the
+    changes of the collection and publishes them onto the event bus.
     """
 
     def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
@@ -746,7 +746,7 @@ class HostContext(Context):
                 assert isinstance(change, SensorHostModel)
                 event_bus.publish(f"{self.topic}/add_host", change.id)
             else:  # ChangeType.REMOVE
-                # When removing sensors, the DB only returns the uuid
+                # A deleted document only carries its id
                 assert isinstance(change, UUID)
                 event_bus.publish(f"nodes/by_uuid/{change}/update", None)
 
@@ -905,7 +905,7 @@ class SensorContext(Context):
         async for change_type, change in self._monitor_database(SENSORS, timeout):
             # Remember: Do not await in the iterator, as this stops the stream of updates
             if change_type == ChangeType.REMOVE:
-                # When removing sensors, the DB only returns the uuid
+                # A deleted document only carries its id
                 assert isinstance(change, UUID)
                 self.__configs.pop(change, None)
                 self._publish_remove(change)
