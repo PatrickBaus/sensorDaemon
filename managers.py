@@ -1,7 +1,7 @@
 """
-This file contains the implementation of the managers for the sensor hosts. All
-hosts of a certain type are managed by their managers. The managers configure the
-hosts and extract the data stream from them.
+The managers of the daemon. The DatabaseManager serves the configs of the database on the event bus, the HostManager
+runs the transports of the hosts and puts their data on the event bus, the MqttManager publishes the data and the status
+of the node via MQTT, and the PresenceManager publishes the hosts and their devices.
 """
 
 # pylint: disable=too-many-lines  # The managers share the MQTT connection helpers. Splitting them is a separate change.
@@ -51,7 +51,7 @@ MQTT_HOST_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/{kind}"
 MQTT_DEVICE_TOPIC = "nodes/{node_id}/hosts/{host_uuid}/devices/{device_uuid}/{kind}"
 
 
-# A host with an optional port: Either "[IPv6 address]:port" or "hostname:port". The port is optional.
+# Either "[IPv6 address]:port" or "hostname:port". The port is optional.
 HOST_PORT_REGEX = re.compile(r"^(?:\[(?P<ipv6>[^\]]+)\]|(?P<hostname>[^:\[\]]+))(?::(?P<port>[0-9]{1,5}))?$")
 # A label of a hostname (RFC 1123, https://www.rfc-editor.org/rfc/rfc1123): letters, digits and hyphens, not at the
 # start or the end, at most 63 characters. Internationalized names in their ASCII form (xn--...) are such labels, too.
@@ -201,7 +201,7 @@ class MQTTParams(BaseModel):
     username: str or None
         The username used for authentication. Set to None if no username is required
     password: str or None
-        The password used for authentication. Set to None if no username is required
+        The password used for authentication. Set to None if no password is required
     tls_insecure: bool, default=False
         For testing only: do not check the certificates of the brokers
     """
@@ -277,7 +277,7 @@ MQTT_ERROR_MESSAGES: dict[str | int, str] = {
 
 
 class MqttManager:
-    """This manager will take the sensor data from the event_bus backend and publish them onto the MQTT network"""
+    """Publishes the sensor data from the event bus and the status of this node to the MQTT brokers."""
 
     def __init__(
         self,
@@ -296,19 +296,17 @@ class MqttManager:
 
     async def producer(self, output_queue: asyncio.Queue[tuple[str, dict[str, str | float | int]]]) -> None:
         """
-        Grabs the output data from the event bus and pushes it to a worker queue,
-        so that multiple workers can then publish it via MQTT.
+        Move the data from the event bus to the queue shared by the workers, that publish it via MQTT.
 
         Parameters
         ----------
         output_queue: asyncio.Queue
-            The output queue to aggregate the data to.
+            The queue of the workers
         """
         event: DataEvent
         async for event in event_bus.subscribe("wamp/publish"):
             self.__statistics.received += 1
             try:
-                # Events are DataEvents
                 topic = event.topic
                 payload = {
                     "timestamp": event.timestamp,
@@ -326,16 +324,19 @@ class MqttManager:
     @staticmethod
     def _calculate_timeout(last_reconnect_attempt: float, reconnect_interval: float) -> float:
         """
-        Calculates the time to wait between reconnect attempts.
+        Calculate the time to wait before the next reconnect attempt.
+
         Parameters
         ----------
-        last_reconnect_attempt: A timestamp in seconds
-        reconnect_interval: The reconnect interval in seconds
+        last_reconnect_attempt: float
+            The time of the event loop at the last attempt in seconds
+        reconnect_interval: float
+            The minimum time between two attempts in seconds
 
         Returns
         -------
         float
-            The number of seconds to wait. This is a number greater than 0.
+            The number of seconds to wait. It is never negative.
         """
         return max(0.0, reconnect_interval - (asyncio.get_running_loop().time() - last_reconnect_attempt))
 
@@ -357,7 +358,7 @@ class MqttManager:
         if isinstance(exc, aiomqtt.MqttCodeError):
             return exc.rc.value if isinstance(exc.rc, ReasonCode) else exc.rc
         if isinstance(exc, ConnectionRefusedError):
-            return 111  # Connection refused is code 111
+            return 111  # ECONNREFUSED
         if isinstance(exc, aiomqtt.MqttError) and str(exc) == "Disconnected during message iteration":
             return 7  # The connection was lost while waiting for messages, like MQTT_ERR_CONN_LOST
         if isinstance(exc, aiomqtt.MqttError):
@@ -373,8 +374,9 @@ class MqttManager:
         previous_error_code: str | int | None,
     ) -> None:
         """
-        Log the MQTT error codes as human-readable errors to the logger (error log level). If the code is unknown, log
-        it as an exception for debugging. Suppresses errors if they are repeated.
+        Log an MQTT error in plain words, or with its traceback, if the code is unknown. An error, that repeats the
+        previous one, is not logged.
+
         Parameters
         ----------
         worker_name: str
@@ -382,12 +384,12 @@ class MqttManager:
         host: Broker
             The broker
         error_code: str or int or None
-            The current error code. It is None if the MQTT client raised an error without a return code.
+            The current error code. None if the MQTT client raised an error without a return code.
         previous_error_code: str or int or None
-            The error code of the previous error or None if there was none.
+            The code of the previous error. 0 after a successful connection.
         """
         if error_code == previous_error_code:
-            return  # Only log an error once
+            return
         message = MQTT_ERROR_MESSAGES.get(error_code) if error_code is not None else None
         if isinstance(error_code, str) and error_code.startswith("[SSL"):  # E.g. the certificate is not trusted
             self.__logger.error(
@@ -405,8 +407,8 @@ class MqttManager:
         reconnect_interval: int = 5,
     ) -> None:
         """
-        Pushes the data from the input queue to the MQTT broker. It will make sure
-        that no data is lost if the MQTT broker disconnects.
+        Publish the data of the input queue to the MQTT brokers. An event is kept until it is published or dropped, so
+        no data is lost if the broker disconnects.
 
         Parameters
         ----------
@@ -421,11 +423,9 @@ class MqttManager:
         error_code: str | int | None = 0  # 0 = success
         event: tuple[str, dict[str, str | float | int]] | None = None
         previous_reconnect_attempt = asyncio.get_running_loop().time() - reconnect_interval
-        for host in itertools.cycle(self.__broker.hosts):  # iterate over the list of hostnames until the end of time
-            # Wait for at least reconnect_interval before connecting again
+        for host in itertools.cycle(self.__broker.hosts):
             timeout = self._calculate_timeout(previous_reconnect_attempt, reconnect_interval)
-            if round(timeout) > 0:
-                # Do not print '0 s' as this is confusing.
+            if round(timeout) > 0:  # Do not log a wait of '0 s'
                 self.__logger.info(
                     "Worker (%s): Connecting to MQTT broker (%s) in %.0f s due to rate limiting.",
                     worker_name,
@@ -446,16 +446,13 @@ class MqttManager:
                 ) as mqtt_client:
                     self.__logger.info("Worker (%s): Successfully connected to MQTT broker (%s).", worker_name, host)
                     while "loop not cancelled":
-                        if event is None:
-                            # only get new data if we have pushed everything to the broker
+                        if event is None:  # Else the previous event still has to be published
                             event = await input_queue.get()
                         try:
                             topic, payload = event
-                            # convert payload to JSON
-                            # Typically sensors return data as decimals or ints to preserve the precision.
-                            # Instruments report overloads as NaN or +-Infinity. Encode them as the (non-standard)
-                            # JSON tokens NaN, Infinity and -Infinity like simplejson did before v4.2 instead of
-                            # dropping the measurement.
+                            # Sensors return decimals or ints to preserve the precision. Instruments report overloads
+                            # as NaN or +-Infinity. They are encoded as the non-standard JSON tokens NaN, Infinity
+                            # and -Infinity instead of dropping the measurement. simplejson refuses them by default.
                             encoded_payload = json.dumps(payload, use_decimal=True, allow_nan=True)
                         except (TypeError, ValueError) as exc:
                             self.__logger.error(
@@ -471,11 +468,11 @@ class MqttManager:
                             self.__statistics.published += 1
 
                         # The event was either dropped or published
-                        event = None  # Get a new event to publish
+                        event = None
                         input_queue.task_done()
                         error_code = 0  # 0 = success
             except Exception as exc:  # pylint: disable=broad-except
-                # Catch all exceptions, log them, then try to restart the worker.
+                # The worker must never stop. It connects to the next broker.
                 mqtt_error_code = self._mqtt_error_code(exc)
                 if mqtt_error_code is None:
                     self.__logger.exception(
@@ -491,8 +488,8 @@ class MqttManager:
 
     async def status_worker(self, node_status: NodeStatus, reconnect_interval: float = 5) -> None:
         """
-        Publishes the status of this node to the MQTT broker. The worker uses its own connection, because the broker
-        publishes the last will of a connection when it is lost. The last will tells the clients, that this node is
+        Publish the status of this node to the MQTT brokers. The worker uses its own connection, because the broker
+        publishes the last will of a connection, when it is lost. The last will tells the clients, that this node is
         offline.
 
         Parameters
@@ -505,10 +502,9 @@ class MqttManager:
         worker_name = "node status"
         error_code: str | int = 0  # 0 = success
         previous_reconnect_attempt = asyncio.get_running_loop().time() - reconnect_interval
-        for host in itertools.cycle(self.__broker.hosts):  # iterate over the list of hostnames until the end of time
+        for host in itertools.cycle(self.__broker.hosts):
             await asyncio.sleep(self._calculate_timeout(previous_reconnect_attempt, reconnect_interval))
             previous_reconnect_attempt = asyncio.get_running_loop().time()
-            # The last will is sent when connecting, so the address must be known before.
             address = await node_status.address(host.hostname, host.port)
             try:
                 async with MqttClient(
@@ -557,7 +553,7 @@ class MqttManager:
 
     async def run(self) -> None:
         """
-        The main task that spawns all workers.
+        Run the workers until they are cancelled.
         """
         async with AsyncExitStack() as stack:
             tasks: set[asyncio.Task] = set()
@@ -581,9 +577,8 @@ class MqttManager:
 
 class PresenceManager:  # pylint: disable=too-many-instance-attributes
     """
-    Publishes the hosts served by this node and the devices discovered by them, e.g. Tinkerforge bricklets, as retained
-    MQTT messages. Each host and each device has two topics: ``info`` describes it, ``online`` is ``true`` or
-    ``false``::
+    Publishes the hosts served by this node and the devices they found, e.g. Tinkerforge bricklets, as retained MQTT
+    messages. Each host and each device has two topics: ``info`` describes it, ``online`` is ``true`` or ``false``::
 
         nodes/<node_id>/hosts/<host_uuid>/info
         nodes/<node_id>/hosts/<host_uuid>/online
@@ -591,22 +586,20 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         nodes/<node_id>/hosts/<host_uuid>/devices/<device_uuid>/online
 
     The host uuid is the id of the host config, the device uuid is the id of the sensor config of the device, because
-    its uid can be changed. A Tinkerforge device without a config is published as well, by the uuid derived from its uid
-    (see device_presence.unconfigured_device_uuid()), with ``"configured": false``. The device info also carries the
-    ``uid`` of a Tinkerforge device or the serial number of a LabNode (null for generic sensors), so that a config can
-    be created for it, and the numeric ``device_type``, the device identifier of a Tinkerforge device or a LabNode in
-    tinkerforge-async or labnode-async (null for generic sensors). Unlike the human-readable ``driver``, it is stable,
-    so clients can look up the device, e.g. the names of its sids, in these libraries. A host is online while its
-    transport is connected. The ``started`` of a host is the time, when this node started to serve it. It does not
-    change, when the host connects or disconnects. A device is online while its host sees it. A device, that is lost
-    ungracefully, e.g. after an error, is kept as offline. Its messages are deleted by publishing empty retained
-    messages, when it went away gracefully (see DeviceLostEvent), when its sensor config is removed, when it is found by
-    another host of this node, or when its host is released. The messages of a host are deleted, when it is released,
-    i.e. no longer served by this node. Every time the connection to the broker is (re)established, all hosts and
-    devices are published again. Changes made while the broker is unreachable are published after reconnecting. All
-    hosts and devices are also published again, when a client asks for it via ``nodes/announce``, because some brokers,
-    e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards. These requests are answered at most
-    once per `announce_interval`.
+    its uid can be changed. A Tinkerforge device without a config is published with ``"configured": false`` by the uuid
+    derived from its uid, see device_presence.unconfigured_device_uuid(). The fields of the infos are described by
+    HostStateEvent and DeviceFoundEvent.
+
+    A host is online while its transport is connected, a device while its host sees it. A device, that is lost
+    ungracefully, e.g. after an error, is kept as offline. The messages of a device are deleted by empty retained
+    messages, when it went away gracefully (see DeviceLostEvent), when its sensor config is removed, when it is found
+    by another host of this node, or when its host is released. The messages of a host are deleted, when it is
+    released, i.e. no longer served by this node.
+
+    All hosts and devices are published again every time the connection to the broker is established, and when a client
+    asks for it via ``nodes/announce``, because some brokers, e.g. RabbitMQ, do not deliver retained messages to
+    subscriptions with wildcards. These requests are answered at most once per `announce_interval`. Changes made while
+    the broker is unreachable are published after reconnecting.
 
     The info payloads carry ``node_started``, the ``started`` of the node status. A message is only current while the
     node is online and its ``node_started`` matches the ``started`` of the node info, so clients can ignore the
@@ -924,7 +917,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
         worker_name = "presence"
         error_code: str | int = 0  # 0 = success
         previous_reconnect_attempt = asyncio.get_running_loop().time() - self.__reconnect_interval
-        for host in itertools.cycle(self.__broker.hosts):  # iterate over the list of hostnames until the end of time
+        for host in itertools.cycle(self.__broker.hosts):
             # pylint: disable=protected-access  # Share the connection helpers of the MqttManager
             await asyncio.sleep(MqttManager._calculate_timeout(previous_reconnect_attempt, self.__reconnect_interval))
             previous_reconnect_attempt = asyncio.get_running_loop().time()
@@ -963,7 +956,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
 
     async def run(self) -> None:
         """
-        The main task. It collects the presence events of the transports and publishes them.
+        Collect the presence events from the event bus and publish them.
         """
         publisher = asyncio.create_task(self._publisher(), name="MQTT presence publisher")
         try:
@@ -975,7 +968,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
 
 
 class DatabaseManager:
-    """This manager reads the configuration data from the database and publishes it on the event_bus network."""
+    """Connects to the database and serves its configs on the event bus."""
 
     def __init__(self, *, database: str, **kwargs: Unpack[DatabaseParams]) -> None:
         self.__logger = logging.getLogger(__name__)
@@ -997,7 +990,7 @@ class DatabaseManager:
 
     async def run(self) -> None:
         """
-        The main task that spawns all workers.
+        Run the database workers. After an error, reconnect to the database and start them again.
         """
         while "loop not cancelled":
             # TODO: Notify all hosts/sensors, when the database is connected
@@ -1024,7 +1017,6 @@ class DatabaseManager:
                 # running with the old configs.
                 raise
             except Exception:  # pylint: disable=broad-except
-                # Catch all exceptions, log them, then try to restart the worker.
                 self.__logger.exception("Error while processing database.")
                 await asyncio.sleep(5)
 
@@ -1051,7 +1043,7 @@ async def _transport_data(transport: Any) -> AsyncGenerator[Any, None]:
 
 
 class HostManager:  # pylint: disable=too-few-public-methods
-    """This manager creates the sensor objects and reads data from them to publish it onto the event_bus."""
+    """Creates the transports of the hosts served by this node and puts their data on the event bus."""
 
     def __init__(self, node_id: UUID | None) -> None:
         self.__node_id = node_id
@@ -1066,7 +1058,7 @@ class HostManager:  # pylint: disable=too-few-public-methods
         except UnknownDriverError:
             logging.getLogger(__name__).warning("No driver available for transport '%s'.", config["driver"])
         except Exception:  # pylint: disable=broad-except
-            # catch all exceptions here, because a faulty driver should not bring down the daemon
+            # A faulty driver must not bring down the daemon
             logging.getLogger(__name__).exception("Error while creating transport '%s'.", config["driver"])
         return None
 
@@ -1128,16 +1120,15 @@ class HostManager:  # pylint: disable=too-few-public-methods
     @staticmethod
     def _is_served(node_id: UUID | None, config: dict[str, Any] | None) -> bool:
         """
-        A host is served by this node, if it is assigned to this logger node, whether it is enabled or not. This is the
-        case if either this node has no uuid, the config has no node id (served by all nodes) or the config matches this
-        node id. A disabled host is served, but not connected.
+        Return whether a host is served by this node: this node has no id, the config has no node id (served by all
+        nodes) or the config has the id of this node. A disabled host is served, but not connected.
 
         Parameters
         ----------
-        node_id: UUID
-            The uuid of this logger node
-        config: dict
-            The configuration dictionary
+        node_id: UUID or None
+            The id of this node
+        config: dict or None
+            The host config
 
         Returns
         -------
@@ -1155,7 +1146,7 @@ class HostManager:  # pylint: disable=too-few-public-methods
         Parameters
         ----------
         config: dict or None
-            The configuration dictionary
+            The host config
 
         Returns
         -------

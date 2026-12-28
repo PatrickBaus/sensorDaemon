@@ -1,5 +1,5 @@
 """
-This file contains all custom data types used across the application
+The events sent on the event bus.
 """
 
 from dataclasses import dataclass, field
@@ -32,7 +32,7 @@ class ChangeEvent:  # pylint: disable=too-few-public-methods
 @dataclass(frozen=True)
 class DataEvent:
     """
-    The base class to encapsulate any data event.
+    A value measured by a sensor. The timestamp is the time, when the event was created.
     """
 
     timestamp: float = field(init=False)
@@ -53,7 +53,7 @@ class DataEvent:
         if not isinstance(self.unit, str):
             raise TypeError(f"unit must be a str, not {type(self.unit).__name__}")
 
-        # A slightly clumsy approach to setting the timestamp property, because this is frozen. Taken from:
+        # The way to set a field of a frozen dataclass, see
         # https://docs.python.org/3/library/dataclasses.html#frozen-instances
         object.__setattr__(self, "timestamp", datetime.now(timezone.utc).timestamp())
 
@@ -148,7 +148,7 @@ class HostReleasedEvent:
 
 class ChangeType(Enum):
     """
-    The type of changes sent out by the database.
+    The type of a change of a config in the database.
     """
 
     ADD = auto()

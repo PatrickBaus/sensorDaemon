@@ -1,5 +1,5 @@
 """
-This file contains all custom errors thrown by Kraken.
+The errors raised by Kraken.
 """
 
 

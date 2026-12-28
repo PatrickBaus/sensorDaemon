@@ -154,7 +154,7 @@ class HostEntry:
 
 
 class SensorRegistry:
-    """Keeps track of the sensors this node is connected to."""
+    """Keeps track of the sensors this node is connected to and of the hosts it serves."""
 
     def __init__(self) -> None:
         self.__sensors: dict[int, SensorEntry] = {}

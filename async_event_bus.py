@@ -1,6 +1,5 @@
 """
-A lightweight event bus for the asyncio framework that relies on asynchronous
-generators to deliver messages.
+A lightweight event bus for asyncio, that delivers the events via asynchronous generators.
 """
 
 import asyncio
@@ -11,20 +10,20 @@ from typing import Any, AsyncGenerator, Callable, Coroutine, cast
 
 class EventRegisteredError(ValueError):
     """
-    Raised if the event has already been registered by another handler
+    Raised if another function is already registered under the name
     """
 
 
 class TopicNotRegisteredError(NameError):
     """
-    Raised if the event was called but has not been registered
+    Raised if no function is registered under the name, that was called
     """
 
 
 class AsyncEventBus:
     """
-    An event bus that is using the async generator syntax for distributing events.
-    It uses dicts and sets internally to ensure good performance.
+    An event bus with two services: events are published to all subscribers of a name (`publish()`, `subscribe()`), and
+    a function registered under a name can be called (`register()`, `call()`).
     """
 
     def __init__(self) -> None:
@@ -34,12 +33,12 @@ class AsyncEventBus:
 
     async def subscribe(self, event_name: str) -> AsyncGenerator[Any, None]:
         """
-        The async generator that yields events published for `event_name`.
+        Yield the events published to `event_name`, starting with the first iteration.
 
         Parameters
         ----------
         event_name: str
-            The type of event to listen for.
+            The name of the events to listen for.
 
         Yields
         -------
@@ -58,7 +57,6 @@ class AsyncEventBus:
                 event = await queue.get()
                 yield event
         finally:
-            # Cleanup
             self.__subscribers[event_name].remove(queue)
             if len(self.__subscribers[event_name]) == 0:
                 del self.__subscribers[event_name]
@@ -66,13 +64,13 @@ class AsyncEventBus:
 
     def publish(self, event_name: str, event: Any) -> None:
         """
-        Publish an event called `event_name` with the payload `event`.
+        Send `event` to all current subscribers of `event_name`. Without a subscriber, it is dropped.
 
         Parameters
         ----------
         event_name: str
-            The event address.
-        event: any
+            The name of the event.
+        event: Any
             The data to be published.
         """
         self.__logger.debug("Publishing to topic '%s': %s", event_name, event)
@@ -86,10 +84,15 @@ class AsyncEventBus:
 
         Parameters
         ----------
-        event_name: Any
-            The type of event.
-        function: Coroutine or AsyncGenerator
-            A coroutine or async generator to be registered for calling.
+        event_name: str
+            The name to register the function under.
+        function: Callable
+            A coroutine function or an async generator function.
+
+        Raises
+        ------
+        EventRegisteredError
+            If a function is already registered under `event_name`.
         """
         if event_name in self.__registered_calls:
             raise EventRegisteredError(f"{event_name} is already registered")
@@ -98,12 +101,12 @@ class AsyncEventBus:
 
     def unregister(self, event_name: str) -> None:
         """
-        Unregister a previously registered function. Does not raise an error if an unknown event is to be unregistered.
+        Unregister a function. Does nothing, if no function is registered under `event_name`.
 
         Parameters
         ----------
-        event_name: Any
-            The name of the event to be unregistered.
+        event_name: str
+            The name the function was registered under.
         """
         self.__logger.debug("Unregistering function call from '%s'", event_name)
         self.__registered_calls.pop(event_name, None)
@@ -115,18 +118,23 @@ class AsyncEventBus:
         Parameters
         ----------
         event_name: str
-            The name of the event to be called.
-        ignore_unregistered: bool
-            If True, do not raise an error if the event_name has not been registered
-        args: List
-            The arguments to be passed to the function called.
-        kwargs: Dict
-            The keyword arguments to be passed to the function called.
+            The name the function was registered under.
+        ignore_unregistered: bool, default=False
+            If True, return None instead of raising an error, if no function is registered.
+        args: list
+            The arguments passed to the function.
+        kwargs: dict
+            The keyword arguments passed to the function.
+
+        Returns
+        -------
+        Any
+            The result of a coroutine function, or the async generator of an async generator function.
 
         Raises
         ------
         TopicNotRegisteredError
-            Raised if the function `event_name` is not registered.
+            If no function is registered under `event_name`.
         """
         self.__logger.debug("Calling function '%s' with args: %s, kwargs: %s", event_name, args, kwargs)
         try:
