@@ -25,16 +25,6 @@ class EthernetTransport(GenericEthernetTransport, GenericIpConnection):
         """
         return "generic_ethernet2"
 
-    @property
-    def uri(self) -> str:
-        """
-        Returns
-        -------
-        str
-            A string representation of the connection.
-        """
-        return f"{self.hostname}:{self.port}"
-
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
         uuid: UUID,

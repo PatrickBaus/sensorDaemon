@@ -27,16 +27,6 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
         """
         return "prologix_gpib2"
 
-    @property
-    def uri(self) -> str:
-        """
-        Returns
-        -------
-        str
-            A string representation of the connection.
-        """
-        return f"{self.hostname}:{self.port}"
-
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
         hostname: str,

@@ -12,12 +12,24 @@ from helper_functions import retry
 from sensors.transports.generic_transport import GenericTransport
 
 
-class GenericEthernetTransport(
-    GenericTransport
-):  # pylint: disable=abstract-method  # uri is implemented by the transports
+class GenericEthernetTransport(GenericTransport):
     """
     The transport base class for a generic ethernet connection.
     """
+
+    # Set by the connection class of the transport
+    hostname: str
+    port: int
+
+    @property
+    def uri(self) -> str:
+        """
+        Returns
+        -------
+        str
+            A string representation of the connection.
+        """
+        return f"{self.hostname}:{self.port}"
 
     def stream_data(self):
         """
