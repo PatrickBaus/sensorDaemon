@@ -13,7 +13,6 @@ from uuid import UUID
 import pytest
 
 import kraken_ethernet
-import node_logs
 from datagram_statistics import DatagramStatistics
 from kraken_ethernet import Kraken
 from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings, parse_log_level
@@ -562,7 +561,7 @@ async def test_the_reason_of_a_failure_is_published_before_kraken_exits(environm
     fake_managers(environment, fail)
     environment.setattr(kraken_ethernet, "MqttManager", FakeMqttManager)
     environment.setattr(kraken_ethernet, "LOG_PUBLISH_TIMEOUT", 5)
-    environment.setattr(node_logs, "RESTORE_TIMEOUT", 0.01)
+    environment.setattr("node_logs.RESTORE_TIMEOUT", 0.01)
 
     assert await asyncio.wait_for(Kraken().run(), timeout=10) == 1
 
