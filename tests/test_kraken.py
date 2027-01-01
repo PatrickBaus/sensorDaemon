@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 
 import kraken_ethernet
+import node_logs
 from datagram_statistics import DatagramStatistics
 from kraken_ethernet import Kraken
 from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings, parse_log_level
@@ -259,6 +260,7 @@ def fake_managers(monkeypatch, host_manager_behaviour):
     monkeypatch.setattr(kraken_ethernet, "PresenceManager", FakeManager)
     monkeypatch.setattr(kraken_ethernet, "DatabaseManager", FakeManager)
     monkeypatch.setattr(kraken_ethernet, "HostManager", FakeHostManager)
+    monkeypatch.setattr(kraken_ethernet, "LOG_PUBLISH_TIMEOUT", 0)  # The fake MQTT manager does not publish the log
 
 
 @pytest.mark.asyncio
@@ -535,6 +537,36 @@ async def test_the_logs_of_a_node_are_published_while_it_runs(environment):
     assert len(attached) == 2 and attached[1] is not_published_below_info
     assert attached[0] not in logging.getLogger().handlers
     assert not_published_below_info not in mqtt_logger.filters
+
+
+@pytest.mark.asyncio
+async def test_the_reason_of_a_failure_is_published_before_kraken_exits(environment):
+    """
+    A worker, that fails right after the start, does not stop Kraken, until its error was published. The connection to
+    the broker takes a while.
+    """
+    published: list[str] = []
+
+    async def publish(_topic, payload, **_kwargs):
+        published.append(payload)
+
+    class FakeMqttManager(FakeManager):  # pylint: disable=too-few-public-methods
+        """Publishes the log of the node, once it is connected"""
+
+        async def run(self):
+            (handler,) = (handler for handler in logging.getLogger().handlers if isinstance(handler, NodeLogHandler))
+            await asyncio.sleep(0.05)
+            await handler.publish(AsyncMock(publish=publish))
+
+    environment.setenv("NODE_ID", "12345678-1234-5678-1234-567812345678")
+    fake_managers(environment, fail)
+    environment.setattr(kraken_ethernet, "MqttManager", FakeMqttManager)
+    environment.setattr(kraken_ethernet, "LOG_PUBLISH_TIMEOUT", 5)
+    environment.setattr(node_logs, "RESTORE_TIMEOUT", 0.01)
+
+    assert await asyncio.wait_for(Kraken().run(), timeout=10) == 1
+
+    assert any("Worker host manager stopped with an error." in payload for payload in published)
 
 
 def test_the_details_of_a_node(environment):

@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
+from contextlib import suppress
 from typing import Any
 from uuid import UUID
 
@@ -107,7 +108,7 @@ def _shorten(text: str, max_length: int) -> str:
     return text if len(text) <= max_length else "…" + text[-(max_length - 1) :]
 
 
-class NodeLogHandler(logging.Handler):
+class NodeLogHandler(logging.Handler):  # pylint: disable=too-many-instance-attributes  # The state of the publisher
     """
     A logging handler, that keeps the last log entries of this node per log level and publishes them to the MQTT
     broker. It handles every record, that is logged, so the log level of the loggers decides what is published.
@@ -131,6 +132,8 @@ class NodeLogHandler(logging.Handler):
         self.__restored = asyncio.Event()
         self.__loop: asyncio.AbstractEventLoop | None = None
         self.__wakeup: asyncio.Event | None = None
+        # Set by the publisher, when the entries logged before `wait_until_published()` was called are published
+        self.__published: asyncio.Event | None = None
 
     def topic(self, kind: str) -> str:
         """
@@ -228,6 +231,21 @@ class NodeLogHandler(logging.Handler):
         if self.__wakeup is not None:
             self.__wakeup.set()
 
+    async def wait_until_published(self, timeout: float) -> None:
+        """
+        Wait until the entries logged so far have been published, e.g. because Kraken is about to exit.
+
+        Parameters
+        ----------
+        timeout: float
+            The maximum time in seconds to wait, e.g. if there is no connection to the broker
+        """
+        self.__published = asyncio.Event()
+        self._notify()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(timeout):
+                await self.__published.wait()
+
     def restore(self, kind: str, payload: bytes | bytearray | str) -> None:
         """
         Merge a list read from the broker with the entries logged since the start, because the broker keeps the list
@@ -322,11 +340,14 @@ class NodeLogHandler(logging.Handler):
             self.__changed.update(self.__entries)
         while "loop not cancelled":
             self.__wakeup.clear()
+            published = self.__published
             with self.lock:  # type: ignore[union-attr]  # The lock is created by the constructor of the Handler
                 changed, self.__changed = self.__changed, set()
                 payloads = {kind: json.dumps(list(self.__entries[kind])) for kind in sorted(changed)}
             # If publishing fails, all lists are published again after reconnecting, see above.
             for kind, payload in payloads.items():
                 await client.publish(self.topic(kind), payload=payload, qos=LOG_QOS, retain=True)
+            if published is not None:
+                published.set()
             await asyncio.sleep(MIN_PUBLISH_INTERVAL)
             await self.__wakeup.wait()
