@@ -64,7 +64,7 @@ labnode = SENSOR_ADAPTER.validate_python(
         "label": "Laser controller",
         "type": "labnode",
         "uid": 7,
-        "channels": [{"sid": 1, "topic": "lab/laser/current", "unit": "A", "interval": 1000, "timeout": 0.5}],
+        "channels": [{"sid": -11, "topic": "lab/laser/current", "unit": "A", "interval": 1000, "timeout": 0.5}],
     }
 )
 generic = SENSOR_ADAPTER.validate_python(
@@ -102,8 +102,8 @@ A channel:
 
 | Field                    | Type                 | Required | Description                                                      |
 |--------------------------|----------------------|----------|------------------------------------------------------------------|
-| `sid`                    | all                  | yes      | The number of the reading, an integer. It may be negative.       |
-| `topic`                  | all                  | yes      | The MQTT topic of the [data](mqtt.md#sensor-data), not empty     |
+| `sid`                    | all                  | yes      | The number of the reading. For a LabNode the negative id of a getter |
+| `topic`                  | all                  | yes      | The MQTT topic of the [data](mqtt.md#sensor-data), without wildcards |
 | `unit`                   | all                  | no       | The unit of the data. Default `""`.                              |
 | `description`            | all                  | no       | A description of the channel                                     |
 | `interval`               | tinkerforge          | yes      | The callback period in seconds, `0` to `4294967.295`             |
