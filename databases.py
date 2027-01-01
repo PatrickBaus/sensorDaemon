@@ -494,29 +494,18 @@ class Context:  # pylint: disable=too-few-public-methods
             except ValueError as exc:  # A pydantic.ValidationError
                 self.__logger.error("Invalid configuration of %s. Ignoring the configuration. Error: %s", name, exc)
                 return None
-            except pymongo.errors.AutoReconnect:
+            except pymongo.errors.PyMongoError as exc:
+                # 211 = Cache Reader No keys found for HMAC that is valid for time
+                starting = isinstance(exc, pymongo.errors.OperationFailure) and exc.code == 211
+                if not (starting or isinstance(exc, pymongo.errors.AutoReconnect)):
+                    self.__logger.error("Error while querying the %s database: %s", documents.name, format_error(exc))
+                    return None
                 # TODO: Do not query again. Wait for a message from the database
                 if connection_attempt == 1:
                     self.__logger.info(
                         "Waiting for the %s database to come back online. Query for %s on hold.", documents.name, name
                     )
                 await asyncio.sleep(0.5)
-                continue
-            except pymongo.errors.OperationFailure as exc:
-                if exc.code == 211:  # Cache Reader No keys found for HMAC that is valid for time
-                    if connection_attempt == 1:
-                        self.__logger.info(
-                            "Waiting for the %s database to come back online. Query for %s on hold.",
-                            documents.name,
-                            name,
-                        )
-                    await asyncio.sleep(0.5)
-                    continue
-                self.__logger.error("Error while querying the %s database: %s", documents.name, format_error(exc))
-                return None
-            except pymongo.errors.PyMongoError as exc:
-                self.__logger.error("Error while querying the %s database: %s", documents.name, format_error(exc))
-                return None
         assert False, "unreachable"
 
     @staticmethod
