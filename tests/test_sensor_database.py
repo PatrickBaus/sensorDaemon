@@ -31,9 +31,13 @@ from tests.test_databases import (
 TIMEOUT = 10  # in s
 
 
-def published_by(monkeypatch) -> list[tuple[str, Any]]:
-    """Record the events published on the event bus. A config is recorded as "config"."""
+def published_by(monkeypatch, listening: bool = True) -> list[tuple[str, Any]]:
+    """
+    Record the events published on the event bus. A config is recorded as "config". The drivers of the sensors listen
+    to their updates, unless `listening` is False.
+    """
     published: list[tuple[str, Any]] = []
+    monkeypatch.setattr(databases.event_bus, "has_subscribers", lambda topic: listening)
     monkeypatch.setattr(
         databases.event_bus,
         "publish",
@@ -147,6 +151,71 @@ async def test_a_sensor_whose_type_changes_is_removed_and_added_again(monkeypatc
         (f"nodes/by_uuid/{labnode.id}/remove", None),
         (f"nodes/by_uuid/{labnode.id}/update", None),
         (f"nodes/by_uuid/{generic.host}/add", "config"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_generic_sensor_whose_host_or_driver_changes_is_removed_and_added_again(monkeypatch):
+    """
+    The driver of a generic sensor is created by the transport of its host. A sensor, that moves to another host or
+    gets another driver, is removed, then added to its host. So is a sensor, whose host and driver are not known.
+    """
+    generic = generic_document()
+    moved = generic.model_copy(update={"host": uuid4()})
+    other_driver = moved.model_copy(update={"driver": "hp3478a2"})
+    unknown = generic_document()
+    published = published_by(monkeypatch)
+
+    await publish_changes(
+        databases.SensorContext(MagicMock()),
+        monkeypatch,
+        (ChangeType.ADD, generic),
+        (ChangeType.UPDATE, moved),
+        (ChangeType.UPDATE, other_driver),
+        (ChangeType.UPDATE, other_driver.model_copy(update={"label": "New"})),
+        (ChangeType.UPDATE, unknown),
+    )
+
+    assert published == [
+        (f"nodes/by_uuid/{generic.host}/add", "config"),
+        (f"nodes/by_uuid/{generic.id}/remove", None),
+        (f"nodes/by_uuid/{generic.id}/update", None),
+        (f"nodes/by_uuid/{moved.host}/add", "config"),
+        (f"nodes/by_uuid/{generic.id}/remove", None),
+        (f"nodes/by_uuid/{generic.id}/update", None),
+        (f"nodes/by_uuid/{moved.host}/add", "config"),
+        (f"nodes/by_uuid/{generic.id}/update", "config"),  # Only the label changed: the driver takes the new config
+        (f"nodes/by_uuid/{unknown.id}/remove", None),
+        (f"nodes/by_uuid/{unknown.id}/update", None),
+        (f"nodes/by_uuid/{unknown.host}/add", "config"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_generic_sensor_without_a_driver_is_added_again(monkeypatch):
+    """
+    If no driver listens to the updates of a generic sensor, e.g. because its config was invalid, when its host was
+    connected, an update is published to the transport of its host instead, even if it restores the config known last.
+    The sensors of the other types are found by their devices.
+    """
+    generic, labnode = generic_document(), labnode_document()
+    published = published_by(monkeypatch, listening=False)
+
+    await publish_changes(
+        databases.SensorContext(MagicMock()),
+        monkeypatch,
+        (ChangeType.ADD, generic),
+        (ChangeType.UPDATE, generic.model_copy()),
+        (ChangeType.ADD, labnode),
+        (ChangeType.UPDATE, labnode.model_copy()),
+    )
+
+    assert published == [
+        (f"nodes/by_uuid/{generic.host}/add", "config"),
+        (f"nodes/by_uuid/{generic.id}/remove", None),
+        (f"nodes/by_uuid/{generic.id}/update", None),
+        (f"nodes/by_uuid/{generic.host}/add", "config"),
+        (f"nodes/by_uuid/{labnode.id}/add", "config"),
     ]
 
 

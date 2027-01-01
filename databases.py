@@ -757,9 +757,10 @@ class SensorContext(Context):
     event bus, monitors the changes of the collection and publishes them onto the event bus, in the form the drivers of
     the type of the sensor expect.
 
-    A sensor, whose type changes, is removed and added again with its new type. A change, that leaves the config of a
-    sensor unchanged, e.g. of the fields of another program, which the models of the daemon do not know, is not
-    published, so that the sensor is not reconfigured.
+    A sensor, whose type changes, is removed and added again with its new type. So is a generic sensor, whose host or
+    driver changes, and one, that no driver listens for, e.g. because its config was invalid: the transport of its host
+    creates its driver. A change, that leaves the config of a sensor unchanged, e.g. of the fields of another program,
+    which the models of the daemon do not know, is not published, so that the sensor is not reconfigured.
     """
 
     # The topics of the event bus, that serve the configs of the sensors of each type
@@ -893,6 +894,32 @@ class SensorContext(Context):
         else:
             event_bus.publish(f"nodes/by_uuid/{sensor.id}/update", config)
 
+    @staticmethod
+    def _is_replaced(previous: dict[str, Any] | None, sensor: Sensor) -> bool:
+        """
+        Return whether a changed sensor needs new drivers: its type changed, or it is a generic sensor, that cannot take
+        the change in place. The driver of a generic sensor is created by the transport of its host, when the sensor is
+        added, and listens to the updates of the sensor from then on. So the sensor is added again, if its host or
+        driver changed, if they are not known, or if no driver listens, e.g. because the config of the sensor was
+        invalid, when its host was connected.
+
+        Parameters
+        ----------
+        previous: dict or None
+            The config of the sensor, that was served or published last. None, if there is none.
+        sensor: Sensor
+            The changed sensor
+        """
+        if previous is not None and previous["type"] != sensor.type:
+            return True
+        if not isinstance(sensor, GenericSensor):
+            return False
+        return (
+            previous is None
+            or (previous["host"], previous["driver"]) != (sensor.host, sensor.driver)
+            or not event_bus.has_subscribers(f"nodes/by_uuid/{sensor.id}/update")
+        )
+
     async def monitor_changes(self, timeout: float) -> None:
         """
         Push changes from the database onto the event_bus.
@@ -913,11 +940,12 @@ class SensorContext(Context):
             assert isinstance(change, (TinkerforgeSensor, LabnodeSensor, GenericSensor))
             previous = self.__configs.get(change.id)
             compared = self._compared(change)
-            if change_type == ChangeType.UPDATE and compared == previous:
+            replaced = change_type == ChangeType.UPDATE and self._is_replaced(previous, change)
+            if change_type == ChangeType.UPDATE and compared == previous and not replaced:
                 continue  # Nothing the daemon uses has changed
             self.__configs[change.id] = compared
-            if previous is not None and previous["type"] != change.type:
-                # The drivers of the old type drop the config, those of the new type get a new sensor
+            if replaced:
+                # The drivers of the sensor drop the config, then the sensor is added like a new one
                 self._publish_remove(change.id)
                 change_type = ChangeType.ADD
             self._publish(change_type, change)
