@@ -558,6 +558,7 @@ class MqttManager:
         async with AsyncExitStack() as stack:
             tasks: set[asyncio.Task] = set()
             stack.push_async_callback(self.cancel_tasks, tasks)
+            # Unlimited on purpose: if the broker is down, no reading is dropped to save memory.
             event_queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
 
             consumers = {
