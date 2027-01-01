@@ -40,7 +40,7 @@ LABNODE: dict[str, Any] = {
     "label": "Laser controller",
     "type": "labnode",
     "uid": 7,
-    "channels": [{"sid": 1, "topic": "lab/laser/current", "interval": 1000, "timeout": 0.5}],
+    "channels": [{"sid": -25, "topic": "lab/laser/current", "interval": 1000, "timeout": 0.5}],
 }
 GENERIC: dict[str, Any] = {
     "_id": str(SENSOR_ID),
@@ -178,7 +178,7 @@ def test_the_union_is_a_type():
 @pytest.mark.parametrize("adapter", [SENSOR_ADAPTER, STORED_SENSOR_ADAPTER])
 @pytest.mark.parametrize("document", [TINKERFORGE, LABNODE, GENERIC])
 @pytest.mark.parametrize(
-    "field, change", [("sid", {"topic": "lab/other"}), ("topic", {"sid": 9})], ids=["sid", "topic"]
+    "field, change", [("sid", {"topic": "lab/other"}), ("topic", {"sid": -9})], ids=["sid", "topic"]
 )
 def test_the_sids_and_the_topics_are_unique_within_a_sensor(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     adapter, document, field, change
@@ -204,6 +204,8 @@ def test_a_sid_may_be_negative():
         (TINKERFORGE, {"topic": ""}),
         (TINKERFORGE, {"interval": -1}),
         (TINKERFORGE, {"interval": 2**32 / 1000}),  # The devices store the period as uint32 in ms
+        (LABNODE, {"sid": 0}),  # The getters have negative ids
+        (LABNODE, {"sid": 31}),
         (LABNODE, {"interval": 2**32}),
         (LABNODE, {"timeout": -1}),
         (GENERIC, {"topic": ""}),

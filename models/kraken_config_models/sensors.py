@@ -63,9 +63,10 @@ class TinkerforgeChannel(Channel):
 
 
 class LabnodeChannel(Channel):
-    """A channel of a LabNode."""
+    """A channel of a LabNode. Its sid is the id of the function, that reads it. All getters have negative ids."""
 
     # pylint: disable=too-few-public-methods
+    sid: int = Field(lt=0)
     interval: int = Field(ge=0, le=2**32 - 1)
     timeout: FiniteFloat | None = Field(ge=0)
 
