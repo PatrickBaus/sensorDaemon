@@ -3,7 +3,7 @@
 #   pip install "kraken-config-models @ git+https://github.com/PatrickBaus/sensorDaemon@<tag>#subdirectory=models"
 # or from the release tarball, that gets its version from ../.git_archival.txt:
 #   pip install "kraken-config-models @ https://github.com/PatrickBaus/sensorDaemon/archive/refs/tags/<tag>.tar.gz#subdirectory=models"
-# The daemon installs it from this directory, see the README.
+# The daemon installs it from this directory.
 [project]
 name = "kraken-config-models"
 authors = [
