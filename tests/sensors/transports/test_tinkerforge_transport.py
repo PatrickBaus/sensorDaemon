@@ -2,6 +2,7 @@
 
 import asyncio
 from decimal import Decimal
+from functools import partial
 from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -36,22 +37,28 @@ def test_properties():
 def test_only_the_first_enumeration_of_a_device_creates_a_sensor():
     """
     The first enumeration of a uid creates a sensor stream. Later enumerations of the same uid do not create a second
-    one, but a CONNECTED enumeration restarts the existing sensor. Disconnected devices are not created.
+    one, but a CONNECTED enumeration restarts the existing sensor, and so does the first enumeration after the device
+    was disconnected. Disconnected devices are not created.
     """
     device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
     queues: dict = {}
-    assert TinkerforgeTransport.route_enumeration(queues, (EnumerationType.DISCONNECTED, device)) is None
+    route = partial(TinkerforgeTransport.route_enumeration, queues, set())
+    assert route((EnumerationType.DISCONNECTED, device)) is None
     assert not queues
 
-    assert TinkerforgeTransport.route_enumeration(queues, (EnumerationType.AVAILABLE, device)) is not None
+    assert route((EnumerationType.AVAILABLE, device)) is not None
     assert queues[12345].qsize() == 1
 
-    assert TinkerforgeTransport.route_enumeration(queues, (EnumerationType.AVAILABLE, device)) is None
+    assert route((EnumerationType.AVAILABLE, device)) is None
     assert queues[12345].qsize() == 1  # a known device is not restarted, when it is only reported as available
-    assert TinkerforgeTransport.route_enumeration(queues, (EnumerationType.CONNECTED, device)) is None
+    assert route((EnumerationType.CONNECTED, device)) is None
     assert queues[12345].qsize() == 2  # but it is restarted, when it was reset
-    assert TinkerforgeTransport.route_enumeration(queues, (EnumerationType.DISCONNECTED, device)) is None
+    assert route((EnumerationType.DISCONNECTED, device)) is None
     assert queues[12345].qsize() == 2
+    assert route((EnumerationType.AVAILABLE, device)) is None
+    assert queues[12345].qsize() == 3  # and when it is back after it was disconnected
+    assert route((EnumerationType.AVAILABLE, device)) is None
+    assert queues[12345].qsize() == 3
 
 
 def stack(host: str = "192.0.2.1") -> TinkerforgeTransport:
@@ -732,6 +739,52 @@ async def test_a_disconnected_bricklet_is_removed(tinkerforge_database, monkeypa
         manager.handle_event(event)
     assert not manager.devices
     assert manager.pending == {manager.device_topic(host_uuid, sensor_uuid, kind): "" for kind in ("info", "online")}
+
+
+@pytest.mark.asyncio
+async def test_a_bricklet_that_is_plugged_in_again_is_found_by_an_enumeration(tinkerforge_database, monkeypatch):
+    """
+    A bricklet, that was reported as disconnected, does not always announce itself (CONNECTED), when it is back. It is
+    then found by the regular enumeration: its answer (AVAILABLE) starts a new sensor, because the old one has stopped.
+    """
+    device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
+    sensor_uuid = uuid4()
+    tinkerforge_database[12345] = tinkerforge_config(12345, sensor_uuid)
+    transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=uuid4())
+    monkeypatch.setattr(transport, "connect", AsyncMock())
+    monkeypatch.setattr(transport, "disconnect", AsyncMock())
+    monkeypatch.setattr(transport, "enumerate", AsyncMock())
+    enumerations: asyncio.Queue = asyncio.Queue()
+
+    async def read_enumeration():
+        while True:
+            yield await enumerations.get()
+
+    monkeypatch.setattr(transport, "read_enumeration", read_enumeration)
+    collector, events = await collect_presence_events()
+
+    def presence():
+        return [type(event) for event in events if isinstance(event, (DeviceFoundEvent, DeviceLostEvent))]
+
+    async def run():
+        async with transport.stream_data().stream() as streamer:
+            async for _ in streamer:
+                pass
+
+    enumerations.put_nowait((EnumerationType.AVAILABLE, device))
+    task = asyncio.create_task(run())
+    try:
+        await wait_until(lambda: presence() == [DeviceFoundEvent])
+        enumerations.put_nowait((EnumerationType.DISCONNECTED, device))  # The bricklet was unplugged
+        await wait_until(lambda: presence() == [DeviceFoundEvent, DeviceLostEvent])
+        enumerations.put_nowait((EnumerationType.AVAILABLE, device))  # It is back and answers an enumeration
+        await wait_until(lambda: presence() == [DeviceFoundEvent, DeviceLostEvent, DeviceFoundEvent])
+        assert (sensor_registry.sensors[0].uid, sensor_registry.sensors[0].uuid) == (12345, sensor_uuid)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        collector.cancel()
 
 
 async def wait_until(condition, timeout: float = 3) -> None:
