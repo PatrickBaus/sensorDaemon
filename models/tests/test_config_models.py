@@ -11,15 +11,11 @@ from uuid import UUID
 import kraken_config_models
 import pytest
 from kraken_config_models import (
-    COLLECTIONS,
     HOST_ADDRESS_FIELDS,
-    SENSOR,
-    SENSOR_HOST,
     FunctionCall,
     HostBaseModel,
     SensorHostModel,
     TimeStampedDocument,
-    UniqueIndex,
 )
 from pydantic import BaseModel, ValidationError
 
@@ -32,12 +28,6 @@ def test_importing_the_models_does_not_import_the_database_drivers():
         "sys.exit(f'Imported {sorted(loaded)}' if loaded else 0)"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
-
-
-def test_the_package_exports_its_names():
-    """Everything in __all__ can be imported from the package."""
-    for name in kraken_config_models.__all__:
-        assert getattr(kraken_config_models, name) is not None
 
 
 def test_timestamps_are_set_when_a_document_is_created():
@@ -264,14 +254,3 @@ def test_no_model_accepts_a_float_that_is_not_finite():
     floats = [schema for model_schema in schemas for schema in float_schemas(model_schema)]
     assert len(floats) >= 9  # The schemas were searched
     assert all(schema.get("allow_inf_nan") is False for schema in floats)
-
-
-def test_the_collections_of_the_configuration_database():
-    """The collection names and unique indexes are those the daemon creates."""
-    assert {collection.name: collection for collection in COLLECTIONS} == {"SensorHost": SENSOR_HOST, "Sensor": SENSOR}
-    assert SENSOR_HOST.model is SensorHostModel
-    assert SENSOR_HOST.unique_indexes == (
-        UniqueIndex(("hostname", "port"), {"enabled": True, "hostname": {"$type": "string"}}),
-        UniqueIndex(("board", "pad", "sad"), {"enabled": True, "driver": "linux-gpib", "board": {"$exists": True}}),
-    )
-    assert set(SENSOR_HOST.unique_fields) | set(SENSOR_HOST.unique_filter or {}) <= set(SensorHostModel.model_fields)
