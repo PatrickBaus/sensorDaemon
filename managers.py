@@ -35,7 +35,7 @@ from data_types import (
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
-from errors import SchemaChangedError, UnknownDriverError
+from errors import MigrationError, SchemaChangedError, UnknownDriverError
 from helper_functions import cancel_all_tasks, catch, iterate_safely, retry
 from mqtt_client import MqttClient
 from node_status import ANNOUNCE_INTERVAL, ANNOUNCE_TOPIC, NodeStatus, RequestThrottle
@@ -1009,9 +1009,9 @@ class DatabaseManager:
                         tasks.add(task)
 
                     await asyncio.gather(*tasks)
-            except SchemaChangedError:
-                # This version cannot read the configs of the new schema. Stop Kraken, including the sensors, that are
-                # running with the old configs.
+            except (MigrationError, SchemaChangedError):
+                # This version cannot read the configs. Stop Kraken, including the sensors, that are running with the
+                # old configs. A migration, that failed, would fail again.
                 raise
             except Exception:  # pylint: disable=broad-except
                 self.__logger.exception("Error while processing database.")
