@@ -34,6 +34,7 @@ from typing import Any, Iterable, Mapping
 
 from _version import __version__
 from datagram_statistics import DatagramStatistics
+from errors import MigrationError, SchemaChangedError
 from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings
 from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
 from node_load import LoadMonitor
@@ -325,6 +326,9 @@ class Kraken:
         """
         if task.cancelled():
             self.__logger.error("Worker %s was cancelled unexpectedly.", task.get_name())
+        elif isinstance(task.exception(), (MigrationError, SchemaChangedError)):
+            # Not a fault of the worker. The message says what happened and what to do, a traceback does not help.
+            self.__logger.critical("%s", task.exception())
         elif task.exception() is not None:
             self.__logger.error("Worker %s stopped with an error.", task.get_name(), exc_info=task.exception())
         else:
