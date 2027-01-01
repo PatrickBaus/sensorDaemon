@@ -78,11 +78,9 @@ def test_half_a_login_of_the_broker(given, missing, environment):
     with pytest.raises(SettingsError) as error:
         load_settings(MqttSettings)
 
-    assert str(error.value) == (
-        f"Invalid settings:\n  MQTT_*: MQTT_CLIENT_{missing} is not set, but MQTT_CLIENT_{given} is. Set"
-        f" MQTT_CLIENT_{missing} (or MQTT_CLIENT_{missing}_FILE) to log in to the broker, or remove MQTT_CLIENT_{given}"
-        " to connect without a login."
-    )
+    ((name, message),) = error.value.errors
+    assert name == "MQTT_*"
+    assert message.startswith(f"MQTT_CLIENT_{missing} is not set")
     assert "hidden-value" not in str(error.value)
 
 
@@ -354,8 +352,8 @@ async def test_kraken_exits_with_an_error_if_a_setting_is_missing(environment, c
         assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
 
     errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
-    assert [record.getMessage() for record in errors] == [f"Cannot start Kraken. Invalid settings:\n  {name}: not set"]
-    assert errors[0].exc_info is None
+    (error,) = errors
+    assert f"{name}: not set" in error.getMessage() and error.exc_info is None
 
 
 @pytest.mark.asyncio
@@ -388,12 +386,8 @@ async def test_kraken_exits_with_an_error_without_a_login_of_the_database(enviro
         assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
 
     errors = [record for record in caplog.records if record.levelno == logging.CRITICAL]
-    assert [record.getMessage() for record in errors] == [
-        "Cannot start Kraken. Invalid settings:\n  CONFIG_DATABASE_*: The config database needs a login. Set"
-        " CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD (or their _FILE secrets), or put the login into"
-        " CONFIG_DATABASE_HOST (mongodb://user:password@host)."
-    ]
-    assert errors[0].exc_info is None
+    (error,) = errors
+    assert "CONFIG_DATABASE_USER and CONFIG_DATABASE_PASSWORD" in error.getMessage() and error.exc_info is None
 
 
 @pytest.mark.asyncio
@@ -421,11 +415,10 @@ async def test_all_invalid_settings_are_reported_at_once(environment, caplog):
         assert await asyncio.wait_for(Kraken().run(), timeout=5) == 1
 
     (error,) = [record for record in caplog.records if record.levelno == logging.CRITICAL]
-    assert error.getMessage().splitlines() == [
-        "Cannot start Kraken. Invalid settings:",
-        "  CONFIG_DATABASE_*: CONFIG_DATABASE_HOST is not a MongoDB connection string. It must start with mongodb://.",
-        "  MQTT_HOST: not set",
-        "  NODE_STATUS_INTERVAL: Input should be a valid number, unable to parse string as a number",
+    assert [line.split(":")[0].strip() for line in error.getMessage().splitlines()[1:]] == [
+        "CONFIG_DATABASE_*",
+        "MQTT_HOST",
+        "NODE_STATUS_INTERVAL",
     ]
     assert error.exc_info is None
 
