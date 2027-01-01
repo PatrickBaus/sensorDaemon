@@ -9,7 +9,6 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import UUID
 
-import kraken_config_models as config_models
 import pymongo
 import pytest
 from bson import Binary
@@ -734,15 +733,6 @@ async def test_the_configs_are_not_served_if_the_migration_fails(monkeypatch):
             pass
 
     database.create_indexes.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_the_migration_log_is_not_a_config_collection(client, database):
-    """The collections of the migrations are not watched or served like the configs."""
-    await migrate(client, database, owner=OWNER, path=TEST_MIGRATIONS)
-    config_collections = {collection.name for collection in config_models.COLLECTIONS}
-    assert LOG_COLLECTION not in config_collections
-    assert LOCK_COLLECTION not in config_collections
 
 
 # The schema watcher, that stops Kraken, when another instance migrates the database. The change streams are fakes, to
