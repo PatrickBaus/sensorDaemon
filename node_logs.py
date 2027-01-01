@@ -231,7 +231,8 @@ class NodeLogHandler(logging.Handler):
     def restore(self, kind: str, payload: bytes | bytearray | str) -> None:
         """
         Merge a list read from the broker with the entries logged since the start, because the broker keeps the list
-        from before a restart. Invalid lists are ignored.
+        from before a restart. Invalid lists are ignored. Any client of the broker can write the list, so a list, that
+        cannot be published again, is invalid as well.
 
         Parameters
         ----------
@@ -246,7 +247,8 @@ class NodeLogHandler(logging.Handler):
                 isinstance(entry, dict) and isinstance(entry.get("timestamp"), (int, float)) for entry in restored
             ):
                 raise ValueError("Not a list of log entries")
-        except ValueError:
+            json.dumps(restored)  # Raises a ValueError, e.g. if a number is not finite
+        except (ValueError, RecursionError):  # A list, that is nested too deeply, raises a RecursionError
             logging.getLogger(__name__).info(
                 "Ignoring the invalid list of %s of this node stored by the broker.", kind, extra=NOT_PUBLISHED
             )
