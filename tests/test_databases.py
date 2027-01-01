@@ -235,7 +235,7 @@ def tinkerforge_document(**kwargs: Any) -> TinkerforgeSensor[TinkerforgeChannel]
 
 def labnode_document(**kwargs: Any) -> LabnodeSensor[LabnodeChannel]:
     """A LabNode"""
-    channel = LabnodeChannel(sid=0, interval=1, topic="sensors/l", unit="K", timeout=1)
+    channel = LabnodeChannel(sid=-25, interval=1, topic="sensors/l", unit="K", timeout=1)
     return LabnodeSensor[LabnodeChannel].model_validate({"uid": 1, "channels": [channel], "label": "LabNode"} | kwargs)
 
 

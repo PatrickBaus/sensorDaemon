@@ -168,6 +168,13 @@ class LabnodeSensor:
     def _create_config(self, config: dict[str, Any] | None) -> dict[str, Any] | None:
         if config is None:
             return None
+        # The model does not know, which functions a LabNode has. An unknown one would restart the connection over and
+        # over.
+        known = set(self._device.function_ids())
+        unknown = [channel["sid"] for channel in config["channels"] if channel["sid"] not in known]
+        if unknown:
+            self._logger.error("Invalid configuration for %s: unknown sids %s.", self._device, unknown)
+            return None
         try:
             on_connect = tuple(create_device_function(self._device, func_call) for func_call in config["on_connect"])
             config["on_connect"] = on_connect

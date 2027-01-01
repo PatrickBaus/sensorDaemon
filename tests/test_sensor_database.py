@@ -231,10 +231,8 @@ async def test_the_changes_of_the_sensor_collection_are_published(mongodb_databa
         await change(2, lambda: sensors.update_one({"_id": bricklet.id}, {"$set": {"channels.0.retention_days": 30}}))
         # Not published. The next change is.
         await sensors.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
-        await change(
-            4,
-            lambda: sensors.update_one({"_id": bricklet.id}, {"$set": {"type": "labnode", "channels.0.timeout": None}}),
-        )
+        labnode = {"type": "labnode", "channels.0.sid": -1, "channels.0.timeout": None}
+        await change(4, lambda: sensors.update_one({"_id": bricklet.id}, {"$set": labnode}))
         await change(7, lambda: sensors.delete_one({"_id": bricklet.id}))
         await change(9)
     finally:
@@ -319,12 +317,12 @@ async def test_the_duplicates_of_each_index_of_the_sensors_are_logged(daemon_dat
         tinkerforge_document(label="Second", uid=5, channels=[shared]),
         tinkerforge_document(label="Disabled", uid=6, channels=[shared], enabled=False),
         labnode_document(
-            label="Twice", channels=[{"sid": 0, "topic": "sensors/twice", "interval": 1, "timeout": None}]
+            label="Twice", channels=[{"sid": -1, "topic": "sensors/twice", "interval": 1, "timeout": None}]
         ),
     ):
         await insert(daemon_database, sensor)
     await daemon_database.Sensor.update_one(
-        {"label": "Twice"}, {"$push": {"channels": {"sid": 1, "topic": "sensors/twice"}}}
+        {"label": "Twice"}, {"$push": {"channels": {"sid": -2, "topic": "sensors/twice"}}}
     )
     caplog.clear()  # The first connection warns about disabled migrations, if there are any
 
