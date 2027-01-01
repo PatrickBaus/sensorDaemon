@@ -236,6 +236,21 @@ class MQTTParams(BaseModel):
         except ValueError as exc:
             raise ValueError(f"'{value}' is not a valid hostname or list of hostnames. {exc}") from None
 
+    def client(self, host: Broker, identifier: str, **kwargs: Any) -> MqttClient:
+        """
+        Create the client of a connection to the broker `host` with the MQTT client id `identifier`. The other
+        arguments are passed to the client, e.g. the last will.
+        """
+        return MqttClient(
+            identifier=identifier,
+            hostname=host.hostname,
+            port=host.port,
+            tls_context=host.tls_context(self.tls_insecure),
+            username=self.username,
+            password=self.password,
+            **kwargs,
+        )
+
 
 def mqtt_client_id(node_id: UUID | None) -> str:
     """
@@ -437,12 +452,8 @@ class MqttManager:
             await asyncio.sleep(timeout)
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             try:
-                async with MqttClient(
-                    identifier=f"Labkraken-{self.__client_id}_worker-{worker_name}",
-                    hostname=host.hostname,
-                    port=host.port,
-                    tls_context=host.tls_context(self.__broker.tls_insecure),
-                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
+                async with self.__broker.client(
+                    host, f"Labkraken-{self.__client_id}_worker-{worker_name}"
                 ) as mqtt_client:
                     self.__logger.info("Worker (%s): Successfully connected to MQTT broker (%s).", worker_name, host)
                     while "loop not cancelled":
@@ -507,13 +518,8 @@ class MqttManager:
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             address = await node_status.address(host.hostname, host.port)
             try:
-                async with MqttClient(
-                    identifier=f"Labkraken-{self.__client_id}_status",
-                    hostname=host.hostname,
-                    port=host.port,
-                    tls_context=host.tls_context(self.__broker.tls_insecure),
-                    will=node_status.last_will(),
-                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
+                async with self.__broker.client(
+                    host, f"Labkraken-{self.__client_id}_status", will=node_status.last_will()
                 ) as mqtt_client:
                     self.__logger.info(
                         "Worker (%s): Publishing the status of node '%s' to MQTT broker (%s).",
@@ -923,13 +929,7 @@ class PresenceManager:  # pylint: disable=too-many-instance-attributes
             await asyncio.sleep(MqttManager._calculate_timeout(previous_reconnect_attempt, self.__reconnect_interval))
             previous_reconnect_attempt = asyncio.get_running_loop().time()
             try:
-                async with MqttClient(
-                    identifier=f"Labkraken-{self.__client_id}_presence",
-                    hostname=host.hostname,
-                    port=host.port,
-                    tls_context=host.tls_context(self.__broker.tls_insecure),
-                    **self.__broker.model_dump(exclude={"hosts", "tls_insecure"}),
-                ) as mqtt_client:
+                async with self.__broker.client(host, f"Labkraken-{self.__client_id}_presence") as mqtt_client:
                     self.__logger.info(
                         "Worker (%s): Publishing the hosts and devices of this node to MQTT broker (%s).",
                         worker_name,
