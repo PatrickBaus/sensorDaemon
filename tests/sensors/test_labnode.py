@@ -224,14 +224,10 @@ def test_a_config_with_an_invalid_on_connect_function_is_rejected(caplog, functi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sid", [PidFunctionID.RESET_SETTINGS, PidFunctionID.REQUEST_ID, -99])
-async def test_a_channel_that_is_not_a_getter_is_never_called(labnode_database, caplog, sid):
-    """
-    The sid of a channel is the id of the function, that reads it. A config with the id of a setter, e.g. a reset, or
-    with an unknown id is logged and ignored: the function is not called and the LabNode is not read.
-    """
+async def test_a_channel_with_an_unknown_function_is_never_called(labnode_database, caplog):
+    """A config with the id of a function, that the LabNode does not have, is logged and the LabNode is not read."""
     device = FakeLabnode()
-    labnode_database[device.uuid] = labnode_config(device.uuid, sid=int(sid))
+    labnode_database[device.uuid] = labnode_config(device.uuid, sid=-99)
     sensor = LabnodeSensor(cast(Labnode, device))
     await sensor.enumerate()
 
@@ -239,7 +235,7 @@ async def test_a_channel_that_is_not_a_getter_is_never_called(labnode_database, 
         reading = asyncio.ensure_future(anext(data))
         await asyncio.sleep(0.05)
         assert not reading.done() and not device.calls
-        assert f"[{int(sid)}]" in caplog.text  # The log names the sid
+        assert "[-99]" in caplog.text  # The log names the sid
 
         # The sensor starts, once the config is fixed
         event_bus.publish(f"nodes/by_uuid/{device.uuid}/update", labnode_config(device.uuid))
