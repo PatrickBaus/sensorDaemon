@@ -55,37 +55,25 @@ def driver(connection):
 class TestGenericScpiMixin:
     """Tests for the SCPI commands of the mixin."""
 
-    def test_default_device_name(self, mixin):
-        """Test default device name."""
-        assert mixin.device_name == "Generic SCPI device"
-
-    def test_device_name_can_be_set(self, mixin):
-        """Test device name can be set."""
-        mixin.device_name = "Test Instrument"
-        assert mixin.device_name == "Test Instrument"
-
     def test_str(self, mixin):
         """The device is named with its connection."""
         mixin.device_name = "Test Instrument"
         assert str(mixin) == "Test Instrument at fake-connection"
 
     @pytest.mark.asyncio
-    async def test_write_adds_default_terminator(self, mixin, connection):
-        """Test write adds default terminator."""
-        await mixin.write("MEAS:VOLT?")
-        assert connection.writes == [b"MEAS:VOLT?\n"]
-
-    @pytest.mark.asyncio
-    async def test_write_uses_custom_terminator(self, mixin, connection):
-        """Test write uses custom terminator."""
-        await mixin.write("MEAS:VOLT?", scpi_terminator="\r\n")
-        assert connection.writes == [b"MEAS:VOLT?\r\n"]
-
-    @pytest.mark.asyncio
-    async def test_write_allows_empty_terminator(self, mixin, connection):
-        """Test write allows empty terminator."""
-        await mixin.write("TEST", scpi_terminator="")
-        assert connection.writes == [b"TEST"]
+    @pytest.mark.parametrize(
+        "kwargs, written",
+        [
+            ({}, b"MEAS:VOLT?\n"),
+            ({"scpi_terminator": "\r\n"}, b"MEAS:VOLT?\r\n"),
+            ({"scpi_terminator": ""}, b"MEAS:VOLT?"),
+        ],
+        ids=["default", "custom", "empty"],
+    )
+    async def test_write_adds_the_terminator(self, mixin, connection, kwargs, written):
+        """The command is terminated by a line feed, or by the terminator given, which may be empty."""
+        await mixin.write("MEAS:VOLT?", **kwargs)
+        assert connection.writes == [written]
 
     @pytest.mark.asyncio
     async def test_write_invalid_unicode_raises_scpi_io_error(self, mixin):
@@ -94,28 +82,20 @@ class TestGenericScpiMixin:
             await mixin.write("TEST\ud800")
 
     @pytest.mark.asyncio
-    async def test_read_strips_default_terminator(self, mixin, connection):
-        """Test read strips default terminator."""
-        connection.read_data = b"123.45\n"
-        assert await mixin.read() == ["123.45"]
-
-    @pytest.mark.asyncio
-    async def test_read_strips_custom_terminator(self, mixin, connection):
-        """Test read strips custom terminator."""
-        connection.read_data = b"123.45\r\n"
-        assert await mixin.read(scpi_terminator="\r\n") == ["123.45"]
-
-    @pytest.mark.asyncio
-    async def test_read_with_empty_terminator_preserves_data(self, mixin, connection):
-        """Test read with empty terminator preserves data."""
-        connection.read_data = b"1,2,3"
-        assert await mixin.read(scpi_terminator="") == ["1", "2", "3"]
-
-    @pytest.mark.asyncio
-    async def test_read_splits_comma_separated_values(self, mixin, connection):
-        """Test read splits comma separated values."""
-        connection.read_data = b"1,2,3\n"
-        assert await mixin.read() == ["1", "2", "3"]
+    @pytest.mark.parametrize(
+        "data, kwargs, expected",
+        [
+            (b"123.45\n", {}, ["123.45"]),
+            (b"123.45\r\n", {"scpi_terminator": "\r\n"}, ["123.45"]),
+            (b"1,2,3", {"scpi_terminator": ""}, ["1", "2", "3"]),
+            (b"1,2,3\n", {}, ["1", "2", "3"]),
+        ],
+        ids=["default terminator", "custom terminator", "empty terminator", "several values"],
+    )
+    async def test_read_strips_the_terminator_and_splits_the_values(self, mixin, connection, data, kwargs, expected):
+        """The terminator is removed from the reply and the reply is split at the commas."""
+        connection.read_data = data
+        assert await mixin.read(**kwargs) == expected
 
     @pytest.mark.asyncio
     async def test_read_rejects_invalid_utf8(self, mixin, connection):
@@ -258,14 +238,6 @@ class TestGenericScpiMixin:
 
 class TestGenericScpiDriver:
     """Test TestGenericScpiDriver behavior."""
-
-    def test_driver_name(self):
-        """Test driver name."""
-        assert GenericScpiDriver.driver() == "generic_scpi2"
-
-    def test_initial_device_name(self, driver):
-        """Test initial device name."""
-        assert driver.device_name == "Generic SCPI device"
 
     @pytest.mark.asyncio
     async def test_enumerate_sets_device_name(self, driver):

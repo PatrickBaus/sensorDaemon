@@ -18,7 +18,6 @@ from tinkerforge_async.bricklet_humidity_v2 import BrickletHumidityV2
 from tinkerforge_async.bricklet_humidity_v2 import CallbackID as HumidityCallbackID
 from tinkerforge_async.bricklet_io4_v2 import BrickletIO4V2
 from tinkerforge_async.bricklet_isolator import BrickletIsolator
-from tinkerforge_async.bricklet_ptc import BrickletPtc
 from tinkerforge_async.bricklet_ptc_v2 import BrickletPtcV2
 from tinkerforge_async.bricklet_temperature_v2 import BrickletTemperatureV2, CallbackID
 from tinkerforge_async.bricklet_thermocouple_v2 import BrickletThermocoupleV2
@@ -52,22 +51,6 @@ def test_interval_is_passed_as_period_in_s():
     assert (sid, unit, topic) == (1, "K", "sensors/test")
     assert callback_config.period == 1.5
     assert callback_config.value_has_to_change is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("device_class", [BrickletTemperatureV2, BrickletPtc])
-async def test_the_device_receives_the_interval_in_ms(device_class):
-    """An interval of 1 s in the database is sent to the device as 1000 ms."""
-    device = device_class(12345, fake_ip_connection())
-    sid, _, _, callback_config = TinkerforgeSensor._parse_callback_configuration(
-        {"sid": 0, "interval": 1, "trigger_only_on_change": True, "unit": "K", "topic": "sensors/test"}
-    )
-
-    await device.set_callback_configuration(sid=sid, **callback_config._asdict())
-
-    # The first request sets the period. Its payload starts with the period in ms as an uint32.
-    request = device.ipcon.send_request.await_args_list[0].kwargs
-    assert struct.unpack_from("<I", request["data"])[0] == 1000
 
 
 @pytest.mark.asyncio

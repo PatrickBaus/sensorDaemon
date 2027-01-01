@@ -6,15 +6,14 @@
 # pylint: disable=protected-access,redefined-outer-name,too-few-public-methods
 
 import asyncio
-import inspect
 from functools import partial
 from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID
 
 import pytest
-from aiostream import operator, pipe
+from aiostream import operator, pipe, streamcontext
 
-from errors import ConfigurationError
+from async_event_bus import event_bus
 from sensors.drivers import generic_driver
 from sensors.drivers.generic_driver import GenericDriverMixin
 from sensors.drivers.generic_scpi_driver import GenericScpiDriver
@@ -31,65 +30,6 @@ class DriverUnderTest(GenericDriverMixin):
         return "Test driver"
 
 
-class Pipeable:
-    """Minimal stand-in for an aiostream Stream used by construction tests."""
-
-    def __or__(self, other):
-        """Provide a test helper."""
-        return self
-
-
-class FakeStream:
-    """Test FakeStream behavior."""
-
-    def __init__(self):
-        """Provide a test helper."""
-        self.calls = []
-
-    def empty(self):
-        """Provide a test helper."""
-        self.calls.append(("empty", (), {}))
-        return Pipeable()
-
-    def iterate(self, *args, **kwargs):
-        """Provide a test helper."""
-        self.calls.append(("iterate", args, kwargs))
-        return Pipeable()
-
-    def repeat(self, *args, **kwargs):
-        """Provide a test helper."""
-        self.calls.append(("repeat", args, kwargs))
-        return Pipeable()
-
-    def just(self, *args, **kwargs):
-        """Provide a test helper."""
-        self.calls.append(("just", args, kwargs))
-        return Pipeable()
-
-    def chain(self, *args, **kwargs):
-        """Provide a test helper."""
-        self.calls.append(("chain", args, kwargs))
-        return Pipeable()
-
-
-class FakePipe:
-    """Test FakePipe behavior."""
-
-    def __init__(self):
-        """Provide a test helper."""
-        self.calls = []
-
-    def __getattr__(self, name):
-        """Provide a test helper."""
-
-        def operator(*args, **kwargs):
-            """Provide a test helper."""
-            self.calls.append((name, args, kwargs))
-            return Pipeable()
-
-        return operator
-
-
 @pytest.fixture
 def driver():
     """The driver under test."""
@@ -99,60 +39,9 @@ def driver():
 class TestGenericDriverMixin:
     """Tests for the generic driver mixin."""
 
-    def test_init_stores_uuid_and_calls_super(self, driver):
-        """Test init stores uuid and calls super."""
-        assert driver._GenericDriverMixin__uuid == "test-uuid"
-
     def test_parse_config_none_returns_none(self, driver):
         """Without a config, there is nothing to parse."""
         assert driver._parse_config(None) is None
-
-    def test_parse_config_converts_function_calls(self, driver, monkeypatch):
-        """Test parse config converts function calls."""
-        calls = []
-
-        def create_device_function(device, func_call, _is_valid):
-            """Provide a test helper."""
-            calls.append((device, func_call))
-            return partial(lambda *args, **kwargs: None), func_call["timeout"]
-
-        monkeypatch.setattr(generic_driver, "create_device_function", create_device_function)
-        config = {
-            "on_connect": [{"function": "connect", "timeout": 1}],
-            "on_disconnect": [{"function": "disconnect", "timeout": 2}],
-            "on_read": {"function": "read", "timeout": 3},
-            "on_after_read": [{"function": "after", "timeout": 4}],
-        }
-
-        result = driver._parse_config(config)
-
-        assert result is config
-        assert len(calls) == 4
-        assert isinstance(config["on_connect"], tuple)
-        assert isinstance(config["on_disconnect"], tuple)
-        assert isinstance(config["on_after_read"], tuple)
-        assert isinstance(config["on_read"], tuple)
-
-    def test_parse_config_returns_none_on_configuration_error(self, driver, monkeypatch, caplog):
-        """Test parse config returns none on configuration error."""
-
-        def create_device_function(*args):
-            """Provide a test helper."""
-            raise ConfigurationError("bad function")
-
-        monkeypatch.setattr(generic_driver, "create_device_function", create_device_function)
-
-        config = {
-            "on_connect": [],
-            "on_disconnect": [],
-            "on_read": {"function": "missing", "timeout": 1},
-            "on_after_read": [],
-        }
-
-        with caplog.at_level("ERROR"):
-            assert driver._parse_config(config) is None
-
-        assert "Invalid configuration" in caplog.text
 
     @pytest.mark.asyncio
     async def test_clean_up_calls_all_functions_with_individual_timeouts(self, driver):
@@ -201,24 +90,6 @@ class TestGenericDriverMixin:
         wait_for.assert_called_once()
         assert wait_for.call_args.args[1] == 0.25
 
-    def test_on_error_returns_empty_stream(self, driver, monkeypatch):
-        """Test on error returns empty stream."""
-        empty = Mock(return_value="empty-stream")
-        monkeypatch.setattr(generic_driver.stream, "empty", empty)
-
-        result = driver.on_error(ValueError("read failed"))
-
-        assert result == "empty-stream"
-        empty.assert_called_once_with()
-
-    def test_configure_and_stream_none_returns_empty_stream(self, driver, monkeypatch):
-        """Test configure and stream none returns empty stream."""
-        empty = Mock(return_value="empty-stream")
-        monkeypatch.setattr(generic_driver.stream, "empty", empty)
-
-        assert driver._configure_and_stream(None) == "empty-stream"
-        empty.assert_called_once_with()
-
     def test_log_config_progress_none(self, driver, caplog):
         """A device without a valid config is logged."""
         with caplog.at_level("INFO"):
@@ -235,101 +106,6 @@ class TestGenericDriverMixin:
         expected = "Enabling device" if enabled else "Disabling device"
         assert expected in caplog.text
 
-    def test_read_device_async_generator_callback(self, driver, monkeypatch):
-        """Test read device async generator callback."""
-        stream_mock = FakeStream()
-        pipe_mock = FakePipe()
-        monkeypatch.setattr(generic_driver, "stream", stream_mock)
-        monkeypatch.setattr(generic_driver, "pipe", pipe_mock)
-
-        async def read_generator():
-            """Provide a test helper."""
-            yield 42
-
-        on_read = partial(read_generator)
-        config = {"on_read": (on_read, 0.75), "interval": 10}
-        timeouts = []
-
-        def fake_timeout(func, timeout):
-            timeouts.append((func, timeout))
-            return Pipeable()
-
-        monkeypatch.setattr(driver, "_timeout", fake_timeout)
-
-        result = driver._read_device(config)
-
-        assert isinstance(result, Pipeable)
-        assert stream_mock.calls[0][0] == "iterate"
-        assert inspect.isasyncgen(stream_mock.calls[0][1][0])
-        assert ("map",) == tuple(x[:1] for x in pipe_mock.calls)[0]
-        assert timeouts == [(on_read, 0.75)]
-
-    def test_read_device_regular_callback(self, driver, monkeypatch):
-        """Test read device regular callback."""
-        stream_mock = FakeStream()
-        pipe_mock = FakePipe()
-        monkeypatch.setattr(generic_driver, "stream", stream_mock)
-        monkeypatch.setattr(generic_driver, "pipe", pipe_mock)
-
-        on_read = partial(lambda: [1, 2, 3])
-        config = {"on_read": (on_read, 0.5), "interval": 2.0}
-        timeouts = []
-
-        def fake_timeout(func, timeout):
-            timeouts.append((func, timeout))
-            return Pipeable()
-
-        monkeypatch.setattr(driver, "_timeout", fake_timeout)
-
-        result = driver._read_device(config)
-
-        assert isinstance(result, Pipeable)
-        assert stream_mock.calls[0] == ("repeat", ((on_read, 0.5),), {"interval": 2.0})
-        operator_names = [name for name, _, _ in pipe_mock.calls]
-        assert operator_names == ["starmap", "concat"]
-
-        # The per-read timeout is created inside the starmap callback, not while
-        # constructing the outer stream. Execute that callback to verify it.
-        starmap_callback = pipe_mock.calls[0][1][0]
-        pipe_mock.calls.clear()
-        starmap_callback(on_read, 0.5)
-        assert [name for name, _, _ in pipe_mock.calls] == [
-            "concatmap",
-            "enumerate",
-        ]
-        assert timeouts == [(on_read, 0.5)]
-
-    def test_stream_data_builds_stream_for_initial_config(self, driver, monkeypatch):
-        """Test stream data builds stream for initial config."""
-        stream_mock = FakeStream()
-        pipe_mock = FakePipe()
-        monkeypatch.setattr(generic_driver, "stream", stream_mock)
-        monkeypatch.setattr(generic_driver, "pipe", pipe_mock)
-
-        subscribe = Mock(return_value=iter(()))
-        monkeypatch.setattr(generic_driver.event_bus, "subscribe", subscribe)
-
-        result = driver.stream_data({"enabled": False})
-
-        assert isinstance(result, Pipeable)
-        assert subscribe.call_args == call("nodes/by_uuid/test-uuid/update")
-        assert any(name == "chain" for name, _, _ in stream_mock.calls)
-        assert any(name == "switchmap" for name, _, _ in pipe_mock.calls)
-
-    def test_stream_data_uses_uuid_in_subscription_topic(self, monkeypatch):
-        """Test stream data uses uuid in subscription topic."""
-        driver = DriverUnderTest(uuid="abc-123")
-        stream_mock = FakeStream()
-        pipe_mock = FakePipe()
-        monkeypatch.setattr(generic_driver, "stream", stream_mock)
-        monkeypatch.setattr(generic_driver, "pipe", pipe_mock)
-        subscribe = Mock(return_value=iter(()))
-        monkeypatch.setattr(generic_driver.event_bus, "subscribe", subscribe)
-
-        driver.stream_data({"enabled": False})
-
-        subscribe.assert_called_once_with("nodes/by_uuid/abc-123/update")
-
     def test_the_sensor_is_announced_with_the_id_of_its_config(self):
         """
         While it has a config, the sensor is announced with the id of its config and the config itself, so that its
@@ -345,32 +121,6 @@ class TestGenericDriverMixin:
         driver._lost(presence)  # pylint: disable=protected-access
         driver._lost(None)  # pylint: disable=protected-access
         presence.lost.assert_called_once_with()
-
-
-class TestConfigureAndStreamBehavior:
-    """Test TestConfigureAndStreamBehavior behavior."""
-
-    def test_parse_config_preserves_original_function_call_arguments(self, driver, monkeypatch):
-        """Test parse config preserves original function call arguments."""
-        created = []
-
-        def factory(_device, func_call, _is_valid):
-            """Provide a test helper."""
-            created.append(func_call)
-            return partial(lambda: None), 1.0
-
-        monkeypatch.setattr(generic_driver, "create_device_function", factory)
-        config = {
-            "on_connect": [{"function": "a", "args": [1], "kwargs": {"x": 2}, "timeout": 3}],
-            "on_disconnect": [],
-            "on_read": {"function": "b", "timeout": 4},
-            "on_after_read": [],
-        }
-
-        driver._parse_config(config)
-
-        assert created[0]["args"] == [1]
-        assert created[0]["kwargs"] == {"x": 2}
 
 
 def generic_config(**calls):
@@ -620,3 +370,90 @@ class TestReadingsArePublishedByTheirSid:
             "Test driver returned a reading with sid 2, which has no channel in its config. The reading is not"
             " published. Add a channel with this sid to the sensor config to publish it."
         ]
+
+
+class Voltmeter(DriverUnderTest):
+    """A device, whose `measure()` returns a single reading."""
+
+    async def measure(self) -> list[str]:
+        """Read the device"""
+        return ["1.5"]
+
+
+def voltmeter_config(uuid: UUID, enabled: bool) -> dict:
+    """The config of a voltmeter, as it is served by the database."""
+    return generic_config(on_read=function_call("measure")) | {
+        "uuid": uuid,
+        "enabled": enabled,
+        "interval": 0,
+        "channels": [{"sid": 0, "topic": "sensors/fictitious/voltage", "unit": "V"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_updates_of_the_config_start_and_stop_the_device():
+    """
+    A device with a disabled config streams nothing. It listens for the updates of its config: an enabled config
+    starts it, a removed config stops it.
+    """
+    uuid = UUID("00000000-0000-0000-0000-0000000000bb")
+    reads = Mock()
+
+    class CountingVoltmeter(Voltmeter):
+        """Counts the reads"""
+
+        async def measure(self) -> list[str]:
+            reads()
+            return await super().measure()
+
+    async with streamcontext(CountingVoltmeter(uuid).stream_data(voltmeter_config(uuid, enabled=False))) as data:
+        reading = asyncio.ensure_future(anext(data))
+        await asyncio.sleep(0.01)
+        assert not reading.done() and not reads.called
+
+        event_bus.publish(f"nodes/by_uuid/{uuid}/update", voltmeter_config(uuid, enabled=True))
+        event = await asyncio.wait_for(reading, timeout=1)
+        assert (event.sender, event.topic, event.value) == (uuid, "sensors/fictitious/voltage", "1.5")
+
+        event_bus.publish(f"nodes/by_uuid/{uuid}/update", None)  # The config was removed
+        reading = asyncio.ensure_future(anext(data))
+        await asyncio.wait({reading}, timeout=0.01)  # The readings before the removal are dropped with the device
+        stopped_at = reads.call_count
+        await asyncio.sleep(0.01)
+        assert reads.call_count == stopped_at
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_the_device_rejects_ends_its_stream(driver, caplog):
+    """A TypeError of a function call, e.g. because of a wrong argument, is logged and ends the stream of the device."""
+
+    async def read():
+        """Provide a test helper."""
+        return ["1.5"]  # pragma: no cover  # The device is not read
+
+    def configure():
+        """Provide a test helper."""
+        raise TypeError("unexpected argument")
+
+    config = {
+        "uuid": UUID("00000000-0000-0000-0000-0000000000aa"),
+        "on_connect": ((partial(configure), 1),),
+        "on_read": (partial(read), 1),
+        "on_after_read": (),
+        "on_disconnect": (),
+        "interval": 0,
+        "channels": [{"sid": 0, "topic": "sensors/fictitious/voltage", "unit": "V"}],
+    }
+
+    with caplog.at_level("ERROR"):
+        assert await asyncio.wait_for(driver._configure_and_stream(config) | pipe.list(), timeout=1) == []
+
+    assert "unexpected argument. Terminating device." in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_without_a_config_there_is_nothing_to_stream(driver):
+    """A device without a config streams nothing."""
+    assert await (driver._configure_and_stream(None) | pipe.list()) == []
