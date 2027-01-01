@@ -4,7 +4,6 @@ The sensor driver for Tinkerforge bricks and bricklets.
 
 from __future__ import annotations
 
-# pylint: disable=duplicate-code
 import asyncio
 import logging
 import struct

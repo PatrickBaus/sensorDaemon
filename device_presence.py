@@ -68,7 +68,7 @@ class DevicePresence:  # pylint: disable=too-many-instance-attributes
         device without a config is not announced.
     """
 
-    def __init__(  # pylint: disable=too-many-arguments
+    def __init__(
         self,
         host_uuid: UUID,
         driver: str,

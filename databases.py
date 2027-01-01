@@ -350,7 +350,7 @@ class MongoDb:
             )
 
 
-class Context:  # pylint: disable=too-few-public-methods
+class Context:
     """
     The base class of the contexts. A context serves the configs of a collection on the event bus while it is entered.
     """
