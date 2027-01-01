@@ -9,10 +9,9 @@ license = "GPL-3.0-or-later"
 license-files = [
     "LICENSE",
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Development Status :: 5 - Production/Stable",
@@ -31,6 +30,7 @@ dependencies = [
     "gpib-ctypes~=0.3.0",
     "hp3478a-async~=2.1.0",
     "labnode-async~=1.4.0",
+    "lxi-client~=0.1.0",
     "prologix-gpib-async~=1.8.1",
     "pydantic~=2.14.4",
     "pydantic-settings~=2.17.0",

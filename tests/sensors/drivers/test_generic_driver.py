@@ -400,7 +400,7 @@ class TestFunctionsOfTheDrivers:
             (
                 GenericScpiDriver,
                 generic_config(
-                    on_connect=[function_call("write", "*RST"), function_call("query", "*OPC?", length=2)],
+                    on_connect=[function_call("write", "*RST"), function_call("query", "*OPC?")],
                     on_after_read=[function_call("wait_for_opc", timeout=1)],
                     on_disconnect=[function_call("write", cmd="*RST")],
                 ),
@@ -408,7 +408,7 @@ class TestFunctionsOfTheDrivers:
             # The database may contain null instead of empty arguments
             (
                 GenericScpiDriver,
-                generic_config(on_read={"function": "read_number", "args": None, "kwargs": None, "timeout": 1}),
+                generic_config(on_read={"function": "get_id", "args": None, "kwargs": None, "timeout": 1}),
             ),
             # read_all() is an async generator, set_ntc_parameters() a plain method
             (

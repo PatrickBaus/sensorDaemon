@@ -8,7 +8,7 @@ import copy
 import dataclasses
 from decimal import Decimal
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 from uuid import UUID, uuid4
 
 import pytest
@@ -28,8 +28,10 @@ from errors import UnknownDriverError
 from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.hp3478a_driver import Hp3478ADriver
 from sensors.factories.sensor_factory import sensor_factory
-from sensors.transports.ethernet import EthernetTransport
+from sensors.transports import ethernet
+from sensors.transports.ethernet import EthernetTransport, HislipTransport, Vxi11Transport
 from sensors.transports.generic_transport import GenericTransport
+from sensors.transports.gpib_connection import GpibConnection
 from sensors.transports.linux_gpib import LinuxGpibTransport
 from sensors.transports.prologix_ethernet import PrologixEthernetTransport
 from sensors.transports.transport_factory import transport_factory
@@ -284,7 +286,7 @@ def test_the_transports_are_created_with_the_address_of_their_driver(driver):
 
     transport = transport_factory.get(uuid=host.id, **host.model_dump(exclude={"id"}))
 
-    assert transport.uri == ("0" if driver == "linux-gpib" else "127.0.0.1:1234")
+    assert transport.uri == {"linux-gpib": "0", "vxi11": "127.0.0.1"}.get(driver, "127.0.0.1:1234")
 
 
 def test_the_sensor_factory_creates_hp3478a_multimeters():
@@ -331,7 +333,7 @@ async def test_the_devices_of_a_host_stay_offline_after_a_connection_error(gener
         async with transport._stream_data(transport).stream() as streamer:
             await asyncio.wait_for(anext(streamer), timeout=5)
             instrument.close_connections()
-            with pytest.raises(ConnectionError, match="did not reply"):
+            with pytest.raises(ConnectionError, match="closed the connection"):
                 async with asyncio.timeout(5):
                     async for _ in streamer:
                         pass
@@ -408,3 +410,70 @@ async def test_a_device_without_idn_is_announced_with_its_driver():
     assert transport._presence(config, device) is presence  # Reconnected
     scpi_device = sensor_factory.get("generic_scpi2", connection=Mock(), uuid=uuid4())
     assert transport._presence(config, scpi_device).driver == "generic_scpi2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport_class, function, arguments",
+    [
+        (HislipTransport, "connect_hislip", call("192.0.2.1", port=4880)),
+        (Vxi11Transport, "connect_vxi11", call("192.0.2.1")),
+    ],
+)
+async def test_the_protocol_of_a_transport(monkeypatch, transport_class, function, arguments):
+    """Each transport connects with its protocol. It only has a connection, while it is connected."""
+    connect = MagicMock()
+    monkeypatch.setattr(ethernet, function, connect)
+    transport = transport_class(uuid=uuid4(), hostname="192.0.2.1", port=4880, reconnect_interval=1, label="Host")
+    async with transport:
+        assert transport.scpi is connect.return_value.__aenter__.return_value
+        connect.return_value.__aexit__.assert_not_awaited()
+    assert connect.call_args == arguments
+    connect.return_value.__aexit__.assert_awaited_once()
+    with pytest.raises(ConnectionError):
+        _ = transport.scpi
+    await transport.__aexit__(None, None, None)  # Closed already
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport",
+    [
+        LinuxGpibTransport(board=0, pad=5, sad=0, reconnect_interval=1, uuid=uuid4(), label="GPIB"),
+        PrologixEthernetTransport(
+            hostname="127.0.0.1", port=1234, pad=5, sad=0, reconnect_interval=1, uuid=uuid4(), label="GPIB"
+        ),
+    ],
+    ids=["linux-gpib", "prologix"],
+)
+async def test_scpi_via_gpib(monkeypatch, transport):
+    """A SCPI command is written to the GPIB device with a line feed, which is removed from the reply."""
+    written = AsyncMock()
+    monkeypatch.setattr(transport, "write", written)
+    monkeypatch.setattr(transport, "read", AsyncMock(return_value=b"1.5\n"))
+    await transport.scpi.write("CONF:VOLT")
+    assert await transport.scpi.query_bytes(b"MEAS?") == b"1.5"
+    assert written.await_args_list == [call(b"CONF:VOLT\n"), call(b"MEAS?\n")]
+
+
+@pytest.mark.asyncio
+async def test_queries_via_gpib_wait_for_each_other():
+    """Two queries at the same time each get their own reply."""
+    replies: asyncio.Queue[bytes] = asyncio.Queue()
+
+    class Echo:
+        """A GPIB device, that returns each command as its reply"""
+
+        async def write(self, data: bytes) -> None:
+            """Queue the reply"""
+            await asyncio.sleep(0)
+            replies.put_nowait(data)
+
+        async def read(self) -> bytes:
+            """Return the oldest reply"""
+            await asyncio.sleep(0)
+            assert replies.qsize() == 1
+            return replies.get_nowait()
+
+    connection = GpibConnection(Echo())
+    assert await asyncio.gather(connection.query_bytes("A?"), connection.query_bytes("B?")) == [b"A?", b"B?"]

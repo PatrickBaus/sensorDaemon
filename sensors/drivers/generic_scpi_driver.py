@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Iterable, Never, cast
 
 from aiostream import Stream, async_, pipe, stream
+from lxi_client import DeviceError
 
 from data_types import DataEvent
 from device_presence import DevicePresence
@@ -17,19 +18,17 @@ from helper_functions import finally_action, timeout_with_reason
 from sensors.drivers.generic_driver import GenericDriverMixin
 
 if TYPE_CHECKING:
-    from sensors.transports.ethernet import EthernetTransport
+    from sensors.transports.ethernet import LxiTransport
     from sensors.transports.linux_gpib import LinuxGpibTransport
     from sensors.transports.prologix_ethernet import PrologixEthernetTransport
 
 
 class ScpiIoError(ValueError):
-    """Raised if invalid data is either sent by the device or requested to be written to the device"""
+    """Raised if the device sends invalid data or refuses a command"""
 
 
 class GenericScpiMixin:
     """A mixin to add basic SCPI commands and capabilities to a driver."""
-
-    TERMINATOR = "\n"  # The default message terminator (will be encoded to bytes later)
 
     @property
     def device_name(self) -> str:
@@ -46,7 +45,7 @@ class GenericScpiMixin:
         self.__device_name: str | None = name
 
     def __init__(
-        self, connection: EthernetTransport | LinuxGpibTransport | PrologixEthernetTransport, *args: Any, **kwargs: Any
+        self, connection: LxiTransport | LinuxGpibTransport | PrologixEthernetTransport, *args: Any, **kwargs: Any
     ) -> None:
         self._conn = connection
         self.__device_name = None
@@ -65,14 +64,10 @@ class GenericScpiMixin:
         Parameters
         ----------
         timeout: float or None
-            Read timeout in seconds. Use None for an infinite timeout.
+            The timeout in seconds. Use None for an infinite timeout.
         """
-        await self.write("*OPC?")
-        while True:
-            response = await asyncio.wait_for(self.read(), timeout=timeout)
-            if list(response) == ["1"]:
-                return
-            await asyncio.sleep(0.1)
+        async with asyncio.timeout(timeout):
+            await self.query("*OPC?")
 
     async def get_id(self) -> tuple[str, str, str, str]:
         """
@@ -95,85 +90,43 @@ class GenericScpiMixin:
             raise ValueError(f"{idn!r} is not a valid SCPI *IDN reply") from None
         return company_name, model, serial, firmware
 
-    async def read(self, *args: Any, scpi_terminator: str | None = None, **kwargs: Any) -> Iterable[str]:
-        """
-        Read a reply from the device. The connection decides, how much is read: by default up to a line feed.
-
-        Parameters
-        ----------
-        scpi_terminator: str, optional
-            The characters, that are stripped from the end of the reply, by default a line feed. It is not passed to
-            the connection.
-        *args: Any
-            The arguments passed on to the connection object.
-        **kwargs: Any
-            The keyword arguments passed on to the connection object.
-
-        Returns
-        -------
-        iterable of str
-            The data from the device. The data is split at commas.
-        """
-        try:
-            terminator = self.TERMINATOR.encode() if not scpi_terminator else scpi_terminator.encode()
-        except UnicodeEncodeError:
-            self.__logger.warning("Invalid terminator '%r', using default: '%r'", scpi_terminator, self.TERMINATOR)
-            terminator = self.TERMINATOR.encode()
-
-        data = await self._conn.read(*args, **kwargs)
-        if data.endswith(terminator):
-            data = data[: -len(terminator)]
-        try:
-            return data.decode("utf-8").split(",")
-        except UnicodeDecodeError:
-            self.__logger.error("Invalid data read '%r'. This driver requires ASCII or UTF-8 data", data)
-            raise ScpiIoError(f"Received invalid data from device {self}") from None
-
-    async def write(self, cmd: str, scpi_terminator: str | None = None) -> None:
+    async def write(self, cmd: str) -> None:
         """
         Write a command to the device.
 
         Parameters
         ----------
         cmd: str
-            The command to be written.
-        scpi_terminator: str, optional
-            The line terminator of the SCPI device. Omit to use the default, a line feed.
+            The command to be written, without a terminator
         """
-        if scpi_terminator is None:
-            cmd += self.TERMINATOR
-        else:
-            cmd += scpi_terminator
         try:
-            await self._conn.write(cmd.encode())
-        except UnicodeEncodeError:
-            self.__logger.error("Cannot write invalid command '%r'. Use ASCII or UTF-8 strings only.", cmd)
-            raise ScpiIoError(
-                f"Cannot write illegal command {cmd!r} to device {self}",
-            ) from None
+            await self._conn.scpi.write(cmd)
+        except DeviceError as exc:
+            raise ScpiIoError(f"{self} refused the command {cmd!r}: {exc}") from None
 
-    async def query(self, cmd: str, *args: Any, scpi_terminator: str | None = None, **kwargs: Any) -> Iterable[str]:
+    async def query(self, cmd: str) -> list[str]:
         """
         Send a command and read back the response.
 
         Parameters
         ----------
         cmd: str
-            The command to be sent.
-        scpi_terminator: str, optional
-            The line terminator used for sending and receiving. Omit to use the default, a line feed.
-        *args: Any
-            The arguments passed on to the connection object.
-        **kwargs: Any
-            The keyword arguments passed on to the connection object.
+            The command to be sent, without a terminator
 
         Returns
         -------
-        iterable of str
+        list of str
             The result of the query. The result returned by the device is split at commas.
         """
-        await self.write(cmd, scpi_terminator)
-        return await self.read(*args, scpi_terminator=scpi_terminator, **kwargs)
+        try:
+            data = await self._conn.scpi.query_bytes(cmd)
+        except DeviceError as exc:
+            raise ScpiIoError(f"{self} refused the query {cmd!r}: {exc}") from None
+        try:
+            return data.decode("utf-8").split(",")
+        except UnicodeDecodeError:
+            self.__logger.error("Invalid data read '%r'. This driver requires ASCII or UTF-8 data", data)
+            raise ScpiIoError(f"Received invalid data from device {self}") from None
 
     @staticmethod
     def _map_scpi_number_to_decimal(value: str) -> Decimal:
@@ -192,44 +145,21 @@ class GenericScpiMixin:
             return Decimal("-Infinity")
         return result
 
-    async def read_number(self, *args: Any, scpi_terminator: str | None = None, **kwargs: Any) -> Iterable[Decimal]:
+    async def query_number(self, cmd: str) -> Iterable[Decimal]:
         """
-        Read a number from the device.
-
-        Parameters
-        ----------
-        scpi_terminator: str, optional
-            The line terminator. Omit to use the default, a line feed.
-        *args: Any
-            The arguments passed on to the connection object.
-        **kwargs: Any
-            The keyword arguments passed on to the connection object.
-
-        Returns
-        -------
-        iterable of Decimal
-            The number(s) read from the device. This might also be NaN, Infinity, or -Infinity.
-        """
-        return map(self._map_scpi_number_to_decimal, await self.read(*args, scpi_terminator=scpi_terminator, **kwargs))
-
-    async def query_number(self, cmd: str, scpi_terminator: str | None = None) -> Iterable[Decimal]:
-        """
-        Send a command and read back a number.
+        Send a command and read back one or more numbers.
 
         Parameters
         ----------
         cmd: str
-            The command to be sent
-        scpi_terminator: str, optional
-            The line terminator. Omit to use the default, a line feed.
+            The command to be sent, without a terminator
 
         Returns
         -------
         iterable of Decimal
             The number(s) read from the device. This might also be NaN, Infinity, or -Infinity.
         """
-        await self.write(cmd, scpi_terminator)
-        return await self.read_number(scpi_terminator=scpi_terminator)
+        return map(self._map_scpi_number_to_decimal, await self.query(cmd))
 
 
 class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
@@ -248,7 +178,7 @@ class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):
     def __init__(
         self,
         uuid,
-        connection: EthernetTransport | LinuxGpibTransport | PrologixEthernetTransport,
+        connection: LxiTransport | LinuxGpibTransport | PrologixEthernetTransport,
         *_args: Any,
         **_kwargs: Any,
     ) -> None:

@@ -131,6 +131,10 @@ labnode-async==1.4.0 \
     --hash=sha256:4b9d7650b76bead0836a52c6b44dd38164d1c8446fcf177b862d1cb96620b868 \
     --hash=sha256:4c26ca6a6b6847edae337106b604f8c85b9a92057a2e82e68c0f5adefe77cadb
     # via kraken (pyproject.toml)
+lxi-client==0.1.0 \
+    --hash=sha256:7daa277512e86796b74bdcc0cfa010954653da38bcf60480cdc85405346eb475 \
+    --hash=sha256:8799801ab7464eb4eaa47353646593fa96b8f9c0a75b63dceb38a878769e4345
+    # via kraken (pyproject.toml)
 paho-mqtt==2.2.0 \
     --hash=sha256:3243630f7c2b05f71d1de8c6f59865eb04d3a59ae8c866e92377faed6753db4d \
     --hash=sha256:bcf706f03f1f49e0fc3ae166dc7b67ee35463496f8bdfd7c9c36181f6ba635c9

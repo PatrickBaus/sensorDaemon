@@ -11,9 +11,11 @@ from uuid import UUID
 
 from aiostream import pipe, stream
 from async_gpib import AsyncGpib, GpibError
+from lxi_client import Connection
 
 from helper_functions import retry
 from sensors.transports.generic_transport import GenericTransport
+from sensors.transports.gpib_connection import GpibConnection
 
 
 class LinuxGpibTransport(GenericTransport, AsyncGpib):
@@ -41,6 +43,16 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
         """
         return str(self.id)
 
+    @property
+    def scpi(self) -> Connection:
+        """
+        Returns
+        -------
+        Connection
+            The connection used to send SCPI commands
+        """
+        return self.__scpi
+
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
         board: int | str,
@@ -62,6 +74,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             pad=pad,
             sad=sad,
         )
+        self.__scpi = GpibConnection(self)
 
     def stream_data(self):
         """

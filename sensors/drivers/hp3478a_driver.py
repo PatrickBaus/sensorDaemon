@@ -11,7 +11,7 @@ from hp3478a_async import HP_3478A
 from sensors.drivers.generic_driver import GenericDriverMixin
 
 if TYPE_CHECKING:
-    from sensors.transports.ethernet import EthernetTransport
+    from sensors.transports.linux_gpib import LinuxGpibTransport
     from sensors.transports.prologix_ethernet import PrologixEthernetTransport
 
 
@@ -29,6 +29,6 @@ class Hp3478ADriver(GenericDriverMixin, HP_3478A):
         return "hp3478a2"
 
     def __init__(
-        self, uuid, connection: EthernetTransport | PrologixEthernetTransport, *_args: Any, **_kwargs: Any
+        self, uuid, connection: LinuxGpibTransport | PrologixEthernetTransport, *_args: Any, **_kwargs: Any
     ) -> None:
         super().__init__(uuid, connection)

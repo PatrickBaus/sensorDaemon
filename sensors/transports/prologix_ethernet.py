@@ -6,10 +6,12 @@ stream interface of the GenericTransport to the controller of the Prologix libra
 from typing import Any
 from uuid import UUID
 
+from lxi_client import Connection
 from prologix_gpib_async import AsyncPrologixGpibEthernetController
 
 from helper_functions import retry
 from sensors.transports.generic_ethernet_transport import GenericEthernetTransport
+from sensors.transports.gpib_connection import GpibConnection
 
 
 class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEthernetController):
@@ -37,6 +39,16 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
         """
         return f"{self.hostname}:{self.port}"
 
+    @property
+    def scpi(self) -> Connection:
+        """
+        Returns
+        -------
+        Connection
+            The connection used to send SCPI commands
+        """
+        return self.__scpi
+
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # The parameters are coming from a (relational) database
         self,
         hostname: str,
@@ -60,6 +72,7 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
             pad=pad,
             sad=sad,
         )
+        self.__scpi = GpibConnection(self)
 
     def _stream_data(self, transport):
         return super()._stream_data(transport) | retry.pipe((ValueError,), self.reconnect_interval)

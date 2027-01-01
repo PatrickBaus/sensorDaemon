@@ -67,6 +67,8 @@ HOST_ADDRESS_FIELDS: dict[str, tuple[str, ...]] = {
     "tinkerforge2": ("hostname", "port"),
     "labnode": ("hostname", "port"),
     "generic_ethernet2": ("hostname", "port"),
+    "hislip": ("hostname", "port"),
+    "vxi11": ("hostname",),
     "prologix_gpib2": ("hostname", "port", "pad"),
     "linux-gpib": ("board", "pad"),
 }

@@ -10,25 +10,35 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from lxi_client import Connection, DeviceError
 
 from device_presence import DevicePresence
 from sensors.drivers.generic_scpi_driver import GenericScpiDriver, GenericScpiMixin, ScpiIoError
 
 
-class FakeConnection:
-    """A connection, that returns `read_data` on every read and records the data written."""
+class FakeConnection(Connection):
+    """A connection, that returns `reply` to every query and records the messages sent. It can refuse them."""
 
-    def __init__(self, read_data=b""):
-        self.read_data = read_data
-        self.writes = []
+    def __init__(self):
+        self.reply = b""
+        self.messages = []
+        self.error = None
 
-    async def read(self, *args, **kwargs):
-        """Return the data of the device."""
-        return self.read_data
+    @property
+    def scpi(self):
+        """The transport is its own connection."""
+        return self
 
-    async def write(self, data):
-        """Record the data written."""
-        self.writes.append(data)
+    async def write(self, message):
+        """Record the message."""
+        self.messages.append(message)
+        if self.error is not None:
+            raise self.error
+
+    async def query_bytes(self, message):
+        """Record the message and return the reply."""
+        await self.write(message)
+        return self.reply
 
     def __str__(self):
         return "fake-connection"
@@ -70,82 +80,32 @@ class TestGenericScpiMixin:
         assert str(mixin) == "Test Instrument at fake-connection"
 
     @pytest.mark.asyncio
-    async def test_write_adds_default_terminator(self, mixin, connection):
-        """Test write adds default terminator."""
-        await mixin.write("MEAS:VOLT?")
-        assert connection.writes == [b"MEAS:VOLT?\n"]
+    async def test_write(self, mixin, connection):
+        """A command is sent as it is. The connection adds the terminator."""
+        await mixin.write("CONF:VOLT")
+        assert connection.messages == ["CONF:VOLT"]
 
     @pytest.mark.asyncio
-    async def test_write_uses_custom_terminator(self, mixin, connection):
-        """Test write uses custom terminator."""
-        await mixin.write("MEAS:VOLT?", scpi_terminator="\r\n")
-        assert connection.writes == [b"MEAS:VOLT?\r\n"]
+    async def test_query_splits_the_reply(self, mixin, connection):
+        """The reply is split at commas."""
+        connection.reply = b"1,abc,3"
+        assert await mixin.query("MEAS?") == ["1", "abc", "3"]
+        assert connection.messages == ["MEAS?"]
 
     @pytest.mark.asyncio
-    async def test_write_allows_empty_terminator(self, mixin, connection):
-        """Test write allows empty terminator."""
-        await mixin.write("TEST", scpi_terminator="")
-        assert connection.writes == [b"TEST"]
-
-    @pytest.mark.asyncio
-    async def test_write_invalid_unicode_raises_scpi_io_error(self, mixin):
-        """A command, that cannot be encoded, is not written."""
-        with pytest.raises(ScpiIoError, match="Cannot write illegal command"):
-            await mixin.write("TEST\ud800")
-
-    @pytest.mark.asyncio
-    async def test_read_strips_default_terminator(self, mixin, connection):
-        """Test read strips default terminator."""
-        connection.read_data = b"123.45\n"
-        assert await mixin.read() == ["123.45"]
-
-    @pytest.mark.asyncio
-    async def test_read_strips_custom_terminator(self, mixin, connection):
-        """Test read strips custom terminator."""
-        connection.read_data = b"123.45\r\n"
-        assert await mixin.read(scpi_terminator="\r\n") == ["123.45"]
-
-    @pytest.mark.asyncio
-    async def test_read_with_empty_terminator_preserves_data(self, mixin, connection):
-        """Test read with empty terminator preserves data."""
-        connection.read_data = b"1,2,3"
-        assert await mixin.read(scpi_terminator="") == ["1", "2", "3"]
-
-    @pytest.mark.asyncio
-    async def test_read_splits_comma_separated_values(self, mixin, connection):
-        """Test read splits comma separated values."""
-        connection.read_data = b"1,2,3\n"
-        assert await mixin.read() == ["1", "2", "3"]
-
-    @pytest.mark.asyncio
-    async def test_read_rejects_invalid_utf8(self, mixin, connection):
+    async def test_query_rejects_invalid_utf8(self, mixin, connection):
         """A reply, that is not UTF-8, is an error."""
-        connection.read_data = b"\xff\xfe\n"
-        with pytest.raises(ScpiIoError, match="Received invalid data"):
-            await mixin.read()
+        connection.reply = b"\xff\xfe"
+        with pytest.raises(ScpiIoError):
+            await mixin.query("MEAS?")
 
     @pytest.mark.asyncio
-    async def test_read_invalid_terminator_falls_back_to_default(self, mixin, connection, caplog):
-        """A terminator, that cannot be encoded, is replaced by the default with a warning."""
-        connection.read_data = b"123\n"
-        with caplog.at_level("WARNING"):
-            result = await mixin.read(scpi_terminator="\ud800")
-        assert result == ["123"]
-        assert "Invalid terminator" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_query_writes_then_reads(self, mixin, connection):
-        """A query writes the command with the terminator and returns the reply."""
-        connection.read_data = b"42\n"
-        assert await mixin.query("MEAS?") == ["42"]
-        assert connection.writes == [b"MEAS?\n"]
-
-    @pytest.mark.asyncio
-    async def test_query_passes_custom_terminator_to_read_and_write(self, mixin, connection):
-        """The terminator of a query is appended to the command and stripped from the reply."""
-        connection.read_data = b"42\r\n"
-        assert await mixin.query("MEAS?", scpi_terminator="\r\n") == ["42"]
-        assert connection.writes == [b"MEAS?\r\n"]
+    @pytest.mark.parametrize("function", ["write", "query", "query_number"])
+    async def test_a_refused_command_is_invalid_data(self, mixin, connection, function):
+        """If the device refuses a command, the connection still works, so the error does not restart the transport."""
+        connection.error = DeviceError("refused")
+        with pytest.raises(ScpiIoError):
+            await getattr(mixin, function)("MEAS?")
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -173,30 +133,14 @@ class TestGenericScpiMixin:
             GenericScpiMixin._map_scpi_number_to_decimal("not-a-number")
 
     @pytest.mark.asyncio
-    async def test_read_number(self, mixin, connection):
-        """Each field of the reply is converted to a number."""
-        connection.read_data = b"1.5,2.5,-3\n"
-        assert list(await mixin.read_number()) == [Decimal("1.5"), Decimal("2.5"), Decimal("-3")]
-
-    @pytest.mark.asyncio
-    async def test_read_number_passes_custom_terminator(self, mixin, connection):
-        """The terminator is stripped before the numbers are converted."""
-        connection.read_data = b"1.5,2.5\r\n"
-        assert list(await mixin.read_number(scpi_terminator="\r\n")) == [Decimal("1.5"), Decimal("2.5")]
-
-    @pytest.mark.asyncio
     async def test_query_number(self, mixin, connection):
-        """A query for numbers writes the command and converts each field of the reply."""
-        connection.read_data = b"1.25,2.5\n"
-        assert list(await mixin.query_number("MEAS?")) == [Decimal("1.25"), Decimal("2.5")]
-        assert connection.writes == [b"MEAS?\n"]
-
-    @pytest.mark.asyncio
-    async def test_query_number_passes_custom_terminator(self, mixin, connection):
-        """The terminator of a query for numbers is appended to the command and stripped from the reply."""
-        connection.read_data = b"1.25,2.5\r\n"
-        assert list(await mixin.query_number("MEAS?", "\r\n")) == [Decimal("1.25"), Decimal("2.5")]
-        assert connection.writes == [b"MEAS?\r\n"]
+        """Each field of the reply is converted to a number without losing digits."""
+        connection.reply = b"1.25,+2.50000000000000000001E+00, -3\r"
+        assert list(await mixin.query_number("MEAS?")) == [
+            Decimal("1.25"),
+            Decimal("2.50000000000000000001"),
+            Decimal("-3"),
+        ]
 
     @pytest.mark.asyncio
     async def test_get_id(self, mixin):
@@ -223,36 +167,17 @@ class TestGenericScpiMixin:
             await mixin.get_id()
 
     @pytest.mark.asyncio
-    async def test_wait_for_opc_returns_when_ready(self, mixin):
-        """*OPC? is sent and the reply 1 ends the wait."""
-        mixin.write = AsyncMock()
-        mixin.read = AsyncMock(return_value=["1"])
-        await mixin.wait_for_opc()
-        mixin.write.assert_awaited_once_with("*OPC?")
-        mixin.read.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_wait_for_opc_polls_until_ready(self, mixin, monkeypatch):
-        """The reply is read again every 0.1 s, until it is 1."""
-        mixin.write = AsyncMock()
-        mixin.read = AsyncMock(side_effect=[["0"], ["0"], ["1"]])
-        sleep = AsyncMock()
-        monkeypatch.setattr(asyncio, "sleep", sleep)
-        await mixin.wait_for_opc()
-        assert mixin.read.await_count == 3
-        assert sleep.await_count == 2
-        sleep.assert_awaited_with(0.1)
+    async def test_wait_for_opc(self, mixin, connection):
+        """The device answers *OPC?, once it is ready."""
+        connection.reply = b"1"
+        await mixin.wait_for_opc(timeout=5)
+        assert connection.messages == ["*OPC?"]
 
     @pytest.mark.asyncio
     async def test_wait_for_opc_honors_timeout(self, mixin):
-        """A read, that takes longer than the timeout, raises a TimeoutError."""
-        mixin.write = AsyncMock()
-
-        async def never_finishes():
-            await asyncio.sleep(10)
-
-        mixin.read = never_finishes
-        with pytest.raises(asyncio.TimeoutError):
+        """A device, that takes longer than the timeout, raises a TimeoutError."""
+        mixin.query = lambda _: asyncio.sleep(10)
+        with pytest.raises(TimeoutError):
             await mixin.wait_for_opc(timeout=0.001)
 
 
