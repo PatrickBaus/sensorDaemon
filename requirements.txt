@@ -287,9 +287,9 @@ pydantic-core==2.50.5 \
     --hash=sha256:fa66340c6d3e08a276803812e7665312dfc75dd24eedfa8e09f18a0f8e3e0e8f \
     --hash=sha256:feb8c87dbc4684777ddafbf37c922d9e2748272ba61e362ebf85db73ebda6234
     # via pydantic
-pydantic-settings==2.16.4 \
-    --hash=sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75 \
-    --hash=sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508
+pydantic-settings==2.17.0 \
+    --hash=sha256:442b2ec7795f85901d70c3fcea47a9a0abb3627995723af9372010cbc2fa4499 \
+    --hash=sha256:dacbf915aaeb94155d9956269ccb9fce3b755905a67101f90aa4f56904d167c9
     # via kraken (pyproject.toml)
 pymongo==4.20.3 \
     --hash=sha256:06e5badf8ac70af1ef0d27f1c691ce811b9a4d9c4fd59dfd0c72fad84740afaa \
