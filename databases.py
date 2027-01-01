@@ -600,6 +600,9 @@ class Context:  # pylint: disable=too-few-public-methods
                 async with await collection.watch(
                     pipeline, full_document="updateLookup", resume_after=resume_token
                 ) as change_stream:
+                    # The position, at which the change stream was opened. Without it, the changes made after a
+                    # connection loss, that happens before the first change, would be missed.
+                    resume_token = change_stream.resume_token
                     previous_error_code = None
                     self._log_database_error(documents, previous_error_code, 0)
                     async for change in change_stream:
