@@ -299,18 +299,20 @@ def test_the_sensor_factory_creates_hp3478a_multimeters():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "exit_code, removed",
-    [(None, True), (ConnectionResetError("reset"), False), (TimeoutError(), False)],
+    "exit_code, removed, level",
+    [(None, True, "INFO"), (ConnectionResetError("reset"), False, "WARNING"), (TimeoutError(), False, "WARNING")],
     ids=["closed", "reset", "timeout"],
 )
-async def test_the_devices_of_a_host_are_removed_only_if_it_disconnects_gracefully(exit_code, removed):
+async def test_the_devices_of_a_host_are_removed_only_if_it_disconnects_gracefully(exit_code, removed, level, caplog):
     """
     When the connection to a host is closed without an error, all its devices are removed. After an error, they are
-    only offline. The sensors have already gone offline themselves.
+    only offline, and a warning is logged. The sensors have already gone offline themselves.
     """
     transport = EthernetTransport(uuid=uuid4(), hostname="192.0.2.1", port=5025, reconnect_interval=0, label="Host")
     collector, events = await collect_presence_events()
-    GenericTransport._on_disconnect(transport, exit_code)
+    with caplog.at_level("INFO"):
+        GenericTransport._on_disconnect(transport, exit_code)
+    assert [record.levelname for record in caplog.records] == [level]
     await asyncio.sleep(0)
     collector.cancel()
     assert [event for event in events if isinstance(event, DeviceLostEvent)] == [

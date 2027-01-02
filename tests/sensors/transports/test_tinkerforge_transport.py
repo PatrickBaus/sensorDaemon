@@ -596,20 +596,22 @@ def test_the_factory_creates_the_transport_from_the_host_config():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "exit_code, removed",
-    [(None, True), (ConnectionResetError("reset"), False), (TimeoutError(), False)],
+    "exit_code, removed, level",
+    [(None, True, "INFO"), (ConnectionResetError("reset"), False, "WARNING"), (TimeoutError(), False, "WARNING")],
     ids=["closed", "reset", "timeout"],
 )
-async def test_all_devices_of_a_host_are_gone_when_it_disconnects(exit_code, removed):
+async def test_all_devices_of_a_host_are_gone_when_it_disconnects(exit_code, removed, level, caplog):
     """
     When the connection to the host is closed, all its devices are gone. If it was closed without an error, they are
-    removed. After an error, they are only offline.
+    removed. After an error, they are only offline, and a warning is logged.
     """
     host_uuid = uuid4()
     transport = TinkerforgeTransport("192.0.2.1", 4223, reconnect_interval=0, label="Stack", uuid=host_uuid)
     collector, events = await collect_presence_events()
 
-    transport.on_disconnect(exit_code)
+    with caplog.at_level("INFO"):
+        transport.on_disconnect(exit_code)
+    assert [record.levelname for record in caplog.records] == [level]
     await asyncio.sleep(0)
     collector.cancel()
 
