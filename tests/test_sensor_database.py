@@ -55,9 +55,12 @@ async def publish_changes(context: databases.SensorContext, monkeypatch, *change
 
 @pytest.mark.asyncio
 async def test_the_changes_are_published_in_the_form_of_the_type_of_the_sensor(monkeypatch):
-    """The drivers of each type get the changes on the topics, that they listen to. A changed sensor is replaced."""
+    """
+    The drivers of each type get the changes on the topics, that they listen to. A changed sensor is replaced. A sensor,
+    whose config became invalid, is removed.
+    """
     bricklet, labnode, generic = tinkerforge_document(), labnode_document(), generic_document()
-    removed = uuid4()
+    removed, invalid = uuid4(), uuid4()
     published = published_by(monkeypatch)
 
     await publish_changes(
@@ -66,6 +69,7 @@ async def test_the_changes_are_published_in_the_form_of_the_type_of_the_sensor(m
         *[(ChangeType.ADD, sensor) for sensor in (bricklet, labnode, generic)],
         *[(ChangeType.UPDATE, sensor.model_copy(update={"label": "New"})) for sensor in (bricklet, labnode, generic)],
         (ChangeType.REMOVE, removed),
+        (ChangeType.UPDATE, invalid),
     )
 
     assert published == [
@@ -84,6 +88,8 @@ async def test_the_changes_are_published_in_the_form_of_the_type_of_the_sensor(m
         (f"nodes/by_uuid/{generic.host}/add", "config"),
         (f"nodes/by_uuid/{removed}/remove", None),
         (f"nodes/by_uuid/{removed}/update", None),
+        (f"nodes/by_uuid/{invalid}/remove", None),
+        (f"nodes/by_uuid/{invalid}/update", None),
     ]
 
 
