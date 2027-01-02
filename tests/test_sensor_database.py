@@ -31,13 +31,9 @@ from tests.test_databases import (
 TIMEOUT = 10  # in s
 
 
-def published_by(monkeypatch, listening: bool = True) -> list[tuple[str, Any]]:
-    """
-    Record the events published on the event bus. A config is recorded as "config". The drivers of the sensors listen
-    to their updates, unless `listening` is False.
-    """
+def published_by(monkeypatch) -> list[tuple[str, Any]]:
+    """Record the events published on the event bus. A config is recorded as "config"."""
     published: list[tuple[str, Any]] = []
-    monkeypatch.setattr(databases.event_bus, "has_subscribers", lambda topic: listening)
     monkeypatch.setattr(
         databases.event_bus,
         "publish",
@@ -59,7 +55,7 @@ async def publish_changes(context: databases.SensorContext, monkeypatch, *change
 
 @pytest.mark.asyncio
 async def test_the_changes_are_published_in_the_form_of_the_type_of_the_sensor(monkeypatch):
-    """The drivers of each type get the changes on the topics, that they listened to with the old collections."""
+    """The drivers of each type get the changes on the topics, that they listen to. A changed sensor is replaced."""
     bricklet, labnode, generic = tinkerforge_document(), labnode_document(), generic_document()
     removed = uuid4()
     published = published_by(monkeypatch)
@@ -73,15 +69,19 @@ async def test_the_changes_are_published_in_the_form_of_the_type_of_the_sensor(m
     )
 
     assert published == [
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
-        (f"nodes/tinkerforge/{bricklet.uid}/update", "config"),
-        (f"nodes/by_uuid/{labnode.id}/add", "config"),
-        (f"nodes/by_uuid/{generic.host}/add", "config"),
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
         (f"nodes/tinkerforge/{bricklet.uid}/update", "config"),
         (f"nodes/by_uuid/{labnode.id}/update", "config"),
-        (f"nodes/by_uuid/{generic.id}/update", "config"),
-        # The type of a deleted sensor is unknown, so the removal is published in the forms of all types
+        (f"nodes/by_uuid/{generic.host}/add", "config"),
+        # The former type of a sensor is unknown, so the removal is published in the forms of all types
+        (f"nodes/by_uuid/{bricklet.id}/remove", None),
+        (f"nodes/by_uuid/{bricklet.id}/update", None),
+        (f"nodes/tinkerforge/{bricklet.uid}/update", "config"),
+        (f"nodes/by_uuid/{labnode.id}/remove", None),
+        (f"nodes/by_uuid/{labnode.id}/update", None),
+        (f"nodes/by_uuid/{labnode.id}/update", "config"),
+        (f"nodes/by_uuid/{generic.id}/remove", None),
+        (f"nodes/by_uuid/{generic.id}/update", None),
+        (f"nodes/by_uuid/{generic.host}/add", "config"),
         (f"nodes/by_uuid/{removed}/remove", None),
         (f"nodes/by_uuid/{removed}/update", None),
     ]
@@ -100,122 +100,6 @@ async def test_the_drivers_get_the_channels_of_the_sensor(monkeypatch):
     assert [(channel["sid"], channel["topic"], channel["unit"]) for channel in configs[0]["channels"]] == [
         (0, "sensors/g", "V"),
         (1, "sensors/g1", "W"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_an_update_that_changes_nothing_the_daemon_uses_is_not_published(monkeypatch):
-    """
-    E.g. a change of the fields of another program, which the models ignore, or of the time of the last change only,
-    does not reconfigure the sensor. A change after a removal is published again.
-    """
-    labnode = labnode_document()
-    published = published_by(monkeypatch)
-
-    await publish_changes(
-        databases.SensorContext(MagicMock()),
-        monkeypatch,
-        (ChangeType.ADD, labnode),
-        (ChangeType.UPDATE, labnode.model_copy()),
-        (ChangeType.UPDATE, labnode.model_copy(update={"date_modified": labnode.date_modified.replace(year=2030)})),
-        (ChangeType.UPDATE, labnode.model_copy(update={"enabled": False})),
-        (ChangeType.REMOVE, labnode.id),
-        (ChangeType.UPDATE, labnode.model_copy(update={"enabled": False})),
-    )
-
-    assert published == [
-        (f"nodes/by_uuid/{labnode.id}/add", "config"),
-        (f"nodes/by_uuid/{labnode.id}/update", "config"),
-        (f"nodes/by_uuid/{labnode.id}/remove", None),
-        (f"nodes/by_uuid/{labnode.id}/update", None),
-        (f"nodes/by_uuid/{labnode.id}/update", "config"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_sensor_whose_type_changes_is_removed_and_added_again(monkeypatch):
-    """The drivers of the old type drop the config, the transport or driver of the new type gets a new sensor."""
-    labnode = labnode_document()
-    generic = generic_document(id=labnode.id)
-    published = published_by(monkeypatch)
-
-    await publish_changes(
-        databases.SensorContext(MagicMock()),
-        monkeypatch,
-        (ChangeType.ADD, labnode),
-        (ChangeType.UPDATE, generic),
-    )
-
-    assert published == [
-        (f"nodes/by_uuid/{labnode.id}/add", "config"),
-        (f"nodes/by_uuid/{labnode.id}/remove", None),
-        (f"nodes/by_uuid/{labnode.id}/update", None),
-        (f"nodes/by_uuid/{generic.host}/add", "config"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_generic_sensor_whose_host_or_driver_changes_is_removed_and_added_again(monkeypatch):
-    """
-    The driver of a generic sensor is created by the transport of its host. A sensor, that moves to another host or
-    gets another driver, is removed, then added to its host. So is a sensor, whose host and driver are not known.
-    """
-    generic = generic_document()
-    moved = generic.model_copy(update={"host": uuid4()})
-    other_driver = moved.model_copy(update={"driver": "hp3478a2"})
-    unknown = generic_document()
-    published = published_by(monkeypatch)
-
-    await publish_changes(
-        databases.SensorContext(MagicMock()),
-        monkeypatch,
-        (ChangeType.ADD, generic),
-        (ChangeType.UPDATE, moved),
-        (ChangeType.UPDATE, other_driver),
-        (ChangeType.UPDATE, other_driver.model_copy(update={"label": "New"})),
-        (ChangeType.UPDATE, unknown),
-    )
-
-    assert published == [
-        (f"nodes/by_uuid/{generic.host}/add", "config"),
-        (f"nodes/by_uuid/{generic.id}/remove", None),
-        (f"nodes/by_uuid/{generic.id}/update", None),
-        (f"nodes/by_uuid/{moved.host}/add", "config"),
-        (f"nodes/by_uuid/{generic.id}/remove", None),
-        (f"nodes/by_uuid/{generic.id}/update", None),
-        (f"nodes/by_uuid/{moved.host}/add", "config"),
-        (f"nodes/by_uuid/{generic.id}/update", "config"),  # Only the label changed: the driver takes the new config
-        (f"nodes/by_uuid/{unknown.id}/remove", None),
-        (f"nodes/by_uuid/{unknown.id}/update", None),
-        (f"nodes/by_uuid/{unknown.host}/add", "config"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_generic_sensor_without_a_driver_is_added_again(monkeypatch):
-    """
-    If no driver listens to the updates of a generic sensor, e.g. because its config was invalid, when its host was
-    connected, an update is published to the transport of its host instead, even if it restores the config known last.
-    The sensors of the other types are found by their devices.
-    """
-    generic, labnode = generic_document(), labnode_document()
-    published = published_by(monkeypatch, listening=False)
-
-    await publish_changes(
-        databases.SensorContext(MagicMock()),
-        monkeypatch,
-        (ChangeType.ADD, generic),
-        (ChangeType.UPDATE, generic.model_copy()),
-        (ChangeType.ADD, labnode),
-        (ChangeType.UPDATE, labnode.model_copy()),
-    )
-
-    assert published == [
-        (f"nodes/by_uuid/{generic.host}/add", "config"),
-        (f"nodes/by_uuid/{generic.id}/remove", None),
-        (f"nodes/by_uuid/{generic.id}/update", None),
-        (f"nodes/by_uuid/{generic.host}/add", "config"),
-        (f"nodes/by_uuid/{labnode.id}/add", "config"),
     ]
 
 
@@ -242,35 +126,10 @@ async def test_the_queries_select_the_type_of_the_sensor(mongodb_database):
 
 
 @pytest.mark.asyncio
-async def test_an_update_of_a_queried_config_is_compared_to_it(mongodb_database, monkeypatch):
-    """A config served by a query is the config of the sensor, so an update, that changes nothing, is not published."""
-    await insert(mongodb_database, tinkerforge_document())
-    # As read from the database, e.g. by the change stream. It stores the times in ms.
-    bricklet = config_models.SENSOR_ADAPTER.validate_python(await mongodb_database.Sensor.find_one())
-    assert isinstance(bricklet, config_models.TinkerforgeSensor)
-    context = databases.SensorContext(mongodb_database)
-
-    async with context:
-        await event_bus.call("db_tinkerforge_sensors/get_config", bricklet.uid)
-        published = published_by(monkeypatch)
-        await publish_changes(
-            context,
-            monkeypatch,
-            (ChangeType.UPDATE, bricklet.model_copy()),
-            (ChangeType.UPDATE, bricklet.model_copy(update={"uid": 54321})),
-        )
-
-    assert published == [
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
-        ("nodes/tinkerforge/54321/update", "config"),
-    ]
-
-
-@pytest.mark.asyncio
 async def test_the_changes_of_the_sensor_collection_are_published(mongodb_database, monkeypatch):
     """
-    End to end: the context watches the collection Sensor and publishes its changes. A change of a field of another
-    program, e.g. of a channel, is not published, a change of the type is a removal followed by an addition.
+    End to end: the context watches the collection Sensor and publishes its changes. A change of the time of the last
+    change only is not published. Any other change is a removal followed by an addition.
     """
     published: list[tuple[str, Any]] = []
     changed = asyncio.Event()
@@ -295,29 +154,26 @@ async def test_the_changes_of_the_sensor_collection_are_published(mongodb_databa
         if update is not None:
             await update()
 
+    saved = {"date_modified": bricklet.date_modified.replace(year=2030)}
+    labnode = {"type": "labnode", "channels.0.sid": -1, "channels.0.timeout": None}
     try:
         await insert(mongodb_database, bricklet)
-        await change(2, lambda: sensors.update_one({"_id": bricklet.id}, {"$set": {"channels.0.retention_days": 30}}))
-        # Not published. The next change is.
-        await sensors.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"}})
-        labnode = {"type": "labnode", "channels.0.sid": -1, "channels.0.timeout": None}
-        await change(4, lambda: sensors.update_one({"_id": bricklet.id}, {"$set": labnode}))
+        await change(1, lambda: sensors.update_one({"_id": bricklet.id}, {"$set": saved}))  # Not published
+        await sensors.update_one({"_id": bricklet.id}, {"$set": {"label": "Renamed"} | saved})
+        await change(4, lambda: sensors.update_one({"_id": bricklet.id}, {"$set": labnode | saved}))
         await change(7, lambda: sensors.delete_one({"_id": bricklet.id}))
         await change(9)
     finally:
         monitor.cancel()
 
+    removal = [(f"nodes/by_uuid/{bricklet.id}/remove", None), (f"nodes/by_uuid/{bricklet.id}/update", None)]
     assert published == [
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
         (f"nodes/tinkerforge/{bricklet.uid}/update", "tinkerforge"),
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
+        *removal,
         (f"nodes/tinkerforge/{bricklet.uid}/update", "tinkerforge"),
-        # The bricklet became a LabNode
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
-        (f"nodes/by_uuid/{bricklet.id}/update", None),
-        (f"nodes/by_uuid/{bricklet.id}/add", "labnode"),
-        (f"nodes/by_uuid/{bricklet.id}/remove", None),
-        (f"nodes/by_uuid/{bricklet.id}/update", None),
+        *removal,
+        (f"nodes/by_uuid/{bricklet.id}/update", "labnode"),  # The bricklet became a LabNode
+        *removal,
     ]
 
 

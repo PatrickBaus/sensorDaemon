@@ -194,7 +194,7 @@ async def test_a_labnode_without_config_waits_for_one(labnode_database):
         (entry,) = [entry for entry in sensor_registry.sensors if entry.uuid == device.uuid]
         assert (entry.driver, entry.host, entry.configured) == ("labnode", host_uuid, False)
 
-        event_bus.publish(f"nodes/by_uuid/{device.uuid}/add", labnode_config(device.uuid))
+        event_bus.publish(f"nodes/by_uuid/{device.uuid}/update", labnode_config(device.uuid))
         assert (await asyncio.wait_for(reading, timeout=3)).value == Decimal(1)
         assert entry.configured and entry.enabled
 

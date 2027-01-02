@@ -530,7 +530,24 @@ class Context:
         return config
 
     @staticmethod
-    def _parse_change(documents: Documents, change: dict[str, Any]) -> tuple[ChangeType, UUID | BaseModel] | None:
+    def _is_only_saved(update: dict[str, Any]) -> bool:
+        """
+        Return whether an update only sets the time of the last change. The config itself is the same, so its sensor or
+        host must not be interrupted.
+
+        Parameters
+        ----------
+        update: dict
+            The fields changed by the update, the `updateDescription` of the change stream event
+        """
+        return (
+            update["updatedFields"].keys() == {"date_modified"}
+            and not update["removedFields"]
+            and not update.get("truncatedArrays")
+        )
+
+    @classmethod
+    def _parse_change(cls, documents: Documents, change: dict[str, Any]) -> tuple[ChangeType, UUID | BaseModel] | None:
         """
         Convert a change stream event to a change type and either the new document or the uuid of the deleted
         document.
@@ -556,6 +573,8 @@ class Context:
             return ChangeType.REMOVE, change["documentKey"]["_id"]
         if change["operationType"] == "update" and change["fullDocument"] is None:
             # The document was deleted, before the database looked it up for this event. The delete event follows.
+            return None
+        if change["operationType"] == "update" and cls._is_only_saved(change["updateDescription"]):
             return None
         if change["operationType"] in ("update", "replace"):
             return ChangeType.UPDATE, documents.validate(change["fullDocument"])
@@ -752,10 +771,7 @@ class SensorContext(Context):
     event bus, monitors the changes of the collection and publishes them onto the event bus, in the form the drivers of
     the type of the sensor expect.
 
-    A sensor, whose type changes, is removed and added again with its new type. So is a generic sensor, whose host or
-    driver changes, and one, that no driver listens for, e.g. because its config was invalid: the transport of its host
-    creates its driver. A change, that leaves the config of a sensor unchanged, e.g. of the fields of another program,
-    which the models of the daemon do not know, is not published, so that the sensor is not reconfigured.
+    A sensor, that changes, is removed and added again.
     """
 
     # The topics of the event bus, that serve the configs of the sensors of each type
@@ -767,9 +783,6 @@ class SensorContext(Context):
 
     def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
         super().__init__(topic="db_sensors", database=database)
-        # The config of each sensor, that was served or published last, by the id of the sensor, without the time of
-        # the last change. It is compared to the config of a change.
-        self.__configs: dict[UUID, dict[str, Any]] = {}
 
     async def __aenter__(self) -> Self:
         event_bus.register(self.TOPICS["tinkerforge"] + "/get_config", self.__get_tinkerforge_config)
@@ -784,11 +797,6 @@ class SensorContext(Context):
     ) -> None:
         for topic in self.TOPICS.values():
             event_bus.unregister(topic + "/get_config")
-
-    @staticmethod
-    def _compared(sensor: Sensor) -> dict[str, Any]:
-        """The fields of a sensor, that its drivers use. The time of the last change is left out."""
-        return sensor.model_dump(exclude={"date_modified"})
 
     async def __get_config(self, query: dict[str, Any], name: str) -> dict[str, Any] | None:
         """
@@ -810,7 +818,6 @@ class SensorContext(Context):
         if sensor is None:
             return None
         assert isinstance(sensor, (TinkerforgeSensor, LabnodeSensor, GenericSensor))
-        self.__configs[sensor.id] = self._compared(sensor)
         return self._config(sensor)
 
     async def __get_tinkerforge_config(self, uid: int) -> dict[str, Any] | None:
@@ -871,53 +878,21 @@ class SensorContext(Context):
         event_bus.publish(f"nodes/by_uuid/{uuid}/remove", None)
         event_bus.publish(f"nodes/by_uuid/{uuid}/update", None)
 
-    def _publish(self, change_type: ChangeType, sensor: Sensor) -> None:
-        """Publish a new or changed config in the form, that the drivers of the type of the sensor expect."""
+    def _publish_add(self, sensor: Sensor) -> None:
+        """Publish the config of a sensor in the form, that the drivers of its type expect."""
         config = self._config(sensor)
         if isinstance(sensor, TinkerforgeSensor):
-            # The uid may have changed: the bricklet with the old uid drops the config, the one with the new uid,
-            # if any, takes it
-            event_bus.publish(f"nodes/by_uuid/{sensor.id}/remove", None)
             event_bus.publish(f"nodes/tinkerforge/{sensor.uid}/update", config)
         elif isinstance(sensor, LabnodeSensor):
-            event_bus.publish(
-                f"nodes/by_uuid/{sensor.id}/{'add' if change_type == ChangeType.ADD else 'update'}", config
-            )
-        elif change_type == ChangeType.ADD:
-            # A new generic sensor is created by the transport of its host
-            event_bus.publish(f"nodes/by_uuid/{sensor.host}/add", config)
-        else:
             event_bus.publish(f"nodes/by_uuid/{sensor.id}/update", config)
-
-    @staticmethod
-    def _is_replaced(previous: dict[str, Any] | None, sensor: Sensor) -> bool:
-        """
-        Return whether a changed sensor needs new drivers: its type changed, or it is a generic sensor, that cannot take
-        the change in place. The driver of a generic sensor is created by the transport of its host, when the sensor is
-        added, and listens to the updates of the sensor from then on. So the sensor is added again, if its host or
-        driver changed, if they are not known, or if no driver listens, e.g. because the config of the sensor was
-        invalid, when its host was connected.
-
-        Parameters
-        ----------
-        previous: dict or None
-            The config of the sensor, that was served or published last. None, if there is none.
-        sensor: Sensor
-            The changed sensor
-        """
-        if previous is not None and previous["type"] != sensor.type:
-            return True
-        if not isinstance(sensor, GenericSensor):
-            return False
-        return (
-            previous is None
-            or (previous["host"], previous["driver"]) != (sensor.host, sensor.driver)
-            or not event_bus.has_subscribers(f"nodes/by_uuid/{sensor.id}/update")
-        )
+        else:
+            # A generic sensor is created by the transport of its host
+            event_bus.publish(f"nodes/by_uuid/{sensor.host}/add", config)
 
     async def monitor_changes(self, timeout: float) -> None:
         """
-        Push changes from the database onto the event_bus.
+        Push changes from the database onto the event_bus. A changed sensor is removed and added again, because its
+        type, uid, host or driver may have changed.
 
         Parameters
         ----------
@@ -929,21 +904,12 @@ class SensorContext(Context):
             if change_type == ChangeType.REMOVE:
                 # A deleted document only carries its id
                 assert isinstance(change, UUID)
-                self.__configs.pop(change, None)
                 self._publish_remove(change)
                 continue
             assert isinstance(change, (TinkerforgeSensor, LabnodeSensor, GenericSensor))
-            previous = self.__configs.get(change.id)
-            compared = self._compared(change)
-            replaced = change_type == ChangeType.UPDATE and self._is_replaced(previous, change)
-            if change_type == ChangeType.UPDATE and compared == previous and not replaced:
-                continue  # Nothing the daemon uses has changed
-            self.__configs[change.id] = compared
-            if replaced:
-                # The drivers of the sensor drop the config, then the sensor is added like a new one
+            if change_type == ChangeType.UPDATE:
                 self._publish_remove(change.id)
-                change_type = ChangeType.ADD
-            self._publish(change_type, change)
+            self._publish_add(change)
 
 
 CONTEXTS = {
