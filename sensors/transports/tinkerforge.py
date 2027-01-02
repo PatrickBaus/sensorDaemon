@@ -123,7 +123,8 @@ class TinkerforgeTransport(IPConnectionAsync):
         exit_code: Exception or None
             The error, that closed the connection, or None if it was closed on purpose
         """
-        logging.getLogger(__name__).info(
+        logging.getLogger(__name__).log(
+            logging.INFO if exit_code is None else logging.WARNING,
             "Disconnected from Tinkerforge host at %s (%s). Reason: %s.",
             self.uri,
             self.label,

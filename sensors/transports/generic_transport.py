@@ -199,7 +199,8 @@ class GenericTransport(ABC):
         exit_code: Exception or None
             The error, that closed the connection, or None if it was closed on purpose
         """
-        logging.getLogger(__name__).info(
+        logging.getLogger(__name__).log(
+            logging.INFO if exit_code is None else logging.WARNING,
             "Disconnected from %s at %s (%s). Reason: %s.",
             transport.name,
             transport.uri,
