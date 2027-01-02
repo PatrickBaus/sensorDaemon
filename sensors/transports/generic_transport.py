@@ -210,6 +210,27 @@ class GenericTransport(ABC):
         sensor_registry.set_host_connected(transport.uuid, False)
         event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=transport.uuid, removed=exit_code is None))
 
+    @staticmethod
+    def _on_connection_error(transport: Any, exc: Exception) -> None:
+        """
+        Called when the connection to the host cannot be established.
+
+        Parameters
+        ----------
+        transport: GenericTransport
+            The transport
+        exc: Exception
+            The reason
+        """
+        logging.getLogger(__name__).warning(
+            "Failed to connect to %s at %s (%s). Retrying in %.0f s. Reason: %s",
+            transport.name,
+            transport.uri,
+            transport.label,
+            transport.reconnect_interval,
+            describe_exit(exc),
+        )
+
     def _stream_with_reconnect(self, connection_error: type[Exception]) -> Stream:
         """
         Connect to the host and stream the data of its devices. The connection is restarted after a connection error or
@@ -256,14 +277,7 @@ class GenericTransport(ABC):
                 transport,
                 on_enter=lambda: self._on_connect(transport),
                 on_exit=lambda exit_code: self._on_disconnect(transport, exit_code),
-                on_error=lambda exc: logging.getLogger(__name__).warning(
-                    "Failed to connect to %s at %s (%s). Retrying in %.0f s. Reason: %s",
-                    transport.name,
-                    transport.uri,
-                    transport.label,
-                    self.reconnect_interval,
-                    describe_exit(exc),
-                ),
+                on_error=lambda exc: self._on_connection_error(transport, exc),
             )
         )
         return config_stream

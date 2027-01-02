@@ -7,6 +7,7 @@ import asyncio
 import dataclasses
 from decimal import Decimal
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -20,6 +21,7 @@ from errors import SensorNotReady
 from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.labnode import LabnodeSensor
 from sensors.transports.labnode import LabnodeTransport
+from tests.presence_events import collect_presence_events
 
 
 class FakeLabnode:
@@ -144,7 +146,7 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     await asyncio.gather(collector, return_exceptions=True)
 
     # The host was served and connected. The LabNode was found by the transport, as not configured, then announced again
-    # with the label and enabled flag of its config. It is gone, when the connection is closed.
+    # with the label and enabled flag of its config. It is removed, when the connection is closed.
     # pylint: disable-next=unbalanced-tuple-unpacking  # The events are received by the collector
     served, connected_state, found_event, configured_event, disconnected, lost, released = received
     assert isinstance(served, HostStateEvent) and not served.connected
@@ -162,7 +164,7 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     assert configured_event == dataclasses.replace(
         found_event, label="Test LabNode", enabled=True, configured=True, timestamp=configured_event.timestamp
     )
-    assert lost == DeviceLostEvent(host_uuid=transport.host_uuid)
+    assert lost == DeviceLostEvent(host_uuid=transport.host_uuid, removed=True)
     assert released == HostReleasedEvent(host_uuid=transport.host_uuid)
 
     assert [(event.sender, event.sid, event.topic, event.value, event.unit) for event in events] == [
@@ -172,6 +174,44 @@ async def test_the_transport_streams_the_data_of_the_labnode(labnode_database): 
     assert device.calls[0] == ("set_kp", (2,))
     assert not transport.connected  # disconnected when the stream is closed
     assert (LabnodeTransport.driver(), transport.uri, transport.label) == ("labnode", "192.0.2.1:4223", "LabNode")
+
+
+@pytest.mark.asyncio
+async def test_a_labnode_that_cannot_be_reached_is_not_disconnected(labnode_database, monkeypatch, caplog):
+    """An attempt to connect, that fails, is logged as a warning. The host was never connected, so nothing is lost."""
+    device = FakeLabnode()
+    labnode_database[device.uuid] = labnode_config(device.uuid)
+    transport = FakeLabnodeTransport(device)
+    monkeypatch.setattr(
+        FakeLabnodeTransport, "__aenter__", AsyncMock(side_effect=[ConnectionRefusedError("refused"), device])
+    )
+    collector, events = await collect_presence_events()
+
+    with caplog.at_level("WARNING"):
+        async with streamcontext(transport.stream_data()) as data:
+            assert (await asyncio.wait_for(anext(data), timeout=3)).sender == device.uuid
+            collector.cancel()
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert not [event for event in events if isinstance(event, DeviceLostEvent)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ConnectionResetError("reset"), TimeoutError()], ids=["reset", "timeout"])
+async def test_a_labnode_is_offline_after_a_connection_error(labnode_database, caplog, error):
+    """If the connection is lost, a warning is logged and the LabNode is only offline, not removed."""
+    device = FakeLabnode()
+    labnode_database[device.uuid] = labnode_config(device.uuid)
+    device.get_by_function_id = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+    transport = FakeLabnodeTransport(device)
+    collector, events = await collect_presence_events()
+
+    with caplog.at_level("WARNING"), pytest.raises(type(error)):
+        await asyncio.wait_for(transport._stream_data(transport) | pipe.list(), timeout=3)
+    await asyncio.sleep(0)
+    collector.cancel()
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert events[-1] == DeviceLostEvent(host_uuid=transport.host_uuid)
+    assert not transport.connected
 
 
 @pytest.mark.asyncio

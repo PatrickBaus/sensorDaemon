@@ -208,13 +208,12 @@ publishing empty retained messages. A device that is lost because of an error on
 | Its sensor config is removed. A Tinkerforge sensor config, that is changed in the database, is removed and added again, so its messages are deleted and published again. | deleted |
 | The same device is found by another host of this node, e.g. a bricklet, that was moved to another brick daemon, or a device with the same uid, that takes over. | deleted on the old host |
 | A Tinkerforge brick daemon reports the brick or bricklet as disconnected, e.g. because it was unplugged. | deleted |
-| The connection to a Tinkerforge or generic (Ethernet, GPIB) host is closed without an error. This happens when the node closes it itself, e.g. because the host config changed or was removed, or the transport was cancelled. | all devices of the host deleted |
+| The connection to a Tinkerforge, LabNode or generic (Ethernet, GPIB) host is closed without an error. This happens when the node closes it itself, e.g. because the host config changed or was removed, or the transport was cancelled. | all devices of the host deleted |
 | The host is no longer served by this node, see above. | all devices of the host deleted |
 | The connection to the host fails, e.g. a timeout, a connection reset or a host that closed the connection. | offline |
 | A sensor stops because of an error, e.g. a timeout of the device or invalid data. | offline |
 | A Tinkerforge bricklet is reset and enumerated again. Its sensor is replaced by a new one. | offline, then online again |
 | A Tinkerforge bricklet is reset without being enumerated again, or it rejects requests, e.g. in bootloader mode while it is flashed. Its sensor configures it again, when it is back. | unchanged |
-| The connection to an APQ LabNode is closed for whatever reason. Its transport cannot tell a clean close from an error. | offline |
 
 A device, that moved to a host of another node, is deleted on the old node, if the old host reported it as
 disconnected, e.g. an unplugged bricklet. Otherwise, e.g. if the old host was switched off, it stays offline on the old

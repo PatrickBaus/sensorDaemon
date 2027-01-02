@@ -3,18 +3,15 @@ This is a wrapper for the Ethernet connection of an APQ LabNode. It wraps the La
 interface via GenericEthernetTransport.
 """
 
-import logging
 from typing import Any
 from uuid import UUID
 
-from aiostream import async_, pipe
+from aiostream import Stream, async_, pipe, stream
 from labnode_async import IPConnection as LabnodeIPConnection
+from labnode_async.labnode import Labnode
 
-from async_event_bus import event_bus
-from data_types import PRESENCE_EVENT_TOPIC, DeviceLostEvent
 from device_presence import DevicePresence
 from helper_functions import with_context
-from sensor_registry import sensor_registry
 from sensors.drivers.labnode import LabnodeSensor
 from sensors.transports.generic_ethernet_transport import GenericEthernetTransport
 
@@ -75,24 +72,31 @@ class LabnodeTransport(GenericEthernetTransport, LabnodeIPConnection):
         presence.update(sensor.uuid)
         return presence
 
-    def on_connect(self) -> None:
-        """Called when the connection to the LabNode is established."""
-        logging.getLogger(__name__).info("Connected to APQ LabNode at %s (%s).", self.uri, self.label)
-        sensor_registry.set_host_connected(self.uuid, True)
+    def _stream_labnode(self, labnode: Labnode) -> Stream:
+        """
+        Stream the data of the LabNode.
 
-    def on_disconnect(self) -> None:
-        """Called when the connection to the LabNode is closed for whatever reason. The LabNode is gone."""
-        logging.getLogger(__name__).info("Disconnected from APQ LabNode at %s (%s).", self.uri, self.label)
-        sensor_registry.set_host_connected(self.uuid, False)
-        event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=self.uuid))
+        Parameters
+        ----------
+        labnode: Labnode
+            The connected LabNode
 
-    def _stream_data(self, transport):
-        config_stream = (
-            with_context(transport, on_exit=transport.on_disconnect)
-            | pipe.action(lambda _: transport.on_connect())
-            | pipe.map(lambda device: LabnodeSensor(device, host=transport.uuid))
+        Returns
+        -------
+        Stream of DataEvent
+            The data of the LabNode
+        """
+        return (
+            stream.just(LabnodeSensor(labnode, host=self.uuid))
             | pipe.action(async_(lambda sensor: sensor.enumerate()))
-            | pipe.switchmap(lambda sensor: sensor.stream_data(transport.notify_presence(sensor)))
+            | pipe.switchmap(lambda sensor: sensor.stream_data(self.notify_presence(sensor)))
         )
 
-        return config_stream
+    def _stream_data(self, transport):
+        return with_context(
+            transport,
+            self._stream_labnode,
+            on_enter=lambda: self._on_connect(transport),
+            on_exit=lambda exit_code: self._on_disconnect(transport, exit_code),
+            on_error=lambda exc: self._on_connection_error(transport, exc),
+        )

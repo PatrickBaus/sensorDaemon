@@ -314,27 +314,31 @@ class TestContext:
                     pass
 
 
-class TestWithContext:
-    """Tests for the context-yielding operator."""
+@pytest.mark.asyncio
+async def test_with_context_creates_the_stream_from_the_value_of_the_context():
+    """The stream is created from the value of the entered context, and closed before on_exit is called."""
+    context_manager = AsyncContext(value="ctx")
+    events: list[str] = []
 
-    @pytest.mark.asyncio
-    async def test_with_context_yields_entered_context_and_calls_exit(self):
-        """Yield the entered context and call on_exit when cancelled."""
-        context_manager = AsyncContext(value="ctx")
-        on_exit = Mock()
+    async def source(value):
+        try:
+            yield value
+            await asyncio.Event().wait()
+        finally:
+            events.append("stream closed")
 
-        async def consume():
-            async with helper_functions.streamcontext(
-                helper_functions.with_context(context_manager, on_exit)
-            ) as streamer:
-                async for item in streamer:
-                    assert item == "ctx"
-                    return
+    async with helper_functions.streamcontext(
+        helper_functions.with_context(
+            context_manager,
+            source,
+            on_enter=lambda: events.append("entered"),
+            on_exit=lambda exit_code: events.append(f"exited, error: {exit_code}"),
+        )
+    ) as streamer:
+        assert await anext(streamer) == "ctx"
 
-        await consume()
-        assert context_manager.entered
-        assert context_manager.exited
-        on_exit.assert_called_once_with()
+    assert events == ["entered", "stream closed", "exited, error: None"]
+    assert context_manager.exited
 
 
 class TestFinallyAction:
@@ -517,23 +521,6 @@ async def test_context_without_callbacks():
 
     assert result == [1, 2]
     assert context_manager.entered and context_manager.exited
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("on_exit", [None, Mock()])
-async def test_with_context_keeps_the_context_open_until_the_stream_is_closed(on_exit):
-    """After yielding the context, the stream waits until it is cancelled or closed. Then it exits the context."""
-    context_manager = AsyncContext(value="ctx")
-
-    async with helper_functions.streamcontext(helper_functions.with_context(context_manager, on_exit)) as streamer:
-        assert await anext(streamer) == "ctx"
-        # It does not end on its own, it waits until it is cancelled
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(anext(streamer), timeout=0.01)
-
-    assert context_manager.exited
-    if on_exit is not None:
-        on_exit.assert_called_once_with()
 
 
 class TestDescribeExit:
