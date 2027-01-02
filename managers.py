@@ -268,6 +268,7 @@ class MqttManager:
             # Unlimited on purpose: if the broker is down, no reading is dropped to save memory.
             event_queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
 
+            # The workers may publish readings out of order, e.g. after an outage. This is fine, they have timestamps.
             consumers = {
                 asyncio.create_task(self.consumer(event_queue, worker_name=f"MQTT consumer {i}"))
                 for i in range(self.__number_of_workers)
