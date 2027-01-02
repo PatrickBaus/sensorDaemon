@@ -2,7 +2,7 @@ name: Update requirements
 
 on:
   # Right after the version ranges changed on the default branch, e.g. when a Dependabot pull request was merged.
-  # The pull request this workflow maintains only changes requirements.txt, so it does not trigger itself.
+  # The pull request this workflow maintains does not change pyproject.toml, so it does not trigger itself.
   push:
     branches:
       - master
@@ -44,20 +44,22 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      # Dependabot only updates the version ranges in pyproject.toml. This moves the hash-pinned requirements.txt to
-      # the newest versions those ranges allow, and keeps one pull request (branch bot/update-requirements) with the
-      # result up to date instead of opening a new one for every change.
+      # Dependabot only updates the version ranges in pyproject.toml. This moves the hash-pinned requirements to the
+      # newest versions those ranges allow, and keeps one pull request (branch bot/update-requirements) with the result
+      # up to date instead of opening a new one for every change.
       - name: Update requirements
         uses: Quantum-Electronic-Devices/update-hash-pinned-requirements@60a0e33bcb93351f4dec61902cf9a479722da4f2 # v2.0.1
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           python-version: "3.14"
           command: scripts/update-requirements.sh --upgrade
-          files: requirements.txt
+          files: |
+            requirements.txt
+            requirements-test.txt
           title: "[pip] Update the hash-pinned requirements"
           body: |
-            Regenerates `requirements.txt` with the newest versions the ranges in `pyproject.toml` allow
-            (`scripts/update-requirements.sh --upgrade`).
+            Regenerates `requirements.txt` and `requirements-test.txt` with the newest versions the ranges in
+            `pyproject.toml` allow (`scripts/update-requirements.sh --upgrade`).
 
             _Maintained automatically by the "Update requirements" workflow: newer versions update this pull request
             instead of opening another one._

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Regenerate the hash-pinned requirements.txt from the version ranges in pyproject.toml.
+# Regenerate the hash-pinned requirements from the version ranges in pyproject.toml:
+#
+#   requirements.txt       the dependencies of Kraken
+#   requirements-test.txt  the tools, that run the tests and write _version.py (the groups "test" and "version")
 #
 #   scripts/update-requirements.sh            keep the current pins where pyproject.toml still allows them
 #   scripts/update-requirements.sh --upgrade  move every pin to the newest allowed version
@@ -27,11 +30,16 @@ print(lower_bounds[0])
 PYTHON
 )"
 
-uv pip compile pyproject.toml \
-    --generate-hashes \
-    --universal \
-    --python-version "${MINIMUM_PYTHON}" \
-    --quiet \
-    --custom-compile-command "scripts/update-requirements.sh" \
-    --output-file requirements.txt \
+COMMON_ARGUMENTS=(
+    --generate-hashes
+    --universal
+    --python-version "${MINIMUM_PYTHON}"
+    --quiet
+    --custom-compile-command "scripts/update-requirements.sh"
     "$@"
+)
+
+uv pip compile pyproject.toml --output-file requirements.txt "${COMMON_ARGUMENTS[@]}"
+# With the same versions of the packages, that are in both files
+uv pip compile --group test --group version --constraint requirements.txt --output-file requirements-test.txt \
+    "${COMMON_ARGUMENTS[@]}"
