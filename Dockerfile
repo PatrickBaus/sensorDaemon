@@ -90,12 +90,10 @@ RUN addgroup -g ${APP_USER_ID} ${APP_USER} \
 # Only build the production image if the tests passed
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
-# The application code without the tests and the repository metadata. The models package is already installed in the
-# venv. The code includes the migrations of the configuration database in migrations/ and migrate.py, that runs them by
-# hand. It belongs to root, so that Kraken cannot change its own code.
-COPY --from=builder \
-     --exclude=tests --exclude=.git --exclude=.github --exclude=models \
-     ${WORK_DIR} ${WORK_DIR}
+# The application code without the tests. The models package is already installed in the venv. The code includes the
+# migrations of the configuration database in migrations/ and migrate.py, that runs them by hand. It belongs to root, so
+# that Kraken cannot change its own code.
+COPY --from=builder --exclude=tests --exclude=models ${WORK_DIR} ${WORK_DIR}
 WORKDIR ${WORK_DIR}
 
 USER ${APP_USER}
