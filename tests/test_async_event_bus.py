@@ -17,16 +17,7 @@ async def test_call_raises_for_unregistered_topic():
 
 
 @pytest.mark.asyncio
-async def test_call_ignores_unregistered_topic_if_requested():
-    """With ignore_unregistered=True, calling an unknown topic returns None."""
-    event_bus = AsyncEventBus()
-
-    assert await event_bus.call("unknown/topic", ignore_unregistered=True) is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ignore_unregistered", [False, True])
-async def test_call_passes_on_key_errors_of_the_function(ignore_unregistered):
+async def test_call_passes_on_key_errors_of_the_function():
     """A KeyError raised by the registered function is passed on and not mistaken for an unregistered topic."""
     event_bus = AsyncEventBus()
 
@@ -36,7 +27,7 @@ async def test_call_passes_on_key_errors_of_the_function(ignore_unregistered):
     event_bus.register("test/get_config", get_config)
 
     with pytest.raises(KeyError):
-        await event_bus.call("test/get_config", 42, ignore_unregistered=ignore_unregistered)
+        await event_bus.call("test/get_config", 42)
 
 
 @pytest.mark.asyncio

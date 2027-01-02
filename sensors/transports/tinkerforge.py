@@ -170,9 +170,9 @@ class TinkerforgeTransport(IPConnectionAsync):
         """
         Route an enumeration to the sensor of the device. There is only one sensor per uid. The first enumeration of a
         device creates a sensor stream for that uid. Subsequent CONNECTED enumerations, e.g. sent after a bricklet was
-        reset or reconnected, replace the sensor of that uid. The old sensor is shut down (and its event bus topics are
-        unregistered) before the new one is started, so that it is configured again. A DISCONNECTED enumeration ends the
-        stream of the device. If the device is plugged in again, it is a new device.
+        reset or reconnected, replace the sensor of that uid. The old sensor is shut down before the new one is
+        started, so that it is configured again. A DISCONNECTED enumeration ends the stream of the device. If the device
+        is plugged in again, it is a new device.
 
         Parameters
         ----------
@@ -209,9 +209,8 @@ class TinkerforgeTransport(IPConnectionAsync):
         queue.put_nowait(device)
         # Each device put into the queue creates a new sensor. switchmap() streams the data of the latest sensor only:
         # When a new device arrives, switchmap() first closes the stream of the previous sensor, which exits its
-        # context and unregisters its event bus topics, and only then starts the stream of the new sensor. This is
-        # unlike flatmap(), which would run the old and the new sensor in parallel. Two sensors of the same uid would
-        # then try to register the same event bus topics.
+        # context and releases its uid, and only then starts the stream of the new sensor. This is unlike flatmap(),
+        # which would run the old and the new sensor in parallel. The new one would wait for the uid, see UidClaims.
         return stream.iterate(IterableQueue(queue)) | pipe.switchmap(
             lambda new_device: TinkerforgeSensor(new_device, host=host, host_label=host_label).stream_data()
         )

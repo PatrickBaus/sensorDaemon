@@ -18,7 +18,6 @@ from data_types import DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, Hos
 from managers import MQTTParams, PresenceManager
 from node_status import NodeInfo, NodeStatus
 from sensor_registry import HostEntry, sensor_registry
-from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from sensors.transports.tinkerforge import TinkerforgeTransport
 from sensors.transports.transport_factory import transport_factory
@@ -876,7 +875,6 @@ async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, 
             await asyncio.sleep(0.05)
             # The waiting sensors are not registered, the other device of the second host is served
             assert served() == {(hosts[0].uuid, 12345), (hosts[1].uuid, 777)}
-            assert await event_bus.call("nodes/tinkerforge/12345/status") == DeviceStatus()
             assert sorted(warnings()) == [
                 f"The Tinkerforge device with uid 12345 on host {host.uuid} ({host.transport.label}) is already served"
                 f" by host {hosts[0].uuid} ({hosts[0].transport.label}) of this node. Two devices with the same uid"
@@ -896,7 +894,6 @@ async def test_the_same_uid_on_several_hosts(tinkerforge_database, monkeypatch, 
             waiting.send(EnumerationType.DISCONNECTED)
             await asyncio.sleep(0.05)
             assert served() == {(holder.uuid, 12345), (hosts[1].uuid, 777)}
-            assert await event_bus.call("nodes/tinkerforge/12345/status") == DeviceStatus()
 
             # The bricklet of the serving host is unplugged as well: the stopped sensor does not take over
             holder.send(EnumerationType.DISCONNECTED)

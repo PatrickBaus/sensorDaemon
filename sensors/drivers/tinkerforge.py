@@ -29,7 +29,6 @@ from device_presence import DevicePresence, unconfigured_device_uuid
 from errors import ConfigurationError
 from helper_functions import call_safely, context, create_device_function
 from sensor_registry import SensorEntry, sensor_registry
-from sensors.drivers.shared import DeviceStatus
 
 # The errors a device function raises for an invalid configuration: a wrong number or type of arguments (TypeError), a
 # value the device does not accept (ValueError, which includes InvalidSidError), a value that cannot be converted
@@ -162,16 +161,6 @@ class TinkerforgeSensor:
     waits until it is released. Its host can still stop it while it waits, e.g. when the device is disconnected.
     """
 
-    @classmethod
-    def driver(cls) -> str:
-        """
-        Returns
-        -------
-        str
-            The driver name that identifies it to the sensor factory
-        """
-        return "tinkerforge2"
-
     @property
     def device(self) -> Device:
         """
@@ -248,15 +237,12 @@ class TinkerforgeSensor:
         self.__disconnected = False
 
     async def __aenter__(self) -> Self:
-        # The status is registered per uid by the sensor, that serves the uid, see UidClaims
-        event_bus.register(f"nodes/tinkerforge/{self.__device.uid}/status", self.__get_sensor_status)
         sensor_registry.add(self.__entry)
         return self
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        event_bus.unregister(f"nodes/tinkerforge/{self.__device.uid}/status")
         sensor_registry.remove(self.__entry)
         # A bricklet, that the host reported as disconnected, went away gracefully and is removed. Otherwise, e.g. after
         # an error or when it is replaced by a new sensor, it is offline, but its info is kept.
@@ -280,17 +266,6 @@ class TinkerforgeSensor:
         """
         if self.__presence is not None:
             self.__presence.update(None if config is None else config["uuid"], config)
-
-    async def __get_sensor_status(self) -> DeviceStatus:
-        """
-        Return the status of the device.
-
-        Returns
-        -------
-        DeviceStatus
-            The status. It has no fields yet.
-        """
-        return DeviceStatus()
 
     @staticmethod
     def _stream_config_updates(sensor: TinkerforgeSensor) -> Stream[dict[str, Any]]:

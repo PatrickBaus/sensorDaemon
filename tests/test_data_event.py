@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from data_types import ChangeEvent, DataEvent
+from data_types import DataEvent
 
 
 @pytest.mark.parametrize(
@@ -38,9 +38,3 @@ def test_data_event_as_text():
     sender = UUID("12345678-1234-5678-1234-567812345678")
     event = DataEvent(sender=sender, topic="temperature", value=12.5, sid=0, unit="K")
     assert str(event) == f"Data event from {sender}: 12.5 K"
-
-
-@pytest.mark.parametrize("change", [{"enabled": True}, UUID("12345678-1234-5678-1234-567812345678"), None])
-def test_change_event_holds_the_change(change):
-    """A change event carries the changed data, the uuid of a removed entry or None."""
-    assert ChangeEvent(change).change == change

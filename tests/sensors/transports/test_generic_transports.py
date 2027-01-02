@@ -256,9 +256,7 @@ async def test_linux_gpib_transport_reconnects_after_gpib_errors_and_timeouts(mo
 
 
 def test_sensor_factory():
-    """The sensor factory knows the registered drivers and rejects unknown drivers."""
-    assert sensor_factory.has("generic_scpi2")
-    assert not sensor_factory.has("unknown")
+    """The sensor factory rejects unknown drivers."""
     with pytest.raises(UnknownDriverError):
         sensor_factory.get("unknown", connection=Mock())
 

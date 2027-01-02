@@ -25,11 +25,10 @@ from tinkerforge_async.devices import AdvancedCallbackConfiguration, SimpleCallb
 from tinkerforge_async.ip_connection import IPConnectionAsync, NotConnectedError
 from tinkerforge_async.ip_connection_helper import pack_payload
 
-from async_event_bus import TopicNotRegisteredError, event_bus
+from async_event_bus import event_bus
 from data_types import DeviceFoundEvent, DeviceLostEvent
 from device_presence import unconfigured_device_uuid
 from sensor_registry import sensor_registry
-from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic
 from tests.fake_tinkerforge import FakeTinkerforgeConnection, tinkerforge_config
 from tests.presence_events import collect_presence_events
@@ -151,8 +150,6 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
             "SET_HEATER_CONFIGURATION",  # on_connect
             "SET_TEMPERATURE_CALLBACK_CONFIGURATION",
         ]
-        # While the sensor runs, it answers status requests
-        assert await event_bus.call("nodes/tinkerforge/12345/status") == DeviceStatus()
 
         # The config is removed from the database, then a new config is added
         event_bus.publish(f"nodes/by_uuid/{sensor_uuid}/remove", None)
@@ -173,8 +170,6 @@ async def test_a_bricklet_is_configured_and_streams_its_data(tinkerforge_databas
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(reading, timeout=3)
 
-    with pytest.raises(TopicNotRegisteredError):
-        await event_bus.call("nodes/tinkerforge/12345/status")
     assert entry not in sensor_registry.sensors
 
 
@@ -528,11 +523,6 @@ async def test_without_a_config_there_is_nothing_to_stream():
     sensor = TinkerforgeSensor(BrickletTemperatureV2(12345, fake_ip_connection()))
     assert sensor._create_config(None) is None
     assert await (sensor._configure_and_stream(None) | pipe.list()) == []
-
-
-def test_driver_name():
-    """The driver is identified by its name."""
-    assert TinkerforgeSensor.driver() == "tinkerforge2"
 
 
 @pytest.mark.asyncio

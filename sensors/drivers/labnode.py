@@ -22,16 +22,6 @@ from sensor_registry import SensorEntry, tracked
 class LabnodeSensor:
     """The sensor driver for an APQ LabNode. It configures the LabNode and streams its data."""
 
-    @classmethod
-    def driver(cls) -> str:
-        """
-        Returns
-        -------
-        str
-            The driver name that identifies it to the sensor factory
-        """
-        return "labnode"
-
     def __init__(self, device: Labnode, host: UUID | None = None) -> None:
         self._device = device
         self.__uuid: UUID | None = None
