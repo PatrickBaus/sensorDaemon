@@ -14,7 +14,7 @@ from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceLostEvent
 from device_presence import DevicePresence
 from errors import UnknownDriverError
-from helper_functions import call_safely, context, describe_exit
+from helper_functions import call_safely, context, describe_exit, retry
 from sensor_registry import sensor_registry
 from sensors.factories.sensor_factory import sensor_factory
 
@@ -23,6 +23,9 @@ class GenericTransport(ABC):
     """
     The transport base class for a generic connection.
     """
+
+    # The error of a lost or failed connection. Set by the transport.
+    _connection_error: type[Exception]
 
     @property
     def reconnect_interval(self) -> float:
@@ -209,6 +212,29 @@ class GenericTransport(ABC):
         )
         sensor_registry.set_host_connected(transport.uuid, False)
         event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=transport.uuid, removed=exit_code is None))
+
+    def stream_data(self) -> Stream:
+        """
+        Connect to the host and stream the data of its devices. The connection is restarted after a connection error or
+        a timeout.
+
+        Returns
+        -------
+        Stream of DataEvent
+            The data of the devices
+        """
+        # A TimeoutError restarts the transport as well: most protocols, like SCPI, cannot tell, which request a reply
+        # belongs to, so a late reply would be taken for the reply to the next request.
+        return (
+            stream.just(self)
+            | pipe.action(
+                lambda _: logging.getLogger(__name__).info(
+                    "Connecting to %s at %s (%s).", self.name, self.uri, self.label
+                )
+            )
+            | pipe.switchmap(self._stream_data)
+            | retry.pipe((self._connection_error, TimeoutError), self.reconnect_interval)
+        )
 
     def _stream_data(self, transport):
         config_stream = (
