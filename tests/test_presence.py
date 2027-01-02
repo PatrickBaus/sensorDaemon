@@ -13,11 +13,14 @@ from uuid import UUID, uuid4
 import aiomqtt
 import pytest
 
-import managers
+import mqtt_broker
 from async_event_bus import event_bus
 from data_types import PRESENCE_EVENT_TOPIC, DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
 from device_presence import DevicePresence, unconfigured_device_uuid
+from managers import MqttManager
+from mqtt_broker import MQTT_ERROR_MESSAGES, MQTTParams
 from node_status import NodeInfo, NodeStatus
+from presence_manager import PresenceManager
 from tests.presence_events import collect_presence_events
 
 NODE_ID = UUID("12345678-1234-5678-1234-567812345678")
@@ -102,7 +105,7 @@ class FakeBroker:  # pylint: disable=too-few-public-methods
 @pytest.fixture
 def broker_params():
     """Return valid MQTT broker parameters."""
-    return managers.MQTTParams.model_validate(
+    return MQTTParams.model_validate(
         {"hosts": "broker.example:1883,other.example:1884", "username": "user", "password": "secret"}
     )
 
@@ -111,7 +114,7 @@ def broker_params():
 def broker(monkeypatch):
     """A fake broker that replaces MqttClient"""
     fake_broker = FakeBroker()
-    monkeypatch.setattr(managers, "MqttClient", fake_broker)
+    monkeypatch.setattr(mqtt_broker, "MqttClient", fake_broker)
     return fake_broker
 
 
@@ -182,7 +185,7 @@ def test_the_topics_and_payloads(broker_params):
     carries the start of the node.
     """
     status = node_status()
-    manager = managers.PresenceManager(status, broker_params)
+    manager = PresenceManager(status, broker_params)
     assert manager.host_topic(HOST, "info") == f"nodes/{NODE_ID}/hosts/{HOST}/info"
     assert manager.host_topic(HOST, "online") == f"nodes/{NODE_ID}/hosts/{HOST}/online"
     # The keys keep the same order in all info payloads: label first, the start of the node last
@@ -226,7 +229,7 @@ def test_the_lifecycle_of_a_device(broker_params, caplog):
     A found device is online. A lost device is offline, its info is kept. It is removed, when its config is removed.
     Found again, it is online with a new start. Enumerated again or with a changed config, it keeps its start.
     """
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     info, online = manager.device_topic(HOST, dev(1), "info"), manager.device_topic(HOST, dev(1), "online")
     first = found(1)
     manager.handle_event(first)
@@ -264,7 +267,7 @@ def test_the_lifecycle_of_a_device(broker_params, caplog):
 
 def test_all_devices_of_a_host_go_offline(broker_params):
     """When the connection to a host is closed, all its devices are offline. Other hosts are not affected."""
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     manager.handle_event(found(1))
     manager.handle_event(found(2))
     manager.handle_event(found(3, host=OTHER_HOST))
@@ -277,7 +280,7 @@ def test_all_devices_of_a_host_are_removed_when_it_disconnects_gracefully(broker
     When the connection to a host is closed without an error, all its devices are removed, whether they were online or
     already offline. A device, that is lost after it was removed, stays removed. Other hosts are not affected.
     """
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     manager.handle_event(found(1))
     manager.handle_event(found(2))
     manager.handle_event(found(3, host=OTHER_HOST))
@@ -295,7 +298,7 @@ def test_all_devices_of_a_host_are_removed_when_it_disconnects_gracefully(broker
 
 def test_a_device_found_on_another_host_is_removed_from_the_old_host(broker_params):
     """A device, that moved to another host of this node, is removed from the old host."""
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     manager.handle_event(found(1))
     manager.handle_event(DeviceLostEvent(host_uuid=HOST))
     manager.handle_event(found(1, host=OTHER_HOST))
@@ -310,7 +313,7 @@ def test_the_lifecycle_of_a_host(broker_params):
     The info and the online state of a host are published when it is served and when it changes. When it is released,
     its messages and the messages of its devices are deleted. A host, that is not served, is not deleted again.
     """
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     info, online = manager.host_topic(HOST, "info"), manager.host_topic(HOST, "online")
     manager.handle_event(host_state())
     manager.handle_event(host_state(host=OTHER_HOST, enabled=False))
@@ -345,7 +348,7 @@ def test_the_lifecycle_of_a_host(broker_params):
 @pytest.mark.asyncio
 async def test_hosts_and_devices_are_published_updated_and_deleted(broker_params, broker):
     """The messages are retained with QoS 1, updated on change and deleted with an empty message."""
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     task = asyncio.create_task(manager.run())
     await asyncio.sleep(0)  # Subscribe to the event bus
     event_bus.publish(PRESENCE_EVENT_TOPIC, host_state())
@@ -388,7 +391,7 @@ async def test_hosts_and_devices_are_published_updated_and_deleted(broker_params
 @pytest.mark.asyncio
 async def test_changes_while_publishing(broker_params, broker, monkeypatch):
     """A change of a topic while its previous message is being published is published afterwards."""
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     manager.handle_event(found())
     topic = manager.device_topic(HOST, dev(12345), "info")
     publish = RecordingClient.publish
@@ -413,7 +416,7 @@ async def test_changes_while_publishing(broker_params, broker, monkeypatch):
 @pytest.mark.asyncio
 async def test_reconnect_republishes_everything(broker_params, broker, caplog):
     """Changes made while disconnected are published, and all devices again after every reconnect."""
-    manager = managers.PresenceManager(node_status(), broker_params, reconnect_interval=0.001)
+    manager = PresenceManager(node_status(), broker_params, reconnect_interval=0.001)
     broker.connect_errors = [ConnectionRefusedError(), ConnectionRefusedError(), RuntimeError("boom")]
     broker.fail_after = [None, None, None, 4]  # The first connection fails after four messages
     manager.handle_event(found(1))
@@ -455,15 +458,15 @@ async def test_reconnect_republishes_everything(broker_params, broker, caplog):
         "4/online",
     ]
     # The errors of the connection are logged like those of the other MQTT workers. Repeated errors are logged once.
-    assert caplog.text.count("Worker (presence): " + managers.MQTT_ERROR_MESSAGES[111] % "broker.example:1883") == 1
+    assert caplog.text.count("Worker (presence): " + MQTT_ERROR_MESSAGES[111] % "broker.example:1883") == 1
     assert "Error while publishing the hosts and devices" in caplog.text  # Unknown errors are logged with a traceback
-    assert "Worker (presence): " + managers.MQTT_ERROR_MESSAGES[7] % "other.example:1884" in caplog.text
+    assert "Worker (presence): " + MQTT_ERROR_MESSAGES[7] % "other.example:1884" in caplog.text
 
 
 @pytest.mark.asyncio
 async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
     """A connection lost without anything to publish is noticed, and all devices are published again."""
-    manager = managers.PresenceManager(node_status(), broker_params, reconnect_interval=0.001)
+    manager = PresenceManager(node_status(), broker_params, reconnect_interval=0.001)
     manager.handle_event(found(1))
     with caplog.at_level(logging.INFO):
         task = asyncio.create_task(manager._publisher())
@@ -485,7 +488,7 @@ async def test_a_connection_lost_while_idle(broker_params, broker, caplog):
             (manager.device_topic(HOST, dev(1), "online"), "true", 1, True),
         ]
     ] * 3
-    assert managers.MQTT_ERROR_MESSAGES[7] % "broker.example:1883" in caplog.text
+    assert MQTT_ERROR_MESSAGES[7] % "broker.example:1883" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -494,7 +497,7 @@ async def test_everything_is_published_again_when_a_client_asks_for_it(broker_pa
     Some brokers, e.g. RabbitMQ, do not deliver retained messages to subscriptions with wildcards. A client asks the
     nodes to publish their hosts and devices again instead. Other messages are ignored.
     """
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     manager.handle_event(host_state())
     manager.handle_event(found(1))
     manager.handle_event(found(2))
@@ -517,7 +520,7 @@ async def test_everything_is_published_again_when_a_client_asks_for_it(broker_pa
 @pytest.mark.asyncio
 async def test_a_flood_of_requests_is_throttled(broker_params, broker):
     """A burst of requests is answered at once and once more at the end of the announce interval."""
-    manager = managers.PresenceManager(node_status(), broker_params, announce_interval=0.05)
+    manager = PresenceManager(node_status(), broker_params, announce_interval=0.05)
     manager.handle_event(found(1))
     task = asyncio.create_task(manager._publisher())
     await wait_until(lambda: len(broker.clients) == 1 and len(broker.clients[0].published) == 2)
@@ -533,7 +536,7 @@ async def test_a_flood_of_requests_is_throttled(broker_params, broker):
 @pytest.mark.asyncio
 async def test_run_stops_the_publisher(broker_params, broker):
     """Cancelling the manager stops its publisher."""
-    manager = managers.PresenceManager(node_status(), broker_params)
+    manager = PresenceManager(node_status(), broker_params)
     task = asyncio.create_task(manager.run())
     await wait_until(lambda: broker.clients)
     await stop(task)
@@ -543,8 +546,8 @@ async def test_run_stops_the_publisher(broker_params, broker):
 @pytest.mark.asyncio
 async def test_the_publisher_without_brokers():
     """Without brokers, there is nothing to connect to."""
-    params = managers.MQTTParams.model_construct(hosts=[], username=None, password=None)
-    await managers.PresenceManager(node_status(), params)._publisher()
+    params = MQTTParams.model_construct(hosts=[], username=None, password=None)
+    await PresenceManager(node_status(), params)._publisher()
 
 
 @pytest.mark.asyncio
@@ -644,12 +647,12 @@ async def test_all_connections_to_the_broker_are_encrypted(broker, scheme, insec
     With mqtts://, every worker checks the certificate of the broker and its hostname, unless this is turned off for
     testing. Without it, none uses TLS.
     """
-    params = managers.MQTTParams.model_validate(
+    params = MQTTParams.model_validate(
         {"hosts": f"{scheme}broker.example", "username": None, "password": None, "tls_insecure": insecure}
     )
     status = node_status()
-    manager = managers.MqttManager(NODE_ID, params, number_of_workers=1, node_status=status)
-    tasks = [asyncio.create_task(manager.run()), asyncio.create_task(managers.PresenceManager(status, params).run())]
+    manager = MqttManager(NODE_ID, params, number_of_workers=1, node_status=status)
+    tasks = [asyncio.create_task(manager.run()), asyncio.create_task(PresenceManager(status, params).run())]
     await wait_until(lambda: len(broker.clients) == 3)
     for task in tasks:
         await stop(task)

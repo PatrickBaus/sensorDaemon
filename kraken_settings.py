@@ -11,7 +11,7 @@ from pydantic import BeforeValidator, Field, SecretStr, field_validator, model_v
 from pydantic_settings import SettingsConfigDict
 
 from database.parameters import DEFAULT_DATABASE, DatabaseParams, check_database_name, database_parameters
-from managers import MQTTParams
+from mqtt_broker import MQTTParams
 from settings_sources import EnvSettings
 
 
