@@ -59,7 +59,6 @@ class SensorEntry:  # pylint: disable=too-many-instance-attributes
     label: str | None = None
     configured: bool = False
     enabled: bool = False
-    since: float = field(default_factory=time.time)
 
     def configure(self, config: dict[str, Any] | None) -> None:
         """

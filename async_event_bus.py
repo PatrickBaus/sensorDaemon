@@ -111,7 +111,7 @@ class AsyncEventBus:
         self.__logger.debug("Unregistering function call from '%s'", event_name)
         self.__registered_calls.pop(event_name, None)
 
-    async def call(self, event_name: str, *args, ignore_unregistered: bool = False, **kwargs) -> Any:
+    async def call(self, event_name: str, *args, **kwargs) -> Any:
         """
         Call a registered function.
 
@@ -119,8 +119,6 @@ class AsyncEventBus:
         ----------
         event_name: str
             The name the function was registered under.
-        ignore_unregistered: bool, default=False
-            If True, return None instead of raising an error, if no function is registered.
         args: list
             The arguments passed to the function.
         kwargs: dict
@@ -140,9 +138,7 @@ class AsyncEventBus:
         try:
             function = self.__registered_calls[event_name]
         except KeyError:
-            if not ignore_unregistered:
-                raise TopicNotRegisteredError(f"Function {event_name} is not registered.") from None
-            return None
+            raise TopicNotRegisteredError(f"Function {event_name} is not registered.") from None
         # Call the function outside the try block, so that a KeyError raised by the function itself is not mistaken
         # for an unregistered topic.
         gen_or_func: Coroutine | AsyncGenerator = function(*args, **kwargs)

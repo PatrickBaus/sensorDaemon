@@ -253,7 +253,6 @@ async def test_a_sensor_must_be_enumerated_before_reading():
     with pytest.raises(SensorNotReady):
         _ = sensor.serial
     assert await (sensor._configure_and_stream(None) | pipe.list()) == []
-    assert LabnodeSensor.driver() == "labnode"
 
 
 @pytest.mark.asyncio

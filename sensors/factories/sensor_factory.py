@@ -29,20 +29,6 @@ class SensorFactory:
         """
         self.__available_drivers[cls.driver()] = cls
 
-    def has(self, driver: str):
-        """
-        Parameters
-        ----------
-        driver: str
-            The name of the driver
-
-        Returns
-        -------
-        bool
-            True if the driver is registered
-        """
-        return driver in self.__available_drivers
-
     def get(self, driver: str, connection: Any, **kwargs: Any) -> Any:
         """
         Create the driver of a sensor config.

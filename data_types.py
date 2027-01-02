@@ -9,26 +9,6 @@ from typing import Any
 from uuid import UUID
 
 
-class ChangeEvent:  # pylint: disable=too-few-public-methods
-    """
-    The base class to encapsulate any configuration/system change. The type of
-    change is determined by inheritance.
-    """
-
-    @property
-    def change(self) -> dict[str, Any] | UUID | None:
-        """
-        Returns
-        -------
-        dict or UUID or None
-            The changed data.
-        """
-        return self.__change
-
-    def __init__(self, change: dict[str, Any] | UUID | None) -> None:
-        self.__change = change
-
-
 @dataclass(frozen=True)
 class DataEvent:
     """
