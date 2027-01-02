@@ -91,8 +91,7 @@ class DeviceLostEvent:
       - the connection to its host was closed without an error (host-wide), e.g. when the host is no longer served.
 
     Otherwise, e.g. after an error, a timeout or a connection reset, or when a sensor is replaced by a new one, the
-    device is only offline. Its info is kept, so the device can still be seen. The connection to a LabNode is always
-    treated as lost, because its transport cannot tell a clean close from an error.
+    device is only offline. Its info is kept, so the device can still be seen.
     """
 
     host_uuid: UUID  # The uuid of the host config of the transport

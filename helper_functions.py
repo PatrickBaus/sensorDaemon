@@ -266,51 +266,52 @@ async def retry(
             return
 
 
-@pipable_operator
-async def context(
-    source: AsyncIterable[Any],
+@operator
+async def with_context(
     context_manager: AsyncContextManager,
+    create_stream: Callable[[Any], AsyncIterable[Any]],
     on_enter: Callable[[], Any] | None = None,
     on_exit: Callable[[Exception | None], Any] | None = None,
     on_error: Callable[[Exception], Any] | None = None,
 ) -> AsyncGenerator[Any, None]:
     """
-    Iterate a stream within a context. The on_enter and on_exit callbacks can be used to log the status of the stream.
-    If the context cannot be entered, e.g. because a connection cannot be established, neither on_enter nor on_exit
-    are called, but on_error is called with the exception, which is then re-raised.
+    Enter a context and iterate a stream, that is created from its value, within it. The on_enter and on_exit callbacks
+    can be used to log the status of the stream. If the context cannot be entered, e.g. because a connection cannot be
+    established, neither on_enter nor on_exit are called, but on_error is called with the exception, which is then
+    re-raised.
 
     Parameters
     ----------
-    source: AsyncIterable
-        The source stream. It is started, once the context is entered.
     context_manager: AsyncContextManager
         The asynchronous context manager that needs to be entered
+    create_stream: Callable[[Any], AsyncIterable]
+        A function, that returns the stream. The parameter is the value returned by entering the context.
     on_enter: Callable
         A function to be called once the context has been entered
     on_exit: Callable[[Exception | None], Any]
-        A function to be called once the stream has ended and its source is closed, but before the context is left.
-        The parameter is the exception that ended the stream or None if there was no error. A stream, that is closed
-        or cancelled from the outside (GeneratorExit or asyncio.CancelledError), ended without an error.
+        A function to be called once the stream has ended and is closed, but before the context is left. The parameter
+        is the exception that ended the stream or None if there was no error. A stream, that is closed or cancelled
+        from the outside (GeneratorExit or asyncio.CancelledError), ended without an error.
     on_error: Callable[[Exception], Any]
         A function to be called if entering the context fails. The parameter is the exception raised.
 
     Yields
     ------
     Any
-        The items of the source stream
+        The items of the stream
     """
     async with AsyncExitStack() as stack:
         try:
-            await stack.enter_async_context(context_manager)
+            value = await stack.enter_async_context(context_manager)
         except Exception as exc:
             if on_error is not None:
                 on_error(exc)
             raise
         exit_code = None
         try:
-            # The source is closed before on_exit is called, so that the items of the source, e.g. the sensors of a
+            # The stream is closed before on_exit is called, so that the items of the stream, e.g. the sensors of a
             # host, have shut down, when on_exit reports, that the stream has ended.
-            async with streamcontext(source) as streamer:
+            async with streamcontext(create_stream(value)) as streamer:
                 if on_enter is not None:
                     on_enter()
                 async for item in streamer:
@@ -323,36 +324,38 @@ async def context(
                 on_exit(exit_code)
 
 
-@operator
-async def with_context(
-    context_manager: AsyncContextManager, on_exit: Callable[[], Any] | None = None
+@pipable_operator
+async def context(
+    source: AsyncIterable[Any],
+    context_manager: AsyncContextManager,
+    on_enter: Callable[[], Any] | None = None,
+    on_exit: Callable[[Exception | None], Any] | None = None,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> AsyncGenerator[Any, None]:
     """
-    Enter the context, yield it once and stay in it, until the stream is closed.
+    Iterate a stream, that does not need the value of the context, within a context, see with_context().
 
     Parameters
     ----------
+    source: AsyncIterable
+        The source stream. It is started, once the context is entered.
     context_manager: AsyncContextManager
-        The context manager to enter
-    on_exit: Callable
-        Called after the context is left, also if it could not be entered
+        The asynchronous context manager that needs to be entered
+    on_enter: Callable
+        See with_context()
+    on_exit: Callable[[Exception | None], Any]
+        See with_context()
+    on_error: Callable[[Exception], Any]
+        See with_context()
 
     Yields
     ------
     Any
-        The value returned by entering the context
+        The items of the source stream
     """
-    try:
-        async with context_manager as ctx:
-            yield ctx
-            future: asyncio.Future = asyncio.Future()
-            try:
-                await future
-            finally:
-                future.cancel()
-    finally:
-        if on_exit is not None:  # pragma: no branch
-            on_exit()
+    async with streamcontext(with_context(context_manager, lambda _: source, on_enter, on_exit, on_error)) as streamer:
+        async for item in streamer:
+            yield item
 
 
 @pipable_operator
