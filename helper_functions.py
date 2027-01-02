@@ -69,21 +69,24 @@ class FunctionCallConfig(TypedDict):
 
 async def cancel_all_tasks(tasks: set[asyncio.Task]) -> None:
     """
-    Cancels all tasks and waits for them to finish. It then tests the results
-    for exceptions (except asyncio.CancelledError) and raises the first one found.
+    Cancels all tasks and waits for them to finish. It then tests the results of the tasks it cancelled
+    for exceptions (except asyncio.CancelledError) and raises the first one found. The error of a task, that had
+    already finished, is not raised again: it was raised where the task was awaited.
     Parameters
         ----------
         tasks: Iterable
             The tasks to be cancelled and awaited
     """
-    for task in tasks:
-        if not task.done():
-            task.cancel()
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    for result in results:
+    running = [task for task in tasks if not task.done()]
+    for task in running:
+        task.cancel()
+    # Also wait for the finished tasks, so that asyncio does not report their errors as never retrieved
+    await asyncio.gather(*tasks, return_exceptions=True)
+    for task in running:
         # Check for exceptions, but ignore asyncio.CancelledError, which inherits from BaseException not Exception
-        if isinstance(result, Exception):
-            raise result
+        error = None if task.cancelled() else task.exception()
+        if isinstance(error, Exception):
+            raise error
 
 
 async def iterate_safely(topic: str, status_topic: str, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
