@@ -40,16 +40,17 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
-            pyproject.toml
+            requirements-test.txt
       # Kraken is not an installable package (flat layout with several top-level packages), so install the dependencies
       # like the CI/CD pipeline does. The tests run against the files of the checkout.
+      # This job has write access, so everything it downloads is pinned with a hash. This includes setuptools, that builds
+      # the packages without a wheel: without --no-build-isolation pip downloads it again, without checking a hash.
       - name: Install dependencies for testing
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install --require-hashes -r requirements.txt
+          python3 -m pip install --no-build-isolation --require-hashes -r requirements-test.txt
+          python3 -m pip install --no-build-isolation --require-hashes -r requirements.txt
           # Editable, so that the coverage of the models package (models/) is measured in the files of the checkout
-          python3 -m pip install --no-deps --editable ./models
-          python3 -m pip install --group test --group version
+          python3 -m pip install --no-build-isolation --no-deps --editable ./models
       # Kraken is not installed, so _version.py is not written by a build
       - name: Write _version.py
         run: python3 -m setuptools_scm --force-write-version-files

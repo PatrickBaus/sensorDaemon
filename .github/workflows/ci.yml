@@ -85,7 +85,7 @@ jobs:
               # Documentation: only needs the documentation check.
               *.md|*.rst) docs=true ;;
               # Files that neither end up in the image (.dockerignore) nor are checked by the jobs below.
-              .gitignore|.pre-commit-config.yaml|.github/*|scripts/*|requirements-workflows.txt) ;;
+              .gitignore|.pre-commit-config.yaml|.github/*|scripts/*|requirements-test.txt|requirements-workflows.txt) ;;
               *) code=true ;;
             esac
           done <<< "${files}"

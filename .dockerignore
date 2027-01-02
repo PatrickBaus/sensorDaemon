@@ -25,4 +25,5 @@ _version.py
 **/*.md
 **/*.rst
 scripts/
+requirements-test.txt
 requirements-workflows.txt
