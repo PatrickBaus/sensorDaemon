@@ -59,6 +59,8 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
         uuid: UUID,
         label: str,
         *_args: Any,
+        write_termination: str = "\n",
+        read_termination: str = "\n",
         **_kwargs: Any,
     ) -> None:
         super().__init__(
@@ -72,7 +74,7 @@ class PrologixEthernetTransport(GenericEthernetTransport, AsyncPrologixGpibEther
             pad=pad,
             sad=sad,
         )
-        self.__scpi = GpibConnection(self)
+        self.__scpi = GpibConnection(self, write_termination, read_termination)
 
     def _stream_data(self, transport):
         return super()._stream_data(transport) | retry.pipe((ValueError,), self.reconnect_interval)

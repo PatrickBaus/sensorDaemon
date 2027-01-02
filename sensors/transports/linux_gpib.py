@@ -62,6 +62,8 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
         uuid: UUID,
         label: str,
         *_args: Any,
+        write_termination: str = "\n",
+        read_termination: str = "\n",
         **_kwargs: Any,
     ) -> None:
         super().__init__(
@@ -74,7 +76,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             pad=pad,
             sad=sad,
         )
-        self.__scpi = GpibConnection(self)
+        self.__scpi = GpibConnection(self, write_termination, read_termination)
 
     def stream_data(self):
         """

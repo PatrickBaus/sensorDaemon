@@ -416,15 +416,27 @@ async def test_a_device_without_idn_is_announced_with_its_driver():
 @pytest.mark.parametrize(
     "transport_class, function, arguments",
     [
-        (HislipTransport, "connect_hislip", call("192.0.2.1", port=4880)),
-        (Vxi11Transport, "connect_vxi11", call("192.0.2.1")),
+        (
+            HislipTransport,
+            "connect_hislip",
+            call("192.0.2.1", port=4880, write_termination="", read_termination="\r\n"),
+        ),
+        (Vxi11Transport, "connect_vxi11", call("192.0.2.1", write_termination="", read_termination="\r\n")),
     ],
 )
 async def test_the_protocol_of_a_transport(monkeypatch, transport_class, function, arguments):
     """Each transport connects with its protocol. It only has a connection, while it is connected."""
     connect = MagicMock()
     monkeypatch.setattr(ethernet, function, connect)
-    transport = transport_class(uuid=uuid4(), hostname="192.0.2.1", port=4880, reconnect_interval=1, label="Host")
+    transport = transport_class(
+        uuid=uuid4(),
+        hostname="192.0.2.1",
+        port=4880,
+        reconnect_interval=1,
+        label="Host",
+        write_termination="",
+        read_termination="\r\n",
+    )
     async with transport:
         assert transport.scpi is connect.return_value.__aenter__.return_value
         connect.return_value.__aexit__.assert_not_awaited()
@@ -436,24 +448,55 @@ async def test_the_protocol_of_a_transport(monkeypatch, transport_class, functio
 
 
 @pytest.mark.asyncio
+async def test_an_instrument_with_another_termination():
+    """The termination of the host config is used for the commands and the replies of a raw socket."""
+    received = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        received.append(await reader.readuntil(b"\r"))
+        writer.write(b"1.5\r\n")
+        await reader.read()
+        writer.close()
+
+    async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+        transport = EthernetTransport(
+            uuid=uuid4(),
+            hostname="127.0.0.1",
+            port=server.sockets[0].getsockname()[1],
+            reconnect_interval=1,
+            label="Host",
+            write_termination="\r",
+            read_termination="\r\n",
+        )
+        async with transport, asyncio.timeout(5):
+            assert await transport.scpi.query_bytes("MEAS?") == b"1.5"
+    assert received == [b"MEAS?\r"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("termination", [{}, {"write_termination": "\r", "read_termination": "\r\n"}])
 @pytest.mark.parametrize(
-    "transport",
-    [
-        LinuxGpibTransport(board=0, pad=5, sad=0, reconnect_interval=1, uuid=uuid4(), label="GPIB"),
-        PrologixEthernetTransport(
-            hostname="127.0.0.1", port=1234, pad=5, sad=0, reconnect_interval=1, uuid=uuid4(), label="GPIB"
-        ),
-    ],
-    ids=["linux-gpib", "prologix"],
+    "transport_class, address",
+    [(LinuxGpibTransport, {"board": 0}), (PrologixEthernetTransport, {"hostname": "127.0.0.1", "port": 1234})],
 )
-async def test_scpi_via_gpib(monkeypatch, transport):
-    """A SCPI command is written to the GPIB device with a line feed, which is removed from the reply."""
+async def test_scpi_via_gpib(monkeypatch, transport_class, address, termination):
+    """
+    A SCPI command is written to the GPIB device with its termination, which is removed from the reply. By default, it
+    is a line feed.
+    """
+    transport = transport_class(
+        **address, pad=5, sad=0, reconnect_interval=1, uuid=uuid4(), label="GPIB", **termination
+    )
+    sent = termination.get("write_termination", "\n").encode()
     written = AsyncMock()
     monkeypatch.setattr(transport, "write", written)
-    monkeypatch.setattr(transport, "read", AsyncMock(return_value=b"1.5\n"))
+    monkeypatch.setattr(
+        transport, "read", AsyncMock(return_value=b"1.5" + termination.get("read_termination", "\n").encode())
+    )
     await transport.scpi.write("CONF:VOLT")
     assert await transport.scpi.query_bytes(b"MEAS?") == b"1.5"
-    assert written.await_args_list == [call(b"CONF:VOLT\n"), call(b"MEAS?\n")]
+    assert await transport.scpi.read_bytes() == b"1.5"
+    assert written.await_args_list == [call(b"CONF:VOLT" + sent), call(b"MEAS?" + sent)]
 
 
 @pytest.mark.asyncio
@@ -475,5 +518,5 @@ async def test_queries_via_gpib_wait_for_each_other():
             assert replies.qsize() == 1
             return replies.get_nowait()
 
-    connection = GpibConnection(Echo())
+    connection = GpibConnection(Echo(), "\n", "\n")
     assert await asyncio.gather(connection.query_bytes("A?"), connection.query_bytes("B?")) == [b"A?", b"B?"]

@@ -122,6 +122,25 @@ class GenericScpiMixin:
             data = await self._conn.scpi.query_bytes(cmd)
         except DeviceError as exc:
             raise ScpiIoError(f"{self} refused the query {cmd!r}: {exc}") from None
+        return self._split_reply(data)
+
+    async def read(self) -> list[str]:
+        """
+        Read a reply without sending a command. This is used for devices, that send data on their own, or for the reply
+        to an earlier command.
+
+        Returns
+        -------
+        list of str
+            The data from the device. The data is split at commas.
+        """
+        try:
+            data = await self._conn.scpi.read_bytes()
+        except DeviceError as exc:
+            raise ScpiIoError(f"{self} refused to send data: {exc}") from None
+        return self._split_reply(data)
+
+    def _split_reply(self, data: bytes) -> list[str]:
         try:
             return data.decode("utf-8").split(",")
         except UnicodeDecodeError:
@@ -160,6 +179,17 @@ class GenericScpiMixin:
             The number(s) read from the device. This might also be NaN, Infinity, or -Infinity.
         """
         return map(self._map_scpi_number_to_decimal, await self.query(cmd))
+
+    async def read_number(self) -> Iterable[Decimal]:
+        """
+        Read one or more numbers without sending a command, see `read()`.
+
+        Returns
+        -------
+        iterable of Decimal
+            The number(s) read from the device. This might also be NaN, Infinity, or -Infinity.
+        """
+        return map(self._map_scpi_number_to_decimal, await self.read())
 
 
 class GenericScpiDriver(GenericDriverMixin, GenericScpiMixin):

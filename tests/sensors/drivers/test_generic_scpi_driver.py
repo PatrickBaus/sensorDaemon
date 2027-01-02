@@ -17,7 +17,7 @@ from sensors.drivers.generic_scpi_driver import GenericScpiDriver, GenericScpiMi
 
 
 class FakeConnection(Connection):
-    """A connection, that returns `reply` to every query and records the messages sent. It can refuse them."""
+    """A connection, that returns `reply` to every query or read and records the messages sent. It can refuse them."""
 
     def __init__(self):
         self.reply = b""
@@ -38,6 +38,12 @@ class FakeConnection(Connection):
     async def query_bytes(self, message):
         """Record the message and return the reply."""
         await self.write(message)
+        return self.reply
+
+    async def read_bytes(self):
+        """Return the reply."""
+        if self.error is not None:
+            raise self.error
         return self.reply
 
     def __str__(self):
@@ -107,6 +113,13 @@ class TestGenericScpiMixin:
         with pytest.raises(ScpiIoError):
             await getattr(mixin, function)("MEAS?")
 
+    @pytest.mark.asyncio
+    async def test_refused_read_is_invalid_data(self, mixin, connection):
+        """An error of the device does not restart the transport."""
+        connection.error = DeviceError("refused")
+        with pytest.raises(ScpiIoError):
+            await mixin.read()
+
     @pytest.mark.parametrize(
         ("value", "expected"),
         [
@@ -141,6 +154,14 @@ class TestGenericScpiMixin:
             Decimal("2.50000000000000000001"),
             Decimal("-3"),
         ]
+
+    @pytest.mark.asyncio
+    async def test_read(self, mixin, connection):
+        """A reply can be read without sending a command, as text or as numbers."""
+        connection.reply = b"1.50,-2"
+        assert await mixin.read() == ["1.50", "-2"]
+        assert list(await mixin.read_number()) == [Decimal("1.50"), Decimal("-2")]
+        assert not connection.messages
 
     @pytest.mark.asyncio
     async def test_get_id(self, mixin):

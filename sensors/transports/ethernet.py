@@ -44,9 +44,16 @@ class LxiTransport(GenericEthernetTransport):
             raise ConnectionError("Not connected")
         return self.__connection
 
-    def __init__(
-        self, uuid: UUID, transport_name: str, hostname: str, reconnect_interval: float | None, label: str
-    ) -> None:  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self,
+        uuid: UUID,
+        transport_name: str,
+        hostname: str,
+        reconnect_interval: float | None,
+        label: str,
+        write_termination: str,
+        read_termination: str,
+    ) -> None:
         super().__init__(
             uuid=uuid,
             database_topic="db_generic_sensors",
@@ -55,6 +62,8 @@ class LxiTransport(GenericEthernetTransport):
             label=label,
         )
         self.__hostname = hostname
+        self._write_termination = write_termination
+        self._read_termination = read_termination
         self.__context: AbstractAsyncContextManager[Connection] | None = None
         self.__connection: Connection | None = None
 
@@ -110,13 +119,22 @@ class EthernetTransport(LxiTransport):
         reconnect_interval: float | None,
         label: str,
         *_args: Any,
+        write_termination: str = "\n",
+        read_termination: str = "\n",
         **_kwargs: Any,
     ) -> None:
-        super().__init__(uuid, "Ethernet host", hostname, reconnect_interval, label)
+        super().__init__(
+            uuid, "Ethernet host", hostname, reconnect_interval, label, write_termination, read_termination
+        )
         self.__port = port
 
     def _connect(self) -> AbstractAsyncContextManager[Connection]:
-        return connect_socket(self.hostname, self.__port)
+        return connect_socket(
+            self.hostname,
+            self.__port,
+            write_termination=self._write_termination,
+            read_termination=self._read_termination,
+        )
 
 
 class HislipTransport(LxiTransport):
@@ -150,13 +168,22 @@ class HislipTransport(LxiTransport):
         reconnect_interval: float | None,
         label: str,
         *_args: Any,
+        write_termination: str = "\n",
+        read_termination: str = "\n",
         **_kwargs: Any,
     ) -> None:
-        super().__init__(uuid, "HiSLIP instrument", hostname, reconnect_interval, label)
+        super().__init__(
+            uuid, "HiSLIP instrument", hostname, reconnect_interval, label, write_termination, read_termination
+        )
         self.__port = port
 
     def _connect(self) -> AbstractAsyncContextManager[Connection]:
-        return connect_hislip(self.hostname, port=self.__port)
+        return connect_hislip(
+            self.hostname,
+            port=self.__port,
+            write_termination=self._write_termination,
+            read_termination=self._read_termination,
+        )
 
 
 class Vxi11Transport(LxiTransport):
@@ -189,9 +216,15 @@ class Vxi11Transport(LxiTransport):
         reconnect_interval: float | None,
         label: str,
         *_args: Any,
+        write_termination: str = "\n",
+        read_termination: str = "\n",
         **_kwargs: Any,
     ) -> None:
-        super().__init__(uuid, "VXI-11 instrument", hostname, reconnect_interval, label)
+        super().__init__(
+            uuid, "VXI-11 instrument", hostname, reconnect_interval, label, write_termination, read_termination
+        )
 
     def _connect(self) -> AbstractAsyncContextManager[Connection]:
-        return connect_vxi11(self.hostname)
+        return connect_vxi11(
+            self.hostname, write_termination=self._write_termination, read_termination=self._read_termination
+        )

@@ -7,7 +7,7 @@ pymongo.
 """
 
 from datetime import UTC, datetime
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID, uuid4
 
 from pydantic import (  # pylint: disable=no-name-in-module  # <-- BaseModel
@@ -92,6 +92,11 @@ class HostBaseModel(BaseModel):
     driver: str = Field(min_length=1)
     node_id: UUID | None = UUID("{00000000-0000-0000-0000-000000000000}")
     reconnect_interval: FiniteFloat | None = Field(ge=0)
+    # Only used by hosts of SCPI instruments: what is added to each command, and what is removed from each reply. Over a
+    # raw socket, the last character of read_termination ends a reply. The other connections mark the end of a message
+    # themselves, so they rarely need anything else than the default.
+    write_termination: Literal["", "\n", "\r", "\r\n"] = "\n"
+    read_termination: Literal["\n", "\r", "\r\n"] = "\n"
     # Only used by Tinkerforge hosts: the time in seconds between two enumerations of the devices of the host. It is
     # optional, so that the host configs, that do not have it, are still valid. None selects the default of the driver.
     enumeration_interval: FiniteFloat | None = Field(default=None, gt=0)
