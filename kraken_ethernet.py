@@ -51,6 +51,9 @@ from settings_sources import SettingsError, load_settings
 
 # The logger of the MQTT client (aiomqtt and paho)
 MQTT_LOGGER = "mqtt"
+# The maximum time in seconds to wait, until the reason, why Kraken stops, is published. If Kraken fails right after the
+# start, it still has to connect to the broker.
+LOG_PUBLISH_TIMEOUT = 5.0
 
 
 class Kraken:
@@ -263,9 +266,7 @@ class Kraken:
 
         self._attach_node_log(log_handler)
 
-        tasks: set[asyncio.Task[Any]] = set()
-        mqtt_task = asyncio.create_task(mqtt_manager.run(), name="MQTT manager")
-        tasks.add(mqtt_task)
+        tasks: set[asyncio.Task[Any]] = {asyncio.create_task(mqtt_manager.run(), name="MQTT manager")}
         # Start the presence manager before the host manager, so that it is subscribed to the event bus before the
         # transports report the first devices.
         tasks.update(self._start_presence_manager(node_status, mqtt_params))
@@ -292,6 +293,8 @@ class Kraken:
                     # the container is restarted by its restart policy.
                     exit_code = 1
                     self._log_worker_failure(task)
+            if exit_code and log_handler is not None:
+                await log_handler.wait_until_published(LOG_PUBLISH_TIMEOUT)
         finally:
             await self.shutdown()
             self._detach_node_log(log_handler)

@@ -321,3 +321,26 @@ async def test_the_lists_are_published_again_on_request(handler, monkeypatch):
 
     first, again = client.published[: len(KINDS)], client.published[len(KINDS) :]
     assert sorted(again) == sorted(first) == lists(handler)
+
+
+@pytest.mark.asyncio
+async def test_the_entries_are_published_before_the_wait_ends(handler, monkeypatch):
+    """
+    After waiting, the broker has received all entries logged before. The wait also ends, if there is nothing to publish
+    or no connection to the broker.
+    """
+    monkeypatch.setattr(node_logs, "RESTORE_TIMEOUT", 0.01)
+    await asyncio.wait_for(handler.wait_until_published(0.01), timeout=1)  # The publisher is not running yet
+    client = FakeClient(handler)
+    publisher = asyncio.create_task(handler.publish(client))
+    await client.wait_for_messages(len(KINDS))
+
+    logging.getLogger("test_node_logs").error("the last error")
+    await handler.wait_until_published(5)
+    topic, entries = client.published[-1]
+    assert (topic, entries[-1]["message"]) == (ERROR_TOPIC, "the last error")
+
+    await asyncio.wait_for(handler.wait_until_published(5), timeout=1)
+    publisher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
