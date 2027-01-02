@@ -3,16 +3,12 @@ The transport of a generic device, e.g. a SCPI device, connected via a GPIB cont
 the stream interface of the GenericTransport to the device of the async-gpib library.
 """
 
-# pylint: disable=duplicate-code
-import asyncio
-import logging
 from typing import Any
 from uuid import UUID
 
-from aiostream import pipe, stream
+from aiostream import Stream
 from async_gpib import AsyncGpib, GpibError
 
-from helper_functions import retry
 from sensors.transports.generic_transport import GenericTransport
 
 
@@ -63,7 +59,7 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             sad=sad,
         )
 
-    def stream_data(self):
+    def stream_data(self) -> Stream:
         """
         Connect to the GPIB device and stream its data. The connection is restarted after a GPIB error or a timeout.
 
@@ -72,17 +68,4 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
         Stream of DataEvent
             The data of the device
         """
-        data_stream = (
-            stream.just(self)
-            | pipe.action(
-                lambda _: logging.getLogger(__name__).info(
-                    "Connecting to %s at %s (%s).", self.name, self.uri, self.label
-                )
-            )
-            | pipe.switchmap(self._stream_data)
-            | retry.pipe((GpibError, asyncio.TimeoutError), self.reconnect_interval)
-        )
-        # A TimeoutError restarts the transport as well: most protocols, like SCPI, cannot tell, which request a reply
-        # belongs to, so a late reply would be taken for the reply to the next request.
-
-        return data_stream
+        return self._stream_with_reconnect(GpibError)
