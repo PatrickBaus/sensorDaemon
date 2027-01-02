@@ -37,12 +37,12 @@ def test_properties():
 def test_only_the_first_enumeration_of_a_device_creates_a_sensor():
     """
     The first enumeration of a uid creates a sensor stream. Later enumerations of the same uid do not create a second
-    one, but a CONNECTED enumeration restarts the existing sensor, and so does the first enumeration after the device
-    was disconnected. Disconnected devices are not created.
+    one, but a CONNECTED enumeration restarts the existing sensor. A disconnected device is not created, and its next
+    enumeration creates a new sensor stream.
     """
     device = BrickletTemperatureV2(12345, cast(IPConnectionAsync, FakeTinkerforgeConnection()))
     queues: dict = {}
-    route = partial(TinkerforgeTransport.route_enumeration, queues, set())
+    route = partial(TinkerforgeTransport.route_enumeration, queues)
     assert route((EnumerationType.DISCONNECTED, device)) is None
     assert not queues
 
@@ -53,12 +53,12 @@ def test_only_the_first_enumeration_of_a_device_creates_a_sensor():
     assert queues[12345].qsize() == 1  # a known device is not restarted, when it is only reported as available
     assert route((EnumerationType.CONNECTED, device)) is None
     assert queues[12345].qsize() == 2  # but it is restarted, when it was reset
+    queue = queues[12345]
     assert route((EnumerationType.DISCONNECTED, device)) is None
-    assert queues[12345].qsize() == 2
-    assert route((EnumerationType.AVAILABLE, device)) is None
-    assert queues[12345].qsize() == 3  # and when it is back after it was disconnected
-    assert route((EnumerationType.AVAILABLE, device)) is None
-    assert queues[12345].qsize() == 3
+    assert not queues
+    assert [queue.get_nowait() for _ in range(queue.qsize())] == [device, device, None]  # None ends the stream
+    assert route((EnumerationType.AVAILABLE, device)) is not None  # it is back after it was disconnected
+    assert queues[12345].qsize() == 1
 
 
 def stack(host: str = "192.0.2.1") -> TinkerforgeTransport:
