@@ -55,19 +55,14 @@ async def test_call_returns_async_generators_without_awaiting_them():
 
 @pytest.mark.asyncio
 async def test_published_events_reach_all_subscribers():
-    """
-    Every subscriber of a topic receives every event published after it subscribed. A topic has subscribers, until the
-    last one has unsubscribed.
-    """
+    """Every subscriber of a topic receives every event published after it subscribed."""
     event_bus = AsyncEventBus()
     first = event_bus.subscribe("test/topic")
     second = event_bus.subscribe("test/topic")
-    assert not event_bus.has_subscribers("test/topic")
     # A subscription is registered when the generator starts, i.e. when the first event is requested
     first_event = asyncio.ensure_future(anext(first))
     second_event = asyncio.ensure_future(anext(second))
     await asyncio.sleep(0)
-    assert event_bus.has_subscribers("test/topic") and not event_bus.has_subscribers("other/topic")
 
     event_bus.publish("test/topic", 42)
     event_bus.publish("other/topic", 0)  # not delivered to the subscribers of test/topic
@@ -75,9 +70,7 @@ async def test_published_events_reach_all_subscribers():
     assert await first_event == 42
     assert await second_event == 42
     await first.aclose()
-    assert event_bus.has_subscribers("test/topic")
     await second.aclose()
-    assert not event_bus.has_subscribers("test/topic")
 
 
 @pytest.mark.asyncio

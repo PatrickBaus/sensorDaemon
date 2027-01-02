@@ -75,6 +75,22 @@ async def test_a_generic_sensor_moves_to_its_new_host(mongodb_database, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_changed_generic_sensor_is_replaced(mongodb_database, monkeypatch):
+    """A new sensor with the new config replaces the old one, and the instrument is still read."""
+    sensors = mongodb_database[databases.SENSORS.name]
+    async with FakeScpiInstrument() as instrument:
+        async with served_by(mongodb_database, monkeypatch, instrument) as (host,):
+            sensor = generic_document(host=host, interval=0.01)
+            await insert(mongodb_database, sensor)
+            await wait_until(lambda: "MEAS?" in instrument.commands)
+
+            await sensors.update_one({"_id": sensor.id}, {"$set": {"label": "New label"}})
+            await wait_until(lambda: [entry.label for entry in sensor_registry.sensors] == ["New label"])
+            instrument.commands.clear()
+            await wait_until(lambda: "MEAS?" in instrument.commands)
+
+
+@pytest.mark.asyncio
 async def test_a_generic_sensor_is_read_when_its_invalid_config_is_fixed(mongodb_database, monkeypatch, caplog):
     """
     A sensor with an invalid config has no driver. When the config is fixed in the database, the transport of its host

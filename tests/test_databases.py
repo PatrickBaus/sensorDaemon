@@ -739,13 +739,28 @@ async def test_the_host_context_publishes_the_changes(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_monitor_database_converts_the_changes():
-    """Updates, replacements and inserts yield the new document, deletions the uuid. Other events are skipped."""
+    """
+    Updates, replacements and inserts yield the new document, deletions the uuid. An update, that only sets the time of
+    the last change, and other events are skipped.
+    """
     removed = uuid4()
+
+    def update(document: str, updated: list[str], removed_fields: list[str], truncated: list[str]) -> dict[str, Any]:
+        description = {
+            "updatedFields": dict.fromkeys(updated),
+            "removedFields": removed_fields,
+            "truncatedArrays": [{"field": field, "newSize": 1} for field in truncated],
+        }
+        return {"operationType": "update", "fullDocument": document, "updateDescription": description}
+
     collection = FakeCollection(
         [
             FakeChangeStream(
                 [
-                    {"_id": "token-1", "operationType": "update", "fullDocument": "updated"},
+                    {"_id": "token-1"} | update("updated", ["label", "date_modified"], [], []),
+                    {"_id": "token-1.1"} | update("saved", ["date_modified"], [], []),
+                    {"_id": "token-1.2"} | update("unset", ["date_modified"], ["label"], []),
+                    {"_id": "token-1.3"} | update("truncated", ["date_modified"], [], ["channels"]),
                     {"_id": "token-2", "operationType": "replace", "fullDocument": "replaced"},
                     {"_id": "token-3", "operationType": "insert", "fullDocument": "inserted"},
                     {"_id": "token-4", "operationType": "drop"},  # not a change of a document
@@ -756,10 +771,12 @@ async def test_monitor_database_converts_the_changes():
     )
     context = monitoring_context(collection)
 
-    changes = await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 4), 1)
+    changes = await asyncio.wait_for(take(context._monitor_database(fake_model(), timeout=0), 6), 1)
 
     assert changes == [
         (ChangeType.UPDATE, "updated"),
+        (ChangeType.UPDATE, "unset"),
+        (ChangeType.UPDATE, "truncated"),
         (ChangeType.UPDATE, "replaced"),
         (ChangeType.ADD, "inserted"),
         (ChangeType.REMOVE, removed),
