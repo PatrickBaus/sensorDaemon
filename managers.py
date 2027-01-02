@@ -15,7 +15,7 @@ import simplejson as json
 from aiostream import operator, pipe, stream, streamcontext
 
 from async_event_bus import TopicNotRegisteredError, event_bus
-from data_types import DataEvent
+from data_types import ChangeType, DataEvent
 from databases import CONTEXTS as DATABASE_CONTEXTS
 from databases import DatabaseParams, MongoDb
 from datagram_statistics import DatagramStatistics
@@ -485,7 +485,8 @@ class HostManager:  # pylint: disable=too-few-public-methods
                 (stream.call(event_bus.call, f"{self.__topic}/get_config", item) | catch.pipe(TopicNotRegisteredError)),
                 # Listen until the host is deleted. An invalid config is not served, but it may be fixed.
                 stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{item}/update"))
-                | pipe.until(lambda config: config is None),
+                | pipe.until(lambda change: change == (ChangeType.REMOVE, None))
+                | pipe.map(lambda change: change[1]),
             )
             # A disabled host is still served, so that its state is published
             | pipe.map(self._served_config)

@@ -153,22 +153,34 @@ async def test_monitor_database_drops_a_resume_token_that_is_no_longer_valid(cap
 
 
 @pytest.mark.asyncio
-async def test_monitor_database_skips_invalid_documents(caplog):
-    """An invalid document is logged and skipped. Monitoring continues with the next change."""
-    invalid = {"_id": "token-1", "operationType": "insert", "fullDocument": {"topic": "missing sid"}}
-    valid = {"_id": "token-2", "operationType": "insert", "fullDocument": {"sid": 0, "topic": "sensors/test"}}
-    collection = FakeCollection([FakeChangeStream([invalid, valid])])
+async def test_monitor_database_yields_the_id_of_an_invalid_document(caplog):
+    """An invalid document is logged and only its id is known. Monitoring continues with the next change."""
+    added, replaced = uuid4(), uuid4()
+    invalid = {"fullDocument": {"topic": "missing sid"}}
+    collection = FakeCollection(
+        [
+            FakeChangeStream(
+                [
+                    {"_id": "token-1", "operationType": "insert", "documentKey": {"_id": added}} | invalid,
+                    {"_id": "token-2", "operationType": "replace", "documentKey": {"_id": replaced}} | invalid,
+                    {"_id": "token-3", "operationType": "insert", "fullDocument": {"sid": 0, "topic": "sensors/test"}},
+                ]
+            )
+        ]
+    )
     context = monitoring_context(collection)
     model = fake_model(model_validate=Channel.model_validate)
 
     with caplog.at_level("ERROR"):
-        changes = await asyncio.wait_for(take(context._monitor_database(model, timeout=0), 1), 1)
+        *invalid_changes, (change_type, document) = await asyncio.wait_for(
+            take(context._monitor_database(model, timeout=0), 3), 1
+        )
 
-    change_type, document = changes[0]
+    assert invalid_changes == [(ChangeType.ADD, added), (ChangeType.UPDATE, replaced)]
     assert change_type is ChangeType.ADD
     assert document.topic == "sensors/test"
     assert collection.resume_after == [None]  # The stream was not restarted
-    assert "Ignoring invalid document" in caplog.text
+    assert str(added) in caplog.text and str(replaced) in caplog.text
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -714,9 +726,12 @@ async def test_errors_while_querying_a_config(  # pylint: disable=too-many-argum
 
 @pytest.mark.asyncio
 async def test_the_host_context_publishes_the_changes(monkeypatch):
-    """The changes of the hosts are published on the event bus, so that the transports can be replaced."""
+    """
+    The changes of the hosts are published on the event bus, so that the transports can be replaced. An invalid host is
+    published without a config. It is added as well, so that it is served, once it is fixed.
+    """
     changed = host_document()
-    removed_uuid = uuid4()
+    removed_uuid, invalid_uuid = uuid4(), uuid4()
     context = databases.HostContext(MagicMock())
     published = []
     monkeypatch.setattr(databases.event_bus, "publish", lambda topic, event: published.append((topic, event)))
@@ -725,16 +740,20 @@ async def test_the_host_context_publishes_the_changes(monkeypatch):
         yield ChangeType.UPDATE, changed
         yield ChangeType.ADD, changed
         yield ChangeType.REMOVE, removed_uuid
+        yield ChangeType.ADD, invalid_uuid
+        yield ChangeType.UPDATE, invalid_uuid
 
     monkeypatch.setattr(context, "_monitor_database", changes)
     await context.monitor_changes(timeout=1)
 
-    assert [(topic, "config" if isinstance(event, dict) else event) for topic, event in published] == [
-        (f"nodes/by_uuid/{changed.id}/update", "config"),
+    config = changed.model_dump(exclude={"id"}) | {"uuid": changed.id}
+    assert published == [
+        (f"nodes/by_uuid/{changed.id}/update", (ChangeType.UPDATE, config)),
         ("db_autodiscovery_sensors/add_host", changed.id),
-        (f"nodes/by_uuid/{removed_uuid}/update", None),
+        (f"nodes/by_uuid/{removed_uuid}/update", (ChangeType.REMOVE, None)),
+        ("db_autodiscovery_sensors/add_host", invalid_uuid),
+        (f"nodes/by_uuid/{invalid_uuid}/update", (ChangeType.UPDATE, None)),
     ]
-    assert published[0][1]["uuid"] == changed.id and "id" not in published[0][1]
 
 
 @pytest.mark.asyncio

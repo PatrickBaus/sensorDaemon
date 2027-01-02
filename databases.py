@@ -598,7 +598,7 @@ class Context:
         Yields
         -------
         tuple of ChangeType and UUID or BaseModel
-            The type of change and either the new document or the UUID of the deleted document
+            The type of change and either the new document or, if it was deleted or is invalid, its UUID
         """
         resume_token = None
         previous_error_code: str | int | None = None
@@ -620,16 +620,19 @@ class Context:
                         try:
                             parsed_change = self._parse_change(documents, change)
                         except ValidationError as exc:
-                            # An invalid document must not stop the monitoring of the whole database. Skip it.
+                            # An invalid document must not stop the monitoring of the whole database
+                            uuid = change["documentKey"]["_id"]
                             self.__logger.error(
-                                "Worker (%s database): Ignoring invalid document %s. Error: %s",
+                                "Worker (%s database): The config %s is invalid. It is not used, until it is fixed."
+                                " Error: %s",
                                 documents.name,
-                                change.get("documentKey", {}).get("_id"),
+                                uuid,
                                 exc,
                             )
-                        else:
-                            if parsed_change is not None:
-                                yield parsed_change
+                            change_type = ChangeType.ADD if change["operationType"] == "insert" else ChangeType.UPDATE
+                            parsed_change = change_type, uuid
+                        if parsed_change is not None:
+                            yield parsed_change
                         # Remember the position in the change stream after each processed change, so that the changes
                         # made while the connection is down are replayed after reconnecting.
                         resume_token = change_stream.resume_token
@@ -752,17 +755,13 @@ class HostContext(Context):
         """
         async for change_type, change in self._monitor_database(HOSTS, timeout):
             # Remember: Do not await in the iterator, as this stops the stream of updates
-            if change_type == ChangeType.UPDATE:
-                assert isinstance(change, SensorHostModel)
-                change_dict = self._config(change)
-                event_bus.publish(f"nodes/by_uuid/{change_dict['uuid']}/update", change_dict)
-            elif change_type == ChangeType.ADD:
-                assert isinstance(change, SensorHostModel)
-                event_bus.publish(f"{self.topic}/add_host", change.id)
-            else:  # ChangeType.REMOVE
-                # A deleted document only carries its id
-                assert isinstance(change, UUID)
-                event_bus.publish(f"nodes/by_uuid/{change}/update", None)
+            # A host, that was deleted or is invalid, has no config
+            config = self._config(change) if isinstance(change, BaseModel) else None
+            uuid = change if config is None else config["uuid"]
+            if change_type == ChangeType.ADD:
+                event_bus.publish(f"{self.topic}/add_host", uuid)
+            else:
+                event_bus.publish(f"nodes/by_uuid/{uuid}/update", (change_type, config))
 
 
 class SensorContext(Context):
@@ -871,7 +870,7 @@ class SensorContext(Context):
     @staticmethod
     def _publish_remove(uuid: UUID) -> None:
         """
-        Remove the config of a sensor from its drivers. A deleted document only carries its id, so the removal is
+        Remove the config of a sensor from its drivers. Only the id of a deleted document is known, so the removal is
         published in the form of each type: the Tinkerforge sensors listen to `remove`, the others get None as their new
         config. Nothing else listens to the topics of the id of a sensor.
         """
@@ -892,7 +891,7 @@ class SensorContext(Context):
     async def monitor_changes(self, timeout: float) -> None:
         """
         Push changes from the database onto the event_bus. A changed sensor is removed and added again, because its
-        type, uid, host or driver may have changed.
+        type, uid, host or driver may have changed. An invalid one is only removed.
 
         Parameters
         ----------
@@ -901,9 +900,7 @@ class SensorContext(Context):
         """
         async for change_type, change in self._monitor_database(SENSORS, timeout):
             # Remember: Do not await in the iterator, as this stops the stream of updates
-            if change_type == ChangeType.REMOVE:
-                # A deleted document only carries its id
-                assert isinstance(change, UUID)
+            if not isinstance(change, BaseModel):  # Deleted or invalid
                 self._publish_remove(change)
                 continue
             assert isinstance(change, (TinkerforgeSensor, LabnodeSensor, GenericSensor))

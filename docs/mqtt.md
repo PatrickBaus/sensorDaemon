@@ -146,8 +146,8 @@ Both are published, when the node starts to serve the host. `online` is updated,
 disconnects. When its config changes, e.g. when it is disabled or its label or address are changed, the transport of
 the host is replaced: the host is released and served again, so its messages and the messages of its devices are
 deleted and published again with a new `started`. Both messages are deleted by publishing empty retained messages, when
-the node stops serving the host: when the host config is deleted or assigned to another node. The messages of its
-devices are deleted with them.
+the node stops serving the host: when the host config is deleted, becomes invalid or is assigned to another node. The
+messages of its devices are deleted with them.
 
 ### Devices
 `nodes/<NODE_ID>/hosts/<host_uuid>/devices/<device_uuid>/info` describes a device found by the host:
@@ -205,7 +205,7 @@ publishing empty retained messages. A device that is lost because of an error on
 
 | Event | Device |
 |-------|--------|
-| Its sensor config is removed. A Tinkerforge sensor config, that is changed in the database, is removed and added again, so its messages are deleted and published again. | deleted |
+| Its sensor config is removed or becomes invalid. A Tinkerforge sensor config, that is changed in the database, is removed and added again, so its messages are deleted and published again. | deleted |
 | The same device is found by another host of this node, e.g. a bricklet, that was moved to another brick daemon, or a device with the same uid, that takes over. | deleted on the old host |
 | A Tinkerforge brick daemon reports the brick or bricklet as disconnected, e.g. because it was unplugged. | deleted |
 | The connection to a Tinkerforge, LabNode or generic (Ethernet, GPIB) host is closed without an error. This happens when the node closes it itself, e.g. because the host config changed or was removed, or the transport was cancelled. | all devices of the host deleted |

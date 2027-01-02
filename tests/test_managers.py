@@ -21,7 +21,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 import managers
 import mqtt_broker
 import node_status as node_status_module
-from data_types import PRESENCE_EVENT_TOPIC, DataEvent, HostReleasedEvent, HostStateEvent
+from data_types import PRESENCE_EVENT_TOPIC, ChangeType, DataEvent, HostReleasedEvent, HostStateEvent
 from database.models import HostBaseModel
 from errors import UnknownDriverError
 from mqtt_broker import MQTT_ERROR_MESSAGES, Broker, MQTTParams, reconnect_delay
@@ -661,7 +661,8 @@ async def test_host_manager_streams_the_data_of_the_hosts(monkeypatch):
         # The host is served by this node
         assert [host.uuid for host in sensor_registry.hosts] == [first_host]
 
-        managers.event_bus.publish(f"nodes/by_uuid/{first_host}/update", None)  # host removed from the database
+        # The host is removed from the database
+        managers.event_bus.publish(f"nodes/by_uuid/{first_host}/update", (ChangeType.REMOVE, None))
         managers.event_bus.publish("db_autodiscovery_sensors/add_host", second_host)  # host added to the database
         assert await asyncio.wait_for(anext(data), timeout=1) == second_host
         assert [host.uuid for host in sensor_registry.hosts] == [second_host]
@@ -741,13 +742,16 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
             started=0.0,
         )
 
+    def publish(change_type, changed_config):
+        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", (change_type, changed_config))
+
     released = HostReleasedEvent(host_uuid=host)
     try:
         # Served, then connected
         assert await next_events(2) == [state(), state(connected=True)]
         assert sensor_registry.counts()["unconnected"] == 0
         # The label changed: The old transport disconnects and is released, before the new one is served
-        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"label": "New lab"})
+        publish(ChangeType.UPDATE, config | {"label": "New lab"})
         assert await next_events(4) == [
             state(connected=False),
             released,
@@ -758,22 +762,22 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
         assert received[0].started == received[1].started == received[2].started
         assert received[4].started == received[5].started >= received[0].started
         # Disabled: The host is still served, but not connected. It does not count as unconnected.
-        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"enabled": False})
+        publish(ChangeType.UPDATE, config | {"enabled": False})
         assert await next_events(3) == [state(label="New lab", connected=False), released, state(enabled=False)]
         assert sensor_registry.counts()["unconnected"] == 0
         # Enabled again, the transport cannot connect yet: it counts as unconnected
         monkeypatch.setattr(FakeTransport, "stream_data", lambda self: stream.never())
-        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config)
+        publish(ChangeType.UPDATE, config)
         assert await next_events(2) == [released, state()]
         assert sensor_registry.counts()["unconnected"] == 1
         # Assigned to another node: released
-        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config | {"node_id": uuid4()})
+        publish(ChangeType.UPDATE, config | {"node_id": uuid4()})
         assert await next_events(1) == [released]
         assert not sensor_registry.hosts
         # Assigned to this node again, then deleted from the database
-        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", config)
+        publish(ChangeType.UPDATE, config)
         assert await next_events(1) == [state()]
-        managers.event_bus.publish(f"nodes/by_uuid/{host}/update", None)
+        publish(ChangeType.REMOVE, None)
         assert await next_events(1) == [released]
         assert not sensor_registry.hosts
     finally:
