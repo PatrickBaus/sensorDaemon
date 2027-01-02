@@ -5,7 +5,7 @@ Tests for the input environment variable parser.
 import pytest
 from pydantic import ValidationError
 
-from managers import Broker, MQTTParams, parse_host
+from mqtt_broker import Broker, MQTTParams, parse_host
 
 
 @pytest.mark.parametrize(

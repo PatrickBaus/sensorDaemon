@@ -15,8 +15,9 @@ from tinkerforge_async.ip_connection import EnumerationType, IPConnectionAsync, 
 
 from async_event_bus import event_bus
 from data_types import DeviceFoundEvent, DeviceLostEvent, HostReleasedEvent, HostStateEvent
-from managers import MQTTParams, PresenceManager
+from mqtt_broker import MQTTParams
 from node_status import NodeInfo, NodeStatus
+from presence_manager import PresenceManager
 from sensor_registry import HostEntry, sensor_registry
 from sensors.drivers.shared import DeviceStatus
 from sensors.drivers.tinkerforge import TinkerforgeSensor, enumeration_topic

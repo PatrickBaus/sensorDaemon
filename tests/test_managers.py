@@ -19,10 +19,12 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 
 import managers
+import mqtt_broker
 import node_status as node_status_module
-from data_types import DataEvent
+from data_types import PRESENCE_EVENT_TOPIC, DataEvent, HostReleasedEvent, HostStateEvent
 from database.models import HostBaseModel
 from errors import UnknownDriverError
+from mqtt_broker import MQTT_ERROR_MESSAGES, Broker, MQTTParams, reconnect_delay
 from node_status import NodeInfo, NodeStatus
 from sensor_registry import sensor_registry
 
@@ -61,9 +63,7 @@ class FakeMqttClient:
 @pytest.fixture
 def broker_params():
     """Return valid MQTT broker parameters."""
-    return managers.MQTTParams.model_validate(
-        {"hosts": "broker.example:1883", "username": "user", "password": "secret"}
-    )
+    return MQTTParams.model_validate({"hosts": "broker.example:1883", "username": "user", "password": "secret"})
 
 
 @pytest.fixture
@@ -85,7 +85,7 @@ class TestMqttManager:
             identifiers.append(kwargs["identifier"])
             raise asyncio.CancelledError  # Stop the consumer after the first connection attempt
 
-        monkeypatch.setattr(managers, "MqttClient", fake_client_factory)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", fake_client_factory)
         for _ in range(2):
             manager = managers.MqttManager(node_id, broker_params)
             with pytest.raises(asyncio.CancelledError):
@@ -97,21 +97,21 @@ class TestMqttManager:
             assert identifiers == [f"Labkraken-{node_id}_worker-worker"] * 2
 
     @pytest.mark.parametrize("now, expected", [(103.0, 2.0), (110.0, 0.0)], ids=["remaining", "elapsed"])
-    def test_calculate_timeout(self, monkeypatch, now, expected):
+    def test_reconnect_delay(self, monkeypatch, now, expected):
         """Return the rest of the reconnect interval. It is never negative."""
         loop = Mock()
         loop.time.return_value = now
         monkeypatch.setattr(asyncio, "get_running_loop", Mock(return_value=loop))
 
-        assert managers.MqttManager._calculate_timeout(100.0, 5.0) == expected
+        assert reconnect_delay(100.0, 5.0) == expected
 
     @pytest.mark.parametrize(
-        "error_code", [*managers.MQTT_ERROR_MESSAGES, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"]
+        "error_code", [*MQTT_ERROR_MESSAGES, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"]
     )
     def test_log_mqtt_error_code_logs_known_error(self, mqtt_manager, caplog, error_code):
         """Log each known MQTT error with the worker and the broker as an error, without a traceback."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker.example", 1883), error_code, None)
+            mqtt_manager._log_mqtt_error_code("worker", Broker("broker.example", 1883), error_code, None)
 
         (record,) = caplog.records
         assert record.levelname == "ERROR" and record.exc_info is None
@@ -120,14 +120,14 @@ class TestMqttManager:
     def test_log_mqtt_error_code_suppresses_repeated_error(self, mqtt_manager, caplog):
         """Do not log the same error code twice in succession."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker", 1883), 111, 111)
+            mqtt_manager._log_mqtt_error_code("worker", Broker("broker", 1883), 111, 111)
 
         assert not caplog.records
 
     def test_log_mqtt_error_code_logs_unknown_error_as_exception(self, mqtt_manager, caplog):
         """Log an unknown MQTT error using the exception logger."""
         with caplog.at_level("ERROR"):
-            mqtt_manager._log_mqtt_error_code("worker", managers.Broker("broker", 1883), 999, None)
+            mqtt_manager._log_mqtt_error_code("worker", Broker("broker", 1883), 999, None)
 
         assert "MQTT connection error (code: 999)" in caplog.text
 
@@ -197,7 +197,7 @@ class TestMqttManager:
             clients.append(client)
             return client
 
-        monkeypatch.setattr(managers, "MqttClient", fake_client_factory)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", fake_client_factory)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         queue: WorkerQueue = asyncio.Queue()
         payload: dict[str, str | float | int] = {"value": 12.5, "unit": "V"}
@@ -228,7 +228,7 @@ class TestMqttManager:
     async def test_consumer_publishes_non_finite_values(self, mqtt_manager, monkeypatch, value, encoded):
         """Publish overload readings (NaN, +-Infinity) instead of dropping them."""
         fake_client = FakeMqttClient()
-        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: fake_client)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", lambda **kwargs: fake_client)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         queue: WorkerQueue = asyncio.Queue()
         queue.put_nowait(("sensors/test", {"value": value, "unit": "V"}))
@@ -247,7 +247,7 @@ class TestMqttManager:
     async def test_consumer_drops_unserializable_payload(self, mqtt_manager, monkeypatch, caplog):
         """Mark an event done when JSON serialization fails."""
         fake_client = FakeMqttClient()
-        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: fake_client)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", lambda **kwargs: fake_client)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         # The payload cannot be serialized, which is not covered by the type of the queue
         real_queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -289,7 +289,7 @@ class TestMqttManager:
             async def __aexit__(self, exc_type, exc, traceback):
                 return None
 
-        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: RefusingClient())
+        monkeypatch.setattr(mqtt_broker, "MqttClient", lambda **kwargs: RefusingClient())
         queue: WorkerQueue = asyncio.Queue()
 
         with caplog.at_level("ERROR"):
@@ -467,7 +467,7 @@ class TestMqttConsumerReconnects:
                 raise attempt
             return attempt
 
-        monkeypatch.setattr(managers, "MqttClient", connect)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", connect)
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         queue: WorkerQueue = asyncio.Queue()
         queue.put_nowait(("sensors/test", {"value": 1}))
@@ -499,9 +499,7 @@ class TestMqttConsumerReconnects:
     @pytest.mark.asyncio
     async def test_consumer_without_brokers_ends(self):
         """Without any broker, there is nothing to connect to."""
-        manager = managers.MqttManager(
-            None, managers.MQTTParams.model_construct(hosts=[], username=None, password=None)
-        )
+        manager = managers.MqttManager(None, MQTTParams.model_construct(hosts=[], username=None, password=None))
         await asyncio.wait_for(manager.consumer(asyncio.Queue(), "worker"), timeout=1)
 
 
@@ -509,7 +507,7 @@ class TestMqttConsumerReconnects:
 async def test_mqtt_manager_publishes_the_data_of_the_event_bus(broker_params, monkeypatch):
     """Data events published on the event bus are sent to the broker."""
     client = FakeMqttClient()
-    monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: client)
+    monkeypatch.setattr(mqtt_broker, "MqttClient", lambda **kwargs: client)
     manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
     sender = UUID("12345678-1234-5678-1234-567812345678")
 
@@ -550,7 +548,7 @@ async def test_mqtt_manager_stops_its_workers_if_one_of_them_fails(broker_params
         await connected.wait()
         raise RuntimeError("producer failed")
 
-    monkeypatch.setattr(managers, "MqttClient", Client)
+    monkeypatch.setattr(mqtt_broker, "MqttClient", Client)
     manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
     monkeypatch.setattr(manager, "producer", failing_producer)
 
@@ -721,7 +719,7 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
     monkeypatch.setattr(managers, "transport_factory", Mock(get=FakeTransport))
     managers.event_bus.register("db_autodiscovery_sensors/get", get_hosts)
     managers.event_bus.register("db_autodiscovery_sensors/get_config", get_config)
-    presence = managers.event_bus.subscribe(managers.PRESENCE_EVENT_TOPIC)
+    presence = managers.event_bus.subscribe(PRESENCE_EVENT_TOPIC)
     task = asyncio.create_task(managers.HostManager(node_id=node_id).run())
 
     received: list = []
@@ -733,7 +731,7 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
         return [dataclasses.replace(event, started=0.0) if hasattr(event, "started") else event for event in events]
 
     def state(enabled=True, connected=False, label="Lab"):
-        return managers.HostStateEvent(
+        return HostStateEvent(
             host_uuid=host,
             driver="fake",
             label=label,
@@ -743,7 +741,7 @@ async def test_the_host_manager_announces_the_state_of_the_hosts(monkeypatch):
             started=0.0,
         )
 
-    released = managers.HostReleasedEvent(host_uuid=host)
+    released = HostReleasedEvent(host_uuid=host)
     try:
         # Served, then connected
         assert await next_events(2) == [state(), state(connected=True)]
@@ -823,7 +821,7 @@ class TestMqttStatusWorker:
                 raise attempt
             return attempt
 
-        monkeypatch.setattr(managers, "MqttClient", connect)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", connect)
         monkeypatch.setattr(node_status_module, "local_address", AsyncMock(return_value="192.168.1.23"))
         manager = managers.MqttManager(uuid4(), broker_params, number_of_workers=1)
 
@@ -862,7 +860,7 @@ class TestMqttStatusWorker:
         detected.
         """
         client = FakeMqttClient()
-        monkeypatch.setattr(managers, "MqttClient", lambda **kwargs: client)
+        monkeypatch.setattr(mqtt_broker, "MqttClient", lambda **kwargs: client)
         detect = AsyncMock(return_value="172.17.0.2")
         monkeypatch.setattr(node_status_module, "local_address", detect)
         node_status = self.node_status(in_container=True)
@@ -884,7 +882,5 @@ class TestMqttStatusWorker:
     @pytest.mark.asyncio
     async def test_status_worker_without_brokers_ends(self):
         """Without any broker, there is nothing to connect to."""
-        manager = managers.MqttManager(
-            None, managers.MQTTParams.model_construct(hosts=[], username=None, password=None)
-        )
+        manager = managers.MqttManager(None, MQTTParams.model_construct(hosts=[], username=None, password=None))
         await asyncio.wait_for(manager.status_worker(self.node_status()), timeout=1)

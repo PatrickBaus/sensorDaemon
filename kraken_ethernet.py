@@ -34,7 +34,8 @@ from _version import __version__
 from datagram_statistics import DatagramStatistics
 from errors import MigrationError, SchemaChangedError
 from kraken_settings import DatabaseSettings, LogSettings, MqttSettings, NodeSettings
-from managers import DatabaseManager, HostManager, MqttManager, MQTTParams, PresenceManager
+from managers import DatabaseManager, HostManager, MqttManager
+from mqtt_broker import MQTTParams
 from node_load import LoadMonitor
 from node_logs import NOT_PUBLISHED, NodeLogHandler, not_published_below_info
 from node_status import (
@@ -46,6 +47,7 @@ from node_status import (
     Publisher,
     running_in_container,
 )
+from presence_manager import PresenceManager
 from sensor_registry import sensor_registry
 from settings_sources import SettingsError, load_settings
 
