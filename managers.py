@@ -1163,9 +1163,10 @@ class HostManager:  # pylint: disable=too-few-public-methods
         ) | pipe.flatmap(
             lambda item: stream.chain(
                 (stream.call(event_bus.call, f"{self.__topic}/get_config", item) | catch.pipe(TopicNotRegisteredError)),
-                stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{item}/update")),
+                # Listen until the host is deleted. An invalid config is not served, but it may be fixed.
+                stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{item}/update"))
+                | pipe.until(lambda config: config is None),
             )
-            | pipe.until(lambda config: config is None)
             # A disabled host is still served, so that its state is published
             | pipe.map(self._served_config)
             | pipe.map(lambda config: (self._create_transport(config), config is not None and config["enabled"]))
