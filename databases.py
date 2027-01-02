@@ -554,6 +554,9 @@ class Context:
         """
         if change["operationType"] == "delete":
             return ChangeType.REMOVE, change["documentKey"]["_id"]
+        if change["operationType"] == "update" and change["fullDocument"] is None:
+            # The document was deleted, before the database looked it up for this event. The delete event follows.
+            return None
         if change["operationType"] in ("update", "replace"):
             return ChangeType.UPDATE, documents.validate(change["fullDocument"])
         if change["operationType"] == "insert":
