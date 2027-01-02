@@ -741,9 +741,6 @@ class HostContext(Context):
                 assert isinstance(change, SensorHostModel)
                 change_dict = self._config(change)
                 event_bus.publish(f"nodes/by_uuid/{change_dict['uuid']}/update", change_dict)
-                # Nobody listens to the changes of a host, that is not served, because its config was invalid. The
-                # host manager adds it and ignores the hosts, that it serves.
-                event_bus.publish(f"{self.topic}/add_host", change.id)
             elif change_type == ChangeType.ADD:
                 assert isinstance(change, SensorHostModel)
                 event_bus.publish(f"{self.topic}/add_host", change.id)

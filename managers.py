@@ -1054,8 +1054,6 @@ class HostManager:  # pylint: disable=too-few-public-methods
     def __init__(self, node_id: UUID | None) -> None:
         self.__node_id = node_id
         self.__topic = "db_autodiscovery_sensors"
-        # The ids of the host configs, whose changes this manager listens to
-        self.__hosts: set[UUID] = set()
 
     @staticmethod
     def _create_transport(config: dict[str, Any] | None):
@@ -1164,41 +1162,6 @@ class HostManager:  # pylint: disable=too-few-public-methods
         """
         return config if self._is_served(self.__node_id, config) else None
 
-    def _host_stream(self, uuid: UUID):
-        """
-        Serve a host of the database: create its transport from its config and replace it, whenever the config changes,
-        until the config is removed or invalid. A host, that is already served, is not served twice, e.g. a host, that
-        the database reports again, because its config changed.
-
-        Parameters
-        ----------
-        uuid: UUID
-            The id of the host config
-
-        Returns
-        -------
-        Stream
-            The data stream of the host, or a stream without data, if the host is already served
-        """
-        if uuid in self.__hosts:
-            return stream.empty()
-        self.__hosts.add(uuid)
-        return (
-            stream.chain(
-                (stream.call(event_bus.call, f"{self.__topic}/get_config", uuid) | catch.pipe(TopicNotRegisteredError)),
-                stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{uuid}/update")),
-            )
-            # Once its config is removed or invalid, the host can be served again, when the database reports it again.
-            # This does not wait for its old transport, which may take a while to disconnect.
-            | pipe.action(lambda config: self.__hosts.discard(uuid) if config is None else None)
-            | pipe.until(lambda config: config is None)
-            # A disabled host is still served, so that its state is published
-            | pipe.map(self._served_config)
-            | pipe.map(lambda config: (self._create_transport(config), config is not None and config["enabled"]))
-            | pipe.switchmap(lambda item: stream.empty() if item[0] is None else self._serve_host(*item))
-            | pipe.action(lambda data: event_bus.publish("wamp/publish", data))
-        )
-
     async def run(self) -> None:
         """
         The main task that reads data from the sensors and pushes it onto the event_bus.
@@ -1207,6 +1170,18 @@ class HostManager:  # pylint: disable=too-few-public-methods
         sensor_stream = stream.chain(
             stream.iterate(iterate_safely(f"{self.__topic}/get", f"{self.__topic}/status_update")),
             stream.iterate(event_bus.subscribe(f"{self.__topic}/add_host")),
-        ) | pipe.flatmap(self._host_stream)
+        ) | pipe.flatmap(
+            lambda item: stream.chain(
+                (stream.call(event_bus.call, f"{self.__topic}/get_config", item) | catch.pipe(TopicNotRegisteredError)),
+                # Listen until the host is deleted. An invalid config is not served, but it may be fixed.
+                stream.iterate(event_bus.subscribe(f"nodes/by_uuid/{item}/update"))
+                | pipe.until(lambda config: config is None),
+            )
+            # A disabled host is still served, so that its state is published
+            | pipe.map(self._served_config)
+            | pipe.map(lambda config: (self._create_transport(config), config is not None and config["enabled"]))
+            | pipe.switchmap(lambda item: stream.empty() if item[0] is None else self._serve_host(*item))
+            | pipe.action(lambda data: event_bus.publish("wamp/publish", data))
+        )
 
         await sensor_stream
