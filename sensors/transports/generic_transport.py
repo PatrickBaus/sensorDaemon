@@ -24,9 +24,6 @@ class GenericTransport(ABC):
     The transport base class for a generic connection.
     """
 
-    # The error of a lost or failed connection. Set by the transport.
-    _connection_error: type[Exception]
-
     @property
     def reconnect_interval(self) -> float:
         """
@@ -213,10 +210,15 @@ class GenericTransport(ABC):
         sensor_registry.set_host_connected(transport.uuid, False)
         event_bus.publish(PRESENCE_EVENT_TOPIC, DeviceLostEvent(host_uuid=transport.uuid, removed=exit_code is None))
 
-    def stream_data(self) -> Stream:
+    def _stream_with_reconnect(self, connection_error: type[Exception]) -> Stream:
         """
         Connect to the host and stream the data of its devices. The connection is restarted after a connection error or
         a timeout.
+
+        Parameters
+        ----------
+        connection_error: Exception type
+            The error, that the transport raises, if the connection fails or is lost
 
         Returns
         -------
@@ -233,7 +235,7 @@ class GenericTransport(ABC):
                 )
             )
             | pipe.switchmap(self._stream_data)
-            | retry.pipe((self._connection_error, TimeoutError), self.reconnect_interval)
+            | retry.pipe((connection_error, TimeoutError), self.reconnect_interval)
         )
 
     def _stream_data(self, transport):

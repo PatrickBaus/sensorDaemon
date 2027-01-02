@@ -6,6 +6,7 @@ the stream interface of the GenericTransport to the device of the async-gpib lib
 from typing import Any
 from uuid import UUID
 
+from aiostream import Stream
 from async_gpib import AsyncGpib, GpibError
 
 from sensors.transports.generic_transport import GenericTransport
@@ -15,8 +16,6 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
     """
     The transport wrapper for a Linux-GPIB controller
     """
-
-    _connection_error = GpibError
 
     @classmethod
     def driver(cls) -> str:
@@ -59,3 +58,14 @@ class LinuxGpibTransport(GenericTransport, AsyncGpib):
             pad=pad,
             sad=sad,
         )
+
+    def stream_data(self) -> Stream:
+        """
+        Connect to the GPIB device and stream its data. The connection is restarted after a GPIB error or a timeout.
+
+        Returns
+        -------
+        Stream of DataEvent
+            The data of the device
+        """
+        return self._stream_with_reconnect(GpibError)
